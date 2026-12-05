@@ -34,7 +34,7 @@ function stub(overrides: Record<string, (input: never) => unknown> = {}, native?
         listCalls.push({ order: input.order, limit: input.limit, cursor: input.cursor })
         const all = (overrides.context ?? (() => []))(input as never) as unknown[]
         const limit = input.limit ?? 50
-        const ordered = input.order === "desc" ? [...all].reverse() : all
+        const ordered = input.order === "desc" || input.cursor ? [...all].reverse() : all
         const start = input.cursor ? Number(input.cursor) : 0
         const next = start + limit < ordered.length ? String(start + limit) : undefined
         return {
@@ -138,6 +138,36 @@ test("observe reads updated, busy, idle and the last outcome", async () => {
   })
   const fresh = stub()
   expect(await fresh.host.observe(SID)).toEqual({ found: true, updatedAt: 5 })
+})
+
+test("a superseded planning input remains identifiable beyond a page of session history", async () => {
+  const latest = SessionMessage.ID.create()
+  const history = [
+    ...Array(205).fill({ type: "assistant" }),
+    { type: "user", id: MID },
+    ...Array(205).fill({ type: "assistant" }),
+    { type: "user", id: latest },
+  ]
+  const client = {
+    experimental: { job: { list: async () => [] } },
+    session: { inbox: { list: async () => [] } },
+    message: {
+      list: async ({ type }: { type: string }) => ({
+        data: type === "user" ? [{ type, id: latest }] : [],
+        cursor: {},
+      }),
+    },
+  }
+  const { host } = stub(
+    { context: () => history },
+    {
+      connected: (operation) => operation(client as never),
+    },
+  )
+  expect(await host.observe(SID, MID)).toMatchObject({ inputState: "superseded" })
+  expect(await host.observe(SID, SessionMessage.ID.create())).toMatchObject({
+    inputState: "missing",
+  })
 })
 
 const assistant = (text: string | null, finish: string, input: number, output: number) => ({

@@ -39,7 +39,7 @@ test("a retained repair continuation requires the live plan owner", () => {
   ).toBe(false)
 })
 
-async function reproduceRenewedUnpromptedRecovery(renewalCount: number) {
+async function reproduceUnpromptedRecoveryWithoutImplicitRenewal(renewalCount: number) {
   const state = await reproduceUnpromptedRetainedRepairFenceFailure()
   const { f, planID, task, reopened } = state
 
@@ -78,7 +78,7 @@ async function reproduceRenewedUnpromptedRecovery(renewalCount: number) {
     now: () => now,
   })
   try {
-    let ownerID = reopened.store.plan(planID)!.owner
+    const ownerID = reopened.store.plan(planID)!.owner
     const journal = Reflect.get(runtime, "journal") as {
       outcome(planID: string, payload: unknown, resume: boolean): void
     }
@@ -99,10 +99,8 @@ async function reproduceRenewedUnpromptedRecovery(renewalCount: number) {
       )
       await runtime.tick()
 
-      const renewal = reopened.store.architectRenewalForPlan(planID)
-      expect(renewal).toMatchObject({ state: "committed", previous_session_id: ownerID })
-      expect(f.sessions.get(ownerID)?.archived).toBe(true)
-      ownerID = renewal!.successor_session_id
+      expect(reopened.store.architectRenewalForPlan(planID)).toBeNull()
+      expect(f.sessions.get(ownerID)?.archived).toBe(false)
       expect(reopened.store.plan(planID)?.owner).toBe(ownerID)
     }
     return { ...state, runtime, currentOwnerID: ownerID }
@@ -113,9 +111,9 @@ async function reproduceRenewedUnpromptedRecovery(renewalCount: number) {
 }
 
 test.each([1, 2])(
-  "the exact unprompted retained repair recovers after %i automatic Architect renewal(s)",
+  "the exact unprompted retained repair keeps its Architect binding until explicit reassignment (%i idle checks)",
   async (renewalCount) => {
-    const state = await reproduceRenewedUnpromptedRecovery(renewalCount)
+    const state = await reproduceUnpromptedRecoveryWithoutImplicitRenewal(renewalCount)
     const { f, planID, task, attempt, repair, worker, reopened, runtime, currentOwnerID } = state
     try {
       const before = recoveryAdmissionSnapshot(state)
@@ -136,7 +134,7 @@ test.each([1, 2])(
         id: adoptingArchitectID,
       })
 
-      for (const caller of ["owner", "recovery-non-architect", "recovery-cross-project"]) {
+      for (const caller of ["recovery-non-architect", "recovery-cross-project"]) {
         await expect(
           runtime.command(
             recoveryCommand(state, `refuse-${caller}-${crypto.randomUUID()}`),
@@ -146,6 +144,16 @@ test.each([1, 2])(
         expectNoRecoveryAdmission(state, before)
       }
 
+      await runtime.command(
+        {
+          requestID: `explicit-reassign-${renewalCount}`,
+          planID,
+          action: "reassign",
+          targetSessionID: adoptingArchitectID,
+          reason: "Explicitly reassign retained-repair recovery to this Architect.",
+        },
+        currentOwnerID,
+      )
       const promptsBeforeRecovery = f.events.filter((event) => event.startsWith("prompt:")).length
       const recovered = await runtime.command(
         recoveryCommand(state, `recover-after-${renewalCount}-renewals`),
@@ -167,10 +175,10 @@ test.each([1, 2])(
         tool_count: before.attempt.tool_count,
         cost: before.attempt.cost,
       })
-      expect(reopened.store.latestTransition(planID, null, "OWNER_ADOPTED")).toMatchObject({
+      expect(reopened.store.latestTransition(planID, null, "OWNER_ADOPTED")).toBeUndefined()
+      expect(reopened.store.latestTransition(planID, null, "OWNER_REASSIGNED")).toMatchObject({
         from: currentOwnerID,
         to: adoptingArchitectID,
-        reason: "command-from-live-architect",
       })
       const resumeEvent = reopened.store
         .activity(planID, task.id)

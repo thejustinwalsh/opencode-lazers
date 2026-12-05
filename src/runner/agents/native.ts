@@ -6,8 +6,7 @@ import { Effect } from "effect"
 import { isDeepStrictEqual } from "node:util"
 import type { AgentRouteReader } from "../../models/agent-route-apply.ts"
 import { applyAgentRoute } from "../../models/agent-route-apply.ts"
-
-const RUNTIME_WORKERS = new Set(["implementor", "lazers-implementor", "auditor"])
+import { isWorkerAgent } from "../worker-agent.ts"
 
 export type NativeWorkerAgentDefinition = AgentSchema.Info
 
@@ -22,6 +21,11 @@ export function nativeWorkerEligibility(
 ): string | null {
   if (agentID(agent) !== selectedID)
     return `Native agent discovery returned ${agentID(agent)} for selected agent ${selectedID}.`
+  // A task-bound Architect is a runtime-managed turn, not an OpenCode child. The built-in
+  // Architect is intentionally primary-only for ordinary conversations, but the dispatcher
+  // creates its task session directly and pins it to the task. Keep this exception exact: a
+  // project's arbitrary primary agent must never become a worker merely by being selected.
+  if (selectedID === "architect") return null
   if (agent.mode !== "subagent" && agent.mode !== "all")
     return `Native agent "${selectedID}" is primary-only; select an agent with mode "subagent" or "all".`
   return null
@@ -108,7 +112,13 @@ export function projectCanonicalWorkerAgents(
 ) {
   for (const definition of definitions) {
     const id = agentID(definition)
-    if (RUNTIME_WORKERS.has(id) || (definition.mode !== "subagent" && definition.mode !== "all"))
+    // The built-in Architect is primary-only for normal conversations, but an explicitly
+    // task-bound Architect is a runtime-managed worker and needs the same isolated-worktree
+    // projection as other selected agents. Keep all other primary definitions out.
+    if (
+      isWorkerAgent(id) ||
+      (id !== "architect" && definition.mode !== "subagent" && definition.mode !== "all")
+    )
       continue
     editor.update(Agent.ID.make(id), (target) => {
       replaceDefinition(target, definition)

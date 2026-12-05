@@ -2,11 +2,11 @@
 
 Turn a feature request into tracked work in OpenCode.
 
-LAZERS adds an Architect agent, a task runtime, and Desktop panels to OpenCode. Architect defines the work. The runtime schedules native OpenCode workers, records checks, and returns results for review. An optional per-project limit in Settings caps delegated agents (Implementors, Auditors and native subagents); Architect work is not counted.
+LAZERS adds an Architect agent, a task runtime, and Desktop panels to OpenCode. Architect is the LAZERS role in the agent picker. It defines the work. The runtime schedules native OpenCode workers, records checks, and returns results for review. An optional per-project limit in Settings caps delegated agents (Implementors, Auditors and native subagents); Architect work is not counted.
 
 LAZERS 0.3.2 targets OpenCode Desktop 2.4.3. See the [0.3.2 release notes](https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/releases/0.3.2.md) for new features and upgrade details.
 
-On the development branch, select Auditor or Verifier directly in OpenCode or mention `@auditor` or `@verifier` in chat. If your OpenCode configuration customizes `lazers-verifier` or `lazers-implementor`, rename those configuration keys to `verifier` or `implementor` for new sessions. LAZERS carries its saved model assignments and project instructions forward.
+Select Architect in OpenCode to start a task. The runtime assigns Implementor, Auditor and Verifier to the task’s current phase. If your OpenCode configuration customizes `lazers-verifier` or `lazers-implementor`, rename those configuration keys to `verifier` or `implementor` for new sessions. LAZERS carries its saved model assignments and project instructions forward.
 
 ## Start here
 

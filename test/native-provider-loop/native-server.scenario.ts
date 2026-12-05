@@ -22,7 +22,7 @@ describe("OpenCode native ServerFetch transport", () => {
       })
 
       const { Service } = await import("@opencode/client/service")
-      const discovered = await Service.discover({ version: "2.4.2" })
+      const discovered = await Service.discover({ version: fixture.version })
       const session = await client.session.create({
         location: { directory: fixture.root },
         agent: "build",
@@ -39,7 +39,7 @@ describe("OpenCode native ServerFetch transport", () => {
         (request) => request.sessionID === session.id && request.kind === "primary",
       )
 
-      expect(info).toMatchObject({ version: "2.4.2", pid: process.pid })
+      expect(info).toMatchObject({ version: fixture.version, pid: process.pid })
       expect(discovered).toMatchObject({ url: fixture.endpoint, auth: undefined })
       expect(
         fixture.requests.filter((request) => request.path === "/api/info").length,

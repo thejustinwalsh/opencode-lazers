@@ -1,3 +1,4 @@
+import { outstandingResult, rebindCompletionRoute, stagedCompletion } from "./task-completion.ts"
 import type { Database } from "bun:sqlite"
 import { pendingTaskCancel } from "./task-cancel.ts"
 import { attemptModel } from "./attempt-model.ts"
@@ -204,6 +205,30 @@ export class CommandsRecovery {
       db.query(
         "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'preparing'),message_id=? WHERE id=?",
       ).run(resumedMessageID, attempt.id)
+      if (
+        continuingTerminalWorker &&
+        terminalContinuation?.worker.outcome === "interrupted" &&
+        stagedCompletion(attempt)
+      ) {
+        const pending = outstandingResult(
+          db,
+          attempt,
+          terminalContinuation.inputID,
+          terminalContinuation.worker.turn?.restartInputs,
+        )
+        if (
+          pending &&
+          ["awaiting_work", "awaiting_packet", "judging"].includes(pending.row.route_state)
+        )
+          rebindCompletionRoute(
+            db,
+            attempt.id,
+            attempt.message_id,
+            resumedMessageID,
+            pending.input,
+            resumedMessageID,
+          )
+      }
     }
     db.query(
       "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,artifact=NULL,version=version+1 WHERE id=?",

@@ -2,11 +2,17 @@ import { gitAsync, type commitArtifact } from "./artifacts.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import type { AttemptRow } from "./store.ts"
 import { planIs } from "./identity-read.ts"
+import { checkingInput } from "./task-completion.ts"
+import { readCommitHandoff } from "./commit-handoff-store.ts"
 
 type Candidate = Awaited<ReturnType<typeof commitArtifact>>
 type Publication = {
   attemptID: string
   messageID: string
+  inputID?: string
+  handoffID?: string
+  /** The checkout whose candidate was captured; commit-bound routes use a private checkout. */
+  workspace?: string
   repairID?: string
   previousHead: string
   candidate: Candidate
@@ -16,14 +22,28 @@ type Publication = {
 /** The existing transition journal also covers the Git/SQLite publication boundary. */
 function latestPublication(core: RuntimeCore, attempt: AttemptRow, repairID?: string) {
   const event = core.store.activityEvents(attempt.plan_id, attempt.task_id, {
-    events: ["CANDIDATE_CAPTURED"],
+    events: ["CANDIDATE_CAPTURED", "SUBMISSION_CHECKS_STARTED"],
     payload: { attemptID: attempt.id, messageID: attempt.message_id },
     newest: true,
     limit: 1,
   })[0]
-  if (!event) return undefined
+  if (event?.event !== "CANDIDATE_CAPTURED") return undefined
   const publication = JSON.parse(event.payload) as Publication
-  return publication.repairID === repairID ? { event, publication } : undefined
+  if (publication.repairID !== repairID) return undefined
+  if (JSON.parse(attempt.policy).commitHandoff === true) {
+    const current = core.store.read((db) => {
+      const inputID = checkingInput(db, attempt) ?? attempt.message_id
+      const handoff = readCommitHandoff(db, {
+        attemptID: attempt.id,
+        assignmentID: attempt.message_id,
+        inputID,
+      })
+      return { inputID, handoffID: handoff?.handoffID }
+    })
+    if (publication.inputID !== current.inputID || publication.handoffID !== current.handoffID)
+      return undefined
+  }
+  return { event, publication }
 }
 
 function reconciledAfter(core: RuntimeCore, attempt: AttemptRow, id: number) {
@@ -72,10 +92,11 @@ async function finishPublication(
   publication: Publication,
   fence: number,
 ) {
-  const head = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
+  const workspace = publication.workspace ?? attempt.workspace
+  const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
   // A concurrent author is never reset. Their newer work is captured after this candidate's checks.
   if (head === publication.previousHead && head !== publication.candidate.commit)
-    await gitAsync(attempt.workspace, ["update-ref", "HEAD", publication.candidate.commit, head])
+    await gitAsync(workspace, ["update-ref", "HEAD", publication.candidate.commit, head])
   recordCandidateArtifact(core, attempt, publication.candidate.commit, fence)
 }
 
@@ -85,9 +106,11 @@ export async function recoverCandidatePublication(
   attempt: AttemptRow,
   fence: number,
   repairID?: string,
+  workspace = attempt.workspace,
 ) {
   const latest = latestPublication(core, attempt, repairID)
   if (!latest || latest.publication.candidate.commit === attempt.artifact) return false
+  if (latest.publication.workspace && latest.publication.workspace !== workspace) return false
   await finishPublication(core, attempt, latest.publication, fence)
   return true
 }
@@ -101,6 +124,7 @@ export async function publishCandidate(
   fence: number,
   automatic: boolean,
   repairID?: string,
+  workspace = attempt.workspace,
 ) {
   const previous = latestPublication(core, attempt, repairID)
   const priorRound =
@@ -109,6 +133,18 @@ export async function publishCandidate(
   const publication: Publication = {
     attemptID: attempt.id,
     messageID: attempt.message_id,
+    workspace,
+    ...(JSON.parse(attempt.policy).commitHandoff === true
+      ? core.store.read((db) => {
+          const inputID = checkingInput(db, attempt) ?? attempt.message_id
+          const handoff = readCommitHandoff(db, {
+            attemptID: attempt.id,
+            assignmentID: attempt.message_id,
+            inputID,
+          })
+          return { inputID, handoffID: handoff?.handoffID }
+        })
+      : {}),
     ...(repairID ? { repairID } : {}),
     previousHead,
     candidate,

@@ -1,6 +1,10 @@
+import { reviewedParentBaseline } from "./integration/reviewed-parent.ts"
+import { completionRole } from "./task-completion.ts"
 import { messageID, isCommitID, sessionID } from "./runtime-helpers.ts"
 import { finishWorktreeBranch } from "./plan-workspace/worktree-branch.ts"
-import { isWorkerAgent, workerAgent } from "./worker-agent.ts"
+import { taskPhaseAction } from "./lifecycle-machines.ts"
+import { attemptPhase, taskPhase } from "./task-phase.ts"
+import { isWorkerAgent, plannedWorkerAgent } from "./worker-agent.ts"
 import type { WorkerAgent } from "./worker-agent.ts"
 import {
   evaluatePrerequisiteIntegration,
@@ -37,7 +41,12 @@ import type { ModelMappingResolver } from "../models/mapping-resolver.ts"
 import type { fallowConfigGate } from "../audit/fallow-gate.ts"
 import { planIs } from "./identity-read.ts"
 
-type PlanReservation = { shared: boolean; scopes: string[]; workspaceKey: string }
+type PlanReservation = {
+  shared: boolean
+  scopes: string[]
+  workspaceKey: string
+  prTargetID?: string
+}
 type WorkerDispatchRoute = {
   selectedAgent: WorkerAgent
   persona: NonNullable<PlanInput["nodes"][number]["persona"]> | undefined
@@ -51,7 +60,7 @@ export type DispatchDeps = {
   modelMappingResolver: ModelMappingResolver
   fallowReviewEnabled: boolean
   fallowGate: () => ReturnType<typeof fallowConfigGate>
-  prepareWorker: (plan: PlanRow, attempt: AttemptRow, fence: number) => Promise<void>
+  advanceAttempt: (plan: PlanRow, attempt: AttemptRow, fence: number) => Promise<void>
   startupRecoveryAuthorization: JournalDeps["startupRecoveryAuthorization"]
   startupRecoveryAuthorityCurrent: JournalDeps["startupRecoveryAuthorityCurrent"]
   journal: {
@@ -72,7 +81,7 @@ export class Dispatch {
   private readonly modelMappingResolver: ModelMappingResolver
   private readonly fallowReviewEnabled: boolean
   private readonly fallowGate: DispatchDeps["fallowGate"]
-  private readonly prepareWorker: DispatchDeps["prepareWorker"]
+  private readonly advanceAttempt: DispatchDeps["advanceAttempt"]
   private readonly startupRecoveryAuthorization: DispatchDeps["startupRecoveryAuthorization"]
   private readonly startupRecoveryAuthorityCurrent: DispatchDeps["startupRecoveryAuthorityCurrent"]
   private readonly hold: RuntimeJournal["hold"]
@@ -88,7 +97,7 @@ export class Dispatch {
     this.modelMappingResolver = deps.modelMappingResolver
     this.fallowReviewEnabled = deps.fallowReviewEnabled
     this.fallowGate = () => deps.fallowGate()
-    this.prepareWorker = (...args) => deps.prepareWorker(...args)
+    this.advanceAttempt = (...args) => deps.advanceAttempt(...args)
     this.startupRecoveryAuthorization = (...args) => deps.startupRecoveryAuthorization(...args)
     this.startupRecoveryAuthorityCurrent = (...args) =>
       deps.startupRecoveryAuthorityCurrent(...args)
@@ -221,6 +230,26 @@ export class Dispatch {
         baseline: candidateBaseline ?? input.baseCommit,
       }
     const directory = this.store.planWorkspaceDirectory(plan.id)
+    const reviewed = input.dependencies.find(
+      (edge) => edge.successor === node.task_id && edge.reviewedParent,
+    )
+    if (reviewed) {
+      const decision = await reviewedParentBaseline({
+        store: this.store,
+        directory,
+        projectID: this.core.projectID,
+        planID: plan.id,
+        childID: node.task_id,
+        parentID: reviewed.prerequisite,
+        prerequisites,
+        candidateBaseline,
+        evidence: this.artifactEvidence,
+      })
+      if (decision) {
+        this.observePrerequisites(plan.id, node.task_id, decision)
+        return decision
+      }
+    }
     const target = await managedTaskPrerequisiteTarget({
       repository: this.store.repository,
       projectID: this.core.projectID,
@@ -361,6 +390,7 @@ export class Dispatch {
       shared: this.store.isPlanHomeWorkspace(attempt.plan_id, attempt.workspace),
       scopes: this.store.effectiveReservationScope(attempt.task_id),
       workspaceKey: this.store.planWorkspaceKey(attempt.plan_id),
+      prTargetID: this.store.prTargetID(attempt.task_id),
     }
   }
 
@@ -370,6 +400,7 @@ export class Dispatch {
         shared: false,
         scopes: this.store.effectiveReservationScope(adoption.task_id),
         workspaceKey: this.store.planWorkspaceKey(adoption.plan_id),
+        prTargetID: this.store.prTargetID(adoption.task_id),
       }),
     )
   }
@@ -446,6 +477,14 @@ export class Dispatch {
     })
     const policy = {
       agent: selectedAgent,
+      ...(this.host.completionInput
+        ? {
+            completionTool: completionRole(selectedAgent).tool,
+            inlineChecks: true,
+            commitHandoff: true,
+            completionFailureLimit: this.core.completionFailureLimit?.(selectedAgent) ?? 5,
+          }
+        : {}),
       workspaceMode: input.workspaceMode,
       model,
       ...(routeDecision ? { routeDecision } : {}),
@@ -480,12 +519,14 @@ export class Dispatch {
       const currentNode = this.store
         .nodes(plan.id)
         .find((candidate) => candidate.task_id === node.task_id)
+      const currentPhase = taskPhase(db, node.task_id)
       if (
         !current ||
         current.state !== "running" ||
         this.store.effectiveDispatchPause(plan.id) !== undefined ||
         current.revision !== plan.revision ||
         current.body !== plan.body ||
+        taskPhaseAction(currentPhase?.phase) !== "admitWorker" ||
         currentNode?.state !== node.state
       )
         return "stale" as const
@@ -494,6 +535,7 @@ export class Dispatch {
           shared: input.workspaceMode === "shared",
           scopes: this.store.effectiveReservationScope(task.id),
           workspaceKey,
+          prTargetID: this.store.prTargetID(task.id),
         })
       )
         throw new Error("A pending descendant adoption reserves this task's scope")
@@ -537,7 +579,7 @@ export class Dispatch {
     )
       return "admitted"
     if (this.isAdmissionOwner(plan.id, admissionOwner))
-      await this.prepareWorker(plan, attempt, fence)
+      await this.advanceAttempt(plan, attempt, fence)
     return "admitted"
   }
 
@@ -614,6 +656,9 @@ export class Dispatch {
     if (
       plan?.state !== "running" ||
       currentAttempt?.state !== "preparing" ||
+      currentAttempt.message_id !== attempt.message_id ||
+      currentAttempt.session_id !== attempt.session_id ||
+      attemptPhase(this.store, currentAttempt) !== "assigned" ||
       !this.preparationAllowed(currentAttempt)
     ) {
       if (currentAttempt)
@@ -804,9 +849,10 @@ export class Dispatch {
     taskID: string,
     input: PlanInput,
   ): Promise<WorkerDispatchRoute | undefined> {
-    const selectedAgent = workerAgent(input.workerAgent)
+    const node = input.nodes.find((candidate) => candidate.taskID === taskID)!
+    const selectedAgent = plannedWorkerAgent(input, node)
     if (!(await this.selectedAgentAvailable(plan, selectedAgent))) return undefined
-    const persona = input.nodes.find((candidate) => candidate.taskID === taskID)?.persona
+    const persona = node.persona
     const configuredAgent = await this.currentAgentRoute(plan, selectedAgent, input.workerModel)
     if (configuredAgent === undefined) return undefined
     const routeDecision = this.workerRouteDecision(

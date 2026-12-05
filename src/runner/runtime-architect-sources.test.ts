@@ -12,12 +12,18 @@ import {
   cleanup,
   fixture,
   holdInterruptedAttempt,
-  prepareIdleArchitect,
+  seedLegacyArchitectRenewal,
   transitions,
   useRuntimeFixtureCleanup,
 } from "./runtime.fixture.ts"
 
 useRuntimeFixtureCleanup()
+
+/** Source-journal tests model a renewal that already exists on disk. A cache miss alone must not
+ * create one, so seed the durable legacy operation before exercising its recovery/read paths. */
+async function prepareIdleArchitect(f: ReturnType<typeof fixture>, now: number, idleFor: number) {
+  return (await seedLegacyArchitectRenewal(f, now, idleFor)).attempt
+}
 
 test("F-S3-1 archived sources leave polling while their history and native-event recovery survive", async () => {
   const now = 2_000_000_519_000
@@ -126,9 +132,8 @@ test("late and mutable assistant tool results update the source journal without 
     taskFiles: [{ name: "a", path: "mutable-source-result.txt" }],
   })
   const attempt = await prepareIdleArchitect(f, now, 1_000)
-  await f.runtime.tick()
   const renewal = f.store.architectRenewalForPlan(f.receipt.planID)!
-  expect(renewal.state).toBe("committed")
+  expect(renewal.state).toBe("creating")
 
   const privateCanary = "RAW_TOOL_ARGUMENTS_AND_REASONING_MUST_NOT_ESCAPE"
   let result: ArchitectSourceResult = {

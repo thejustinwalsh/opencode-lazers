@@ -9,6 +9,36 @@ const minute = 60_000
 type Family = "claude" | "responses"
 type Lifetime = { ttlMs: number; source: "requested" | "default" | "estimate" }
 
+type CacheRoute = {
+  provider: string
+  model: string
+  origin: string
+  pathname: string
+}
+
+function routeKey(route: CacheRoute) {
+  return `${route.provider}\u0000${route.model}\u0000${route.origin}\u0000${route.pathname}`
+}
+
+function wireModel(body: Record<string, unknown>, selected: string) {
+  return typeof body.model === "string" && body.model.length > 0 ? body.model : selected
+}
+
+function rejectedParameter(body: string | undefined) {
+  if (body === undefined) return undefined
+  try {
+    const parsed: unknown = JSON.parse(body)
+    const error = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : undefined
+    return typeof error?.param === "string" ? error.param : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function retryKey(sessionID: string, provider: string, model: string, parameter: string) {
+  return `${sessionID}\u0000${provider}\u0000${model}\u0000${parameter}`
+}
+
 export function cacheFamily(provider: string, model: string, url: URL): Family | undefined {
   const router = provider === "openrouter" && url.hostname === "openrouter.ai"
   const claude = router ? model.startsWith("anthropic/claude-") : model.startsWith("claude-")
@@ -54,15 +84,17 @@ function claudeMarkers(body: Record<string, unknown>) {
 
 export function setArchitectRetention(body: Record<string, unknown>, family: Family) {
   if (family === "responses") {
-    // OpenCode lowers a configured 24h window to the legacy field. Submit one retention choice.
-    delete body.prompt_cache_retention
-    const options = isRecord(body.prompt_cache_options) ? body.prompt_cache_options : {}
-    body.prompt_cache_options = { ...options, ttl: "12h" }
-    return
+    // Respect a retention field that was already on the wire. It may have been
+    // supplied by OpenCode or the provider adapter and is not ours to replace.
+    if (body.prompt_cache_retention !== undefined || body.prompt_cache_options !== undefined)
+      return false
+    body.prompt_cache_options = { ttl: "12h" }
+    return true
   }
   const markers = claudeMarkers(body)
   if (!markers.length) body.cache_control = { type: "ephemeral", ttl: "1h" }
   else for (const marker of markers) marker.ttl = "1h"
+  return true
 }
 
 function durationMs(value: unknown) {
@@ -106,22 +138,31 @@ export function managedCacheObservation(store: RunnerStore, sessionID: string, m
 }
 
 export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore, now = Date.now) {
-  type Observation = Lifetime & { startedAt: number }
+  type Observation = Lifetime & {
+    startedAt: number
+    route?: string
+    ownsPromptCacheOptions?: boolean
+  }
   const pending = new WeakMap<Request, Observation>()
+  // Provider rejections are scoped to the exact wire route. A model label is
+  // not enough evidence to disable retention for every route using that label.
+  const rejectedPromptCacheOptions = new Set<string>()
+  const retryableRejections = new Set<string>()
   const managed = (sessionID: string, architect: boolean) =>
-    store.read((db) =>
-      architect
-        ? db
-            .query(
-              "SELECT 1 FROM runner_plans WHERE project_directory=? AND owner=? AND state NOT IN ('integrated','incorporated','cancelled') LIMIT 1",
-            )
-            .get(store.repository.projectDirectory, sessionID)
-        : db
-            .query(
-              "SELECT 1 FROM runner_task_bindings WHERE session_id=? AND state IN ('preparing','running','verifying') LIMIT 1",
-            )
-            .get(sessionID),
-    )
+    store.read((db) => {
+      const task = db
+        .query(
+          "SELECT 1 FROM runner_task_bindings WHERE session_id=? AND state IN ('preparing','running','verifying') LIMIT 1",
+        )
+        .get(sessionID)
+      if (task || !architect) return task
+
+      return db
+        .query(
+          "SELECT 1 FROM runner_plans WHERE project_directory=? AND owner=? AND state NOT IN ('integrated','incorporated','cancelled') LIMIT 1",
+        )
+        .get(store.repository.projectDirectory, sessionID)
+    })
   return Effect.gen(function* () {
     yield* ctx.session.hook("http.request", (event) =>
       Effect.promise(async () => {
@@ -129,29 +170,47 @@ export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore, n
         const architect = event.agent === "architect"
         if (!managed(event.sessionID, architect)) return
         const url = new URL(event.request.url)
-        const family = cacheFamily(event.model.providerID, event.model.id, url)
         const directResponses =
           event.model.providerID === "openai" &&
           url.origin === "https://api.openai.com" &&
           url.pathname === "/v1/responses"
-        let sentLifetime = lifetime(family)
-        if (family || directResponses) {
-          let body: unknown
+        let body: Record<string, unknown> | undefined
+        const selectedFamily = cacheFamily(event.model.providerID, event.model.id, url)
+        if (directResponses || selectedFamily) {
           try {
-            body = await event.request.clone().json()
+            const parsed: unknown = await event.request.clone().json()
+            if (isRecord(parsed)) body = parsed
           } catch {
             // A consumed or non-JSON request stays under the transport's control.
-            return
+            if (directResponses || selectedFamily) return
           }
-          if (!isRecord(body)) return
-          if (architect && family) {
-            setArchitectRetention(body, family)
+          if (!body && (directResponses || selectedFamily)) return
+        }
+        const selectedModel = wireModel(body ?? {}, event.model.id)
+        const family = cacheFamily(event.model.providerID, selectedModel, url)
+        const route = routeKey({
+          provider: event.model.providerID,
+          model: selectedModel,
+          origin: url.origin,
+          pathname: url.pathname,
+        })
+        const canAddPromptCacheOptions =
+          family === "responses" && !rejectedPromptCacheOptions.has(route)
+        let ownsPromptCacheOptions = false
+        if (architect && family === "responses" && canAddPromptCacheOptions && body) {
+          ownsPromptCacheOptions = setArchitectRetention(body, family)
+          if (ownsPromptCacheOptions) {
             const headers = new Headers(event.request.headers)
             headers.delete("content-length")
             event.request = new Request(event.request, { body: JSON.stringify(body), headers })
           }
-          sentLifetime = lifetime(family ?? (directResponses ? "responses" : undefined), body)
+        } else if (architect && family === "claude" && body) {
+          setArchitectRetention(body, family)
+          const headers = new Headers(event.request.headers)
+          headers.delete("content-length")
+          event.request = new Request(event.request, { body: JSON.stringify(body), headers })
         }
+        const sentLifetime = lifetime(family ?? (directResponses ? "responses" : undefined), body)
         if (architect && sentLifetime.source === "estimate")
           sentLifetime.ttlMs = architectCacheWindowMs(
             ctx.options?.architectCacheWindowMs ?? ctx.options?.architectIdleWindowMs,
@@ -159,15 +218,31 @@ export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore, n
         pending.set(event.request, {
           ...sentLifetime,
           startedAt: now(),
+          route: family === "responses" ? route : undefined,
+          ownsPromptCacheOptions,
         })
       }),
     )
     yield* ctx.session.hook("http.response", (event) =>
-      Effect.sync(() => {
+      Effect.promise(async () => {
         const sent = pending.get(event.request)
         pending.delete(event.request)
-        if (!sent || !event.response.ok || !managed(event.sessionID, event.agent === "architect"))
-          return
+        if (!sent) return
+        if (sent.ownsPromptCacheOptions && sent.route && event.response.status === 400) {
+          try {
+            const responseBody = await event.response.clone().text()
+            const parameter = rejectedParameter(responseBody)
+            if (parameter === "prompt_cache_options") {
+              rejectedPromptCacheOptions.add(sent.route)
+              retryableRejections.add(
+                retryKey(event.sessionID, event.model.providerID, event.model.id, parameter),
+              )
+            }
+          } catch {
+            // A non-JSON error cannot establish a scoped parameter rejection.
+          }
+        }
+        if (!event.response.ok || !managed(event.sessionID, event.agent === "architect")) return
         const deadline = sent.startedAt + sent.ttlMs
         store.atomic((db) =>
           db
@@ -189,6 +264,16 @@ export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore, n
               sent.source,
             ),
         )
+      }),
+    )
+    yield* ctx.session.hook("retry", (event) =>
+      Effect.sync(() => {
+        if (event.error.status !== 400) return
+        const parameter = rejectedParameter(event.error.response?.body)
+        if (parameter !== "prompt_cache_options") return
+        const key = retryKey(event.sessionID, event.model.providerID, event.model.id, parameter)
+        if (!retryableRejections.delete(key)) return
+        event.decision = { retry: true, delay: 0 }
       }),
     )
   })

@@ -1,21 +1,27 @@
+import { taskHandoffBrief } from "./task-handoff-brief.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
 import { reviewTurnUnsettled } from "./integration-review/execution.ts"
-import { taskPhase, phaseOwnsNextAction } from "./task-phase.ts"
+import {
+  taskPhase,
+  legacyConcernWorkerActive,
+  phaseOwnsNextAction,
+  queueWaitHasPhaseOwner,
+  taskPhaseRecipient,
+} from "./task-phase.ts"
 import { prepareColdDispatch } from "./cold-dispatch.ts"
 import { planWorkSettled } from "./plan-machine.ts"
 import { planWorkNodes } from "./task-cancel.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
-import type { ArchitectRenewal } from "./architect-renewal.ts"
 import type { HostSession } from "./host.ts"
 import { hostMessageByID } from "./host-reads.ts"
 import type { PlanRow, OutboxRow } from "./store.ts"
-import { addOutboxReceipt, RENEWAL_SUCCESSOR_REFUSED } from "./store.ts"
+import { addOutboxReceipt } from "./store.ts"
 import { coalescedOutcomeText } from "./outcome.ts"
 import { Delivery, guidanceLedgerFor } from "../guidance/index.ts"
 import { isOwnedOutcomeTranscript, isOwnedQueuedOutcome, parseOutcomeOwnership } from "./inbox.ts"
 import type { OutcomeOwnership } from "./inbox.ts"
 import { sameProject } from "../project-key.ts"
-import { outcomeStream, outcomeTaskIDs, partitionOutcomeRows } from "./outcome-streams.ts"
+import { outcomeTaskIDs } from "./outcome-streams.ts"
 
 import type { TaskRuntime } from "./runtime.ts"
 import { errorText, messageID } from "./runtime-helpers.ts"
@@ -39,8 +45,6 @@ const STANDING_STATUSES: ReadonlySet<unknown> = new Set([
 type DeliveryBatch = {
   retry: boolean
   coldRows: Set<string>
-  renewed: boolean
-  freshStreamContexts: Map<string, string>
   sessions: Map<string, OutboxRow[]>
 }
 
@@ -85,11 +89,6 @@ export class OutcomeDelivery {
       directory: TaskRuntime["directory"]
       ensureArchitectOwner: ArchitectOwnership["ensureArchitectOwner"]
       architectRoute: ArchitectOwnership["architectRoute"]
-      architectRouteForPlan: ArchitectOwnership["architectRouteForPlan"]
-      createArchitectStream: ArchitectOwnership["createArchitectStream"]
-      adoptArchitectOwner: ArchitectOwnership["adoptArchitectOwner"]
-      recordArchitectRoute: ArchitectOwnership["recordArchitectRoute"]
-      considerArchitectRenewal: ArchitectRenewal["considerArchitectRenewal"]
       host: TaskRuntime["host"]
       owner: TaskRuntime["owner"]
       projectID: TaskRuntime["projectID"]
@@ -127,26 +126,21 @@ export class OutcomeDelivery {
     }
   }
 
-  /** Concise seed for a newly created stream; full contracts remain behind lz-get-task. */
-  private freshArchitectStreamContext(plan: PlanRow, taskIDs: readonly string[]) {
+  /** Concise seed after a custom compaction; full contracts remain behind lz-get-task. */
+  private freshArchitectContext(plan: PlanRow, taskIDs: readonly string[]) {
     const nodes = new Map(this.runtime.store.nodes(plan.id).map((node) => [node.task_id, node]))
     const tasks = taskIDs.map((taskID) => {
       const task = this.runtime.store.repository.get(taskID)
       const node = nodes.get(taskID)
-      const attemptID = this.runtime.store.latestAttemptID(plan.id, taskID)
-      const attempt = attemptID ? this.runtime.store.attempt(attemptID) : undefined
       const objective = task?.proposal.objective.replace(/\s+/g, " ").trim().slice(0, 240)
       return [
         `- ${taskID}: ${objective || "read the current task contract"}`,
         `node=${node?.state ?? "unknown"}${node?.reason ? ` (${node.reason.slice(0, 160)})` : ""}`,
-        attempt
-          ? `attempt=${attempt.number} worker=${attempt.session_id} workspace=${attempt.workspace}`
-          : "attempt=none",
       ].join(" · ")
     })
     return [
-      "LAZERS fresh Architect stream",
-      "Work only on the listed task stream. Use lz-get-task for each full contract and lz-inspect-plan for dependencies.",
+      "LAZERS Architect context reset",
+      "Work on the listed tasks. Use lz-get-task for each full contract and lz-inspect-plan for dependencies.",
       ...tasks,
     ].join("\n")
   }
@@ -230,19 +224,44 @@ export class OutcomeDelivery {
    * replaces an earlier one; handoffs, queue reviews and holds are decisions
    * that a later outcome does not answer, so they stay.
    */
-  private obsoleteReviewReminder(plan: PlanRow, payload: Record<string, unknown>) {
+  private obsoleteReviewReminder(
+    plan: PlanRow,
+    payload: Record<string, unknown>,
+    recipient: string,
+  ) {
     const { store } = this.runtime
     if (payload.status === "recovery-bundle" && Array.isArray(payload.items))
       return payload.items.some((item) => {
-        if (item.kind !== "accepted-unintegrated" && item.kind !== "cleanup-blocked") return false
+        if (typeof item.planID !== "string") return false
         const current = store.plan(item.planID)
-        return current && phaseOwnsNextAction(store, current)
+        return (
+          !current ||
+          current.owner !== recipient ||
+          (item.kind === "worker-concern"
+            ? !legacyConcernWorkerActive(store, current, item.taskID, item.attemptID)
+            : phaseOwnsNextAction(store, current, item.taskID ?? undefined))
+        )
       })
+    if (payload.status === HEALTH_CHECK_STATUS && typeof payload.taskID === "string")
+      return (
+        !legacyConcernWorkerActive(
+          store,
+          plan,
+          payload.taskID,
+          typeof payload.attemptID === "string" ? payload.attemptID : undefined,
+        ) || plan.owner !== recipient
+      )
     if (payload.status === "queue-review" && Array.isArray(payload.waiting))
       return payload.waiting.some((wait) => {
         const current = store.plan(wait.planID)
-        return current && phaseOwnsNextAction(store, current)
+        return (
+          current &&
+          (queueWaitHasPhaseOwner(store, wait) ||
+            (wait.state !== "running" && phaseOwnsNextAction(store, current)))
+        )
       })
+    if (payload.status === "blocked" && plan.state === "blocked" && plan.wait_context)
+      return phaseOwnsNextAction(store, plan)
     if (!["task-accepted", "accepted", "cleanup-blocked"].includes(String(payload.status)))
       return false
     return phaseOwnsNextAction(
@@ -261,7 +280,7 @@ export class OutcomeDelivery {
       } catch {
         continue
       }
-      if (this.obsoleteReviewReminder(plan, older)) {
+      if (this.obsoleteReviewReminder(plan, older, message.session_id)) {
         this.outcomeState(
           message,
           "superseded",
@@ -434,7 +453,6 @@ export class OutcomeDelivery {
     pendingRows: OutboxRow[],
     fence: number,
     coldRows: Set<string>,
-    freshStreamContext?: string,
   ): Promise<boolean> {
     const host = this.runtime.host
     let rows = pendingRows
@@ -466,17 +484,44 @@ export class OutcomeDelivery {
         : []
     })
 
-    if (stale.some((entry) => entry.id === carrier.message_id)) {
-      // An earlier send landed before its result was recorded.
-      for (const row of rows)
+    const carrierOwnership = this.ownership(carrier) ?? this.createOwnership(carrier, sessionID)
+    const queuedCarrier = queued.find((entry) => isOwnedQueuedOutcome(entry, carrierOwnership))
+    let observed = queuedCarrier?.metadata
+    if (!observed) {
+      try {
+        const message = await hostMessageByID(host, sessionID, carrier.message_id)
+        if (message && isOwnedOutcomeTranscript(message, carrierOwnership))
+          observed = message.metadata
+      } catch (error) {
+        this.hold(
+          rows,
+          "OUTCOME_DELIVERY_FAILED",
+          { sessionID, error: errorText(error).slice(0, 300) },
+          fence,
+        )
+        return true
+      }
+    }
+    if (observed) {
+      const covered = new Set(
+        Array.isArray(observed.lazersOutboxIDs) ? observed.lazersOutboxIDs : [],
+      )
+      covered.add(carrier.id)
+      for (const row of rows.filter((row) => covered.has(row.id)))
         this.outcomeState(
           row,
           "delivered",
-          { kind: "native-inbox-observed", sessionID },
+          {
+            kind: queuedCarrier ? "native-inbox-observed" : "native-transcript-observed",
+            sessionID,
+            ...(row.id === carrier.id && covered.size > 1
+              ? { coalescedOutboxIDs: [...covered] }
+              : {}),
+          },
           "OUTCOME_HOST_DELIVERED",
           fence,
         )
-      return false
+      return rows.some((row) => !covered.has(row.id))
     }
 
     // What a notice about to be replaced last told each plan.
@@ -573,44 +618,71 @@ export class OutcomeDelivery {
         )
         return true
       }
+      // Native observation can yield during a cancellation, a new review round or a retarget.
+      // Check the durable phase and recipient together after the last host read.
+      const recipient = await host.session(sessionID)
       if (this.runtime.store.architectContactPaused()) return false
-      if (
-        rows.some((row) => {
-          const payload = JSON.parse(row.payload)
-          const plan = this.runtime.store.plan(row.plan_id)
-          return (
-            !plan ||
-            this.obsoleteReviewReminder(plan, payload) ||
-            (payload.status === "integration-review" && !this.reviewDecisionBound(row, sessionID))
-          )
-        })
-      )
-        return true
+      if (!this.runtime.validArchitect(recipient)) return true
+      for (const row of rows) {
+        const current = this.runtime.store.outboxRowByID(row.id)
+        if (
+          !current ||
+          current.state !== "pending" ||
+          current.session_id !== sessionID ||
+          current.message_id !== row.message_id ||
+          (current.metadata !== null && !this.ownership(current))
+        )
+          return true
+        const plan = this.runtime.store.plan(current.plan_id)
+        const payload = JSON.parse(current.payload)
+        // Generic plan outcomes are pinned to the plan's current Architect. Review and
+        // recovery rows have their own durable recipient binding and must remain deliverable
+        // while a plan owner changes.
+        const ownerBound = payload.status !== "integration-review" && !isRecoveryBundleRow(current)
+        if (
+          !plan ||
+          (ownerBound && plan.owner !== sessionID) ||
+          this.obsoleteReviewReminder(plan, payload, sessionID) ||
+          (payload.status === "integration-review" && !this.reviewDecisionBound(current, sessionID))
+        )
+          return true
+      }
+      let resetBrief: string | undefined
       if (dispatch === "compacted") {
         const briefs = [...pendingPlanGroups(summary)].flatMap((group) => {
           const plan = this.runtime.store.plan(group[0]!.plan_id)
           if (!plan) return []
-          return partitionOutcomeRows(plan, group).map((partition) => {
-            const stream = outcomeStream(plan, partition)
-            return stream
-              ? this.freshArchitectStreamContext(plan, stream.taskIDs)
-              : `Resume plan ${plan.id}. Read its current state with lz-inspect-plan.`
-          })
+          const byNotice = group.map(outcomeTaskIDs)
+          const taskIDs = [...new Set(byNotice.flat())]
+          const briefs: string[] = []
+          if (byNotice.some((ids) => !ids.length))
+            briefs.push(`Resume plan ${plan.id}. Read its current state with lz-inspect-plan.`)
+          if (taskIDs.length) briefs.push(this.freshArchitectContext(plan, taskIDs))
+          return briefs
         })
-        freshStreamContext = [...new Set(briefs)].join("\n\n")
+        resetBrief = [...new Set(briefs)].join("\n\n")
       }
+      const handoffs = [...pendingPlanGroups(rows)]
+        .map((group) =>
+          taskHandoffBrief(this.runtime.store, group[0]!.plan_id, group.flatMap(outcomeTaskIDs)),
+        )
+        .filter(Boolean)
       await host.notify({
         sessionID,
         id: carrier.message_id,
         text:
-          (freshStreamContext ? `${freshStreamContext}\n\n` : "") +
+          (resetBrief ? `${resetBrief}\n\n` : "") +
           coalescedOutcomeText(
             summary.map((row) => ({ planID: row.plan_id, payload: row.payload })),
             this.runtime.store.repository.projectCode(),
             guidance,
-          ),
+          ) +
+          (handoffs.length ? "\n\n" + handoffs.join("\n\n") : ""),
         resume: rows.some((row) => Boolean(row.resume)),
-        metadata: ownership,
+        metadata:
+          rows.length > 1
+            ? { ...ownership, lazersOutboxIDs: rows.map((row) => row.id) }
+            : ownership,
       })
     } catch (error) {
       // A lost response may still have admitted the notice. If it is queued or already
@@ -730,7 +802,11 @@ export class OutcomeDelivery {
           continue
         }
         const decisionPhase = review.state === "stopped" ? "auditWaiting" : "decision"
-        if (assignments.some((a) => a?.phase !== decisionPhase)) {
+        if (
+          assignments.some(
+            (a) => taskPhaseRecipient(a?.phase) !== "architect" || a?.phase !== decisionPhase,
+          )
+        ) {
           batch.retry = true
           continue
         }
@@ -797,9 +873,7 @@ export class OutcomeDelivery {
         if (
           this.runtime.architectRoute(recipient).reason === "cache-cold" &&
           this.runtime.host.requestCompaction &&
-          this.runtime.store
-            .architectStreamTaskIDs(recipient.id)
-            .some((id) => review.taskIDs.includes(id))
+          this.runtime.store.hasPriorArchitectDelivery(row.plan_id, recipient.id, review.taskIDs)
         )
           for (const notice of pinned) batch.coldRows.add(notice.id)
         addSessionRows(batch, recipient.id, pinned)
@@ -823,110 +897,38 @@ export class OutcomeDelivery {
     return current
   }
 
-  private async reuseStreamTarget(
+  /**
+   * Generic outcomes stay with the plan's current Architect. Task IDs describe the notice, not a
+   * session boundary. Cache inspection is only meaningful when this is a return to the same owner.
+   */
+  private markColdReturns(
     plan: PlanRow,
-    initial: HostSession,
-    stream: ReturnType<typeof outcomeStream>,
-  ) {
-    let target = initial
-    let route = await this.runtime.architectRouteForPlan(plan, target, stream)
-    if (route.sessionID && route.sessionID !== target.id) {
-      const candidate = await this.runtime.host.session(route.sessionID)
-      if (this.runtime.validArchitect(candidate)) {
-        if (this.runtime.adoptArchitectOwner(plan, candidate.id)) target = candidate
-        else target = (await this.architect(plan)) ?? target
-      }
-      route = await this.runtime.architectRouteForPlan(plan, target, stream)
-    }
-    return { target, route }
-  }
-
-  private async streamTarget(
-    plan: PlanRow,
-    initial: HostSession,
-    current: OutboxRow[],
+    recipient: HostSession,
+    rows: OutboxRow[],
     batch: DeliveryBatch,
   ) {
-    const stream = outcomeStream(plan, current)
-    let { target, route } = await this.reuseStreamTarget(plan, initial, stream)
-    let streamCreated = false
+    const { host, store } = this.runtime
     if (
-      route.action === "reuse" &&
-      route.reason === "cache-cold" &&
-      route.sessionID === initial.id &&
-      initial.id === plan.owner
-    ) {
-      const previouslyDelivered = new Set(this.runtime.store.architectStreamTaskIDs(initial.id))
-      for (const row of current) {
-        const taskIDs = outcomeTaskIDs(row)
-        // Plan-wide judgement is also a return when this session has received work for this plan.
-        const returning = taskIDs.length
-          ? taskIDs.some((id) => previouslyDelivered.has(id))
-          : this.runtime.store.read((db) =>
-              db
-                .query(
-                  "SELECT 1 FROM runner_outbox WHERE plan_id=? AND session_id=? AND state='delivered' AND resume=1 LIMIT 1",
-                )
-                .get(plan.id, initial.id),
-            )
-        if (row.resume && returning) batch.coldRows.add(row.id)
-      }
-    }
-    if (route.action === "fresh" && stream) {
-      const created = await this.runtime.createArchitectStream(plan, target, stream)
-      if (created) {
-        target = created
-        streamCreated = true
-        batch.freshStreamContexts.set(
-          target.id,
-          this.freshArchitectStreamContext(plan, stream.taskIDs),
-        )
-        route = await this.runtime.architectRouteForPlan(plan, target, stream)
-      }
-    }
-    // A process can stop after native creation/adoption but before notify. Seed that first delivery again.
-    if (
-      route.action === "reuse" &&
-      route.reason === "initial" &&
-      stream &&
-      (target.metadata?.lazersStreamTaskIDs ||
-        this.runtime.store.continuation(plan.id)?.session_id === target.id)
+      recipient.id !== plan.owner ||
+      !rows.some((row) => row.resume) ||
+      !host.requestCompaction ||
+      !host.message ||
+      this.runtime.architectRoute(recipient).reason !== "cache-cold"
     )
-      batch.freshStreamContexts.set(
-        target.id,
-        this.freshArchitectStreamContext(plan, stream.taskIDs),
-      )
-    this.runtime.recordArchitectRoute(plan, route, target)
-    return { target, route, streamCreated }
-  }
-
-  private collectAfterRenewal(
-    plan: PlanRow,
-    target: HostSession,
-    current: OutboxRow[],
-    batch: DeliveryBatch,
-  ) {
-    // Committed notices follow the successor; a deferred renewal waits without another idle turn.
-    if (this.runtime.store.plan(plan.id)?.owner !== target.id) batch.renewed = true
-    else if (
-      !this.runtime.store
-        .architectRenewalForSource(target.id)
-        ?.error?.startsWith(RENEWAL_SUCCESSOR_REFUSED)
-    )
-      batch.retry = true
-    else {
-      // No successor could be created: the live predecessor keeps the plan and its news.
-      addSessionRows(batch, target.id, this.retarget(current, target.id))
+      return
+    for (const row of rows) {
+      if (row.resume && store.hasPriorArchitectDelivery(plan.id, recipient.id, outcomeTaskIDs(row)))
+        batch.coldRows.add(row.id)
     }
   }
 
-  private async collectPartition(
+  private async collectPlanNotices(
     plan: PlanRow,
-    partition: OutboxRow[],
+    rows: OutboxRow[],
     batch: DeliveryBatch,
     fence: number,
   ) {
-    const current = await this.collectRecoveryBundles(partition, batch, fence)
+    const current = await this.collectRecoveryBundles(rows, batch, fence)
     if (!current.length) return
     const initial = await this.architect(plan)
     if (!initial) {
@@ -939,17 +941,8 @@ export class OutcomeDelivery {
       )
       return
     }
-    // Fresh-versus-reuse is decided only when there is news to deliver.
-    const { target, route, streamCreated } = await this.streamTarget(plan, initial, current, batch)
-    if (
-      route.action === "fresh" &&
-      !streamCreated &&
-      (await this.runtime.considerArchitectRenewal(plan, target, fence))
-    ) {
-      this.collectAfterRenewal(plan, target, current, batch)
-      return
-    }
-    addSessionRows(batch, target.id, this.retarget(current, target.id))
+    this.markColdReturns(plan, initial, current, batch)
+    addSessionRows(batch, initial.id, this.retarget(current, initial.id))
   }
 
   private async collectPlanGroups(batch: DeliveryBatch, fence: number, closeoutOnly: boolean) {
@@ -971,8 +964,7 @@ export class OutcomeDelivery {
         if (!plan) return
         try {
           const all = await this.currentRows(ordered, plan, fence)
-          for (const partition of partitionOutcomeRows(plan, all))
-            await this.collectPartition(plan, partition, batch, fence)
+          await this.collectPlanNotices(plan, all, batch, fence)
         } catch (error) {
           batch.retry = true
           throw error
@@ -988,26 +980,12 @@ export class OutcomeDelivery {
     const batch: DeliveryBatch = {
       retry: false,
       coldRows: new Set(),
-      renewed: false,
-      freshStreamContexts: new Map(),
       sessions: new Map(),
     }
     // Notices for different plans meet here when they share an Architect.
     await this.collectPlanGroups(batch, fence, closeoutOnly)
     for (const [sessionID, rows] of batch.sessions)
-      if (
-        await this.deliverSession(
-          sessionID,
-          rows,
-          fence,
-          batch.coldRows,
-          batch.freshStreamContexts.get(sessionID),
-        )
-      )
-        batch.retry = true
-    // A renewal queued its handoff and moved the plan's notices: deliver them to the successor
-    // now. A successor has no idle history, so this pass cannot renew it again.
-    if (batch.renewed) return (await this.deliver(fence, closeoutOnly)) || batch.retry
+      if (await this.deliverSession(sessionID, rows, fence, batch.coldRows)) batch.retry = true
     return batch.retry
   }
 }

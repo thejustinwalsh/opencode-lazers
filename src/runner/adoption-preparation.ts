@@ -1,3 +1,4 @@
+import { requireTaskResult } from "./task-completion.ts"
 import { planWorkNodes } from "./task-cancel.ts"
 import { remainingIntegrationOrder, settledPlanWorkStates } from "./plan-machine.ts"
 import type { AdoptionSeed } from "./runtime-helpers.ts"
@@ -125,11 +126,17 @@ export class AdoptionPreparation {
       if (!["preparing", "running", "verifying"].includes(attempt.state)) return false
       const reservationKey = this.store.planWorkspaceKey(attempt.plan_id)
       return schedulingConflict(
-        { shared: false, scopes: scope, workspaceKey },
+        {
+          shared: false,
+          scopes: scope,
+          workspaceKey,
+          prTargetID: this.store.prTargetID(taskID),
+        },
         {
           shared: this.store.isPlanHomeWorkspace(attempt.plan_id, attempt.workspace),
           scopes: this.store.effectiveReservationScope(attempt.task_id),
           workspaceKey: reservationKey,
+          prTargetID: this.store.prTargetID(attempt.task_id),
         },
       )
     })
@@ -257,11 +264,17 @@ export class AdoptionPreparation {
     const workspaceKey = this.store.planWorkspaceKey(planID)
     const conflictingAdoption = this.store.activeAdoptions().some((adoption) =>
       schedulingConflict(
-        { shared: false, scopes, workspaceKey },
+        {
+          shared: false,
+          scopes,
+          workspaceKey,
+          prTargetID: this.store.prTargetID(taskID),
+        },
         {
           shared: false,
           scopes: this.store.effectiveReservationScope(adoption.task_id),
           workspaceKey: this.store.planWorkspaceKey(adoption.plan_id),
+          prTargetID: this.store.prTargetID(adoption.task_id),
         },
       ),
     )
@@ -306,6 +319,7 @@ export class AdoptionPreparation {
     const latest = attempts.at(-1)
     if (!node || !task || !latest || latest.id !== command.attemptID)
       throw new Error("Descendant adoption must name the exact latest task attempt")
+    requireTaskResult(this.store, latest)
     if (
       task.revision !== 1 ||
       task.revision !== input.nodes.find((entry) => entry.taskID === task.id)?.revision

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { existsSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { git } from "./artifacts.ts"
 import {
@@ -64,9 +64,9 @@ test.each([false, true])(
     await runPlan(f)
     await drive(f.runtime, 14)
     const attempts = f.store.attempts(f.receipt.planID)
-    expect(attempts.map((item) => item.state)).toEqual(shared ? ["failed"] : ["failed", "failed"])
-    for (const { id } of attempts)
-      for (const check of ["before", "content"]) expect(checked(f, check, id)).toHaveLength(1)
+    expect(attempts.map((item) => item.state)).toEqual(["failed"])
+    for (const check of ["before", "content"])
+      expect(checked(f, check, attempts[0]!.id)).toHaveLength(shared ? 1 : 2)
     expect(f.store.plan(f.receipt.planID)?.reason).toContain("code 101")
   },
 )
@@ -79,13 +79,24 @@ test("a fix and new source written during a failing pass reach the repair", asyn
     beforeCheck: "printf fixed > a.txt; mkdir -p src; printf api > src/api.ts",
     checkCommand: "exit 7",
   })
+  const prompt = f.host.prompt.bind(f.host)
+  const inputs: string[] = []
+  const returnedFiles: string[] = []
+  f.host.prompt = async (input) => {
+    if (inputs.length) {
+      for (const path of ["a.txt", "src/api.ts"])
+        returnedFiles.push(readFileSync(join(input.directory, path), "utf8"))
+    }
+    inputs.push(input.sessionID)
+    return prompt(input)
+  }
   await runPlan(f)
   await drive(f.runtime, 14)
-  const [first, second] = f.store.attempts(f.receipt.planID)
-  expect(checked(f, "content", first!.id)).toHaveLength(1)
-  expect(second!.base_commit).toBe(first!.artifact!)
-  expect(files(f, second!.base_commit)).toContain("src/api.ts")
-  expect(git(f.root, ["show", `${second!.base_commit}:a.txt`])).toBe("fixed")
+  const attempts = f.store.attempts(f.receipt.planID)
+  expect(attempts).toHaveLength(1)
+  expect(inputs).toEqual([attempts[0]!.session_id, attempts[0]!.session_id])
+  expect(returnedFiles).toEqual(["fixed", "api"])
+  expect(checked(f, "content", attempts[0]!.id)).toHaveLength(2)
 })
 
 test("a restart decides the recorded failure without running its check again", async () => {
@@ -93,24 +104,22 @@ test("a restart decides the recorded failure without running its check again", a
     ...slow,
     taskFiles,
     createScope,
-    beforeCheck: `${BUILD}; exit 9`,
-    checkCommand: (_name, _path, root) => waiting(root, BUILD),
+    beforeCheck: "true",
+    checkCommand: (_name, _path, root) => waiting(root, BUILD) + "; exit 9",
   })
   await runPlan(f)
   const driving = untilRunning(f)
   await waitForPath(join(f.root, "started"))
-  const candidate = attemptOf(f).artifact!
+  const effect = f.store.effects(f.receipt.planID).find((e) => e.kind === "verify:content")!
+  const { artifact, receiptPath } = JSON.parse(effect.payload)
+  writeFileSync(join(f.root, "release"), "")
+  await waitForPath(receiptPath)
   await f.runtime.stop()
   await driving
-  // A crash leaves no receipt of the interrupted run.
-  for (const effect of f.store.effects(f.receipt.planID))
-    if (effect.kind === "verify:content" && effect.state !== "completed")
-      rmSync(JSON.parse(effect.payload).receiptPath, { force: true })
   const reopened = reopenRuntime(f, slow.verificationTimeoutDefaults)
-  writeFileSync(join(f.root, "release"), "")
   await drive(reopened.runtime, 10)
-  expect(checked(f, "before", undefined, reopened.store)).toEqual([candidate])
-  expect(new Set(checked(f, "content", undefined, reopened.store))).toEqual(new Set([candidate]))
+  expect(checked(f, "before", undefined, reopened.store)).toEqual([artifact])
+  expect(checked(f, "content", undefined, reopened.store)).toEqual([artifact])
   expect(reopened.store.attempts(f.receipt.planID)[0]!.state).toBe("failed")
   expect(reopened.store.plan(f.receipt.planID)?.reason).toContain("code 9")
 })
@@ -120,8 +129,8 @@ test("a Reconcile during a pass does not replace a failure recorded on its candi
     ...slow,
     taskFiles,
     createScope,
-    beforeCheck: `${BUILD}; exit 9`,
-    checkCommand: (_name, _path, root) => waiting(root, BUILD),
+    beforeCheck: BUILD,
+    checkCommand: (_name, _path, root) => waiting(root, BUILD) + "; exit 9",
   })
   await runPlan(f)
   const driving = untilRunning(f)
@@ -262,4 +271,20 @@ test("a failing combined check that writes files is decided once and holds for t
   expect(
     f.store.effects(plan.id).filter((effect) => effect.kind.startsWith("graph-verify:")),
   ).toHaveLength(1)
+  const attempt = attemptOf(f)
+  const result = await f.runtime.command(
+    {
+      requestID: "return-combined-finding",
+      action: "request-changes",
+      taskID: attempt.task_id,
+      planID: plan.id,
+      reason: "Correct the failing integration behavior.",
+    },
+    "owner",
+  )
+  expect(result).toMatchObject({
+    status: "changes-requested",
+    attemptID: attempt.id,
+    sessionID: attempt.session_id,
+  })
 })

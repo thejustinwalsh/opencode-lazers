@@ -1,3 +1,12 @@
+import { completionDiagnostic } from "./completion-diagnostics.ts"
+import {
+  checkingInput,
+  completionRow,
+  rejectCheckingSubmission,
+  finishSubmissionChecks,
+  type CheckedSubmission,
+} from "./task-completion.ts"
+import { attemptPhase } from "./task-phase.ts"
 import {
   effectSuperseded,
   fallowAcceptance,
@@ -19,6 +28,7 @@ import {
   artifactUnchanged,
   changedPaths,
   checkFailureHolds,
+  checkResourcesSettled,
   commitArtifact,
   gitAsync,
   reviewedScopeBase,
@@ -47,7 +57,7 @@ import type { AttemptRow, PlanRow } from "./store.ts"
 import type { VerificationTimeoutDefaults } from "./verification-timeout.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import type { ActiveProfile } from "../projects/profile-store.ts"
-import { checkRunProfile, runnableFix } from "../projects/profile-runtime.ts"
+import { checkRunProfile, retainedCheckProfile, runnableFix } from "../projects/profile-runtime.ts"
 import { profileFixChain } from "./profile-fix.ts"
 import { legacyVerificationInputAllowed, verificationInputMatches } from "./verification-input.ts"
 import {
@@ -58,6 +68,30 @@ import {
   recoverCandidatePublication,
 } from "./candidate-publication.ts"
 import { verificationReviewHead } from "./verification-target.ts"
+import {
+  readCommitHandoff,
+  updateCommitHandoff,
+  upsertCommitHandoff,
+} from "./commit-handoff-store.ts"
+import { snapshotSelectedCommit } from "./commit-selection.ts"
+import { canonicalProjectWorktreePath } from "./workspace-location.ts"
+import {
+  checkingCommitHandoff,
+  verificationWorkspace as resolveVerificationWorkspace,
+} from "./verification-workspace.ts"
+import {
+  prepareCandidateDependencies,
+  type RetainedDependencyInstaller,
+} from "./retained-verification/isolation.ts"
+
+function candidateCheckNeedsDependencies(
+  command: string,
+  profile: ReturnType<typeof retainedCheckProfile>,
+): boolean {
+  if (profile)
+    return profile.profile.verify.some((entry) => entry.command.trim() === command.trim())
+  return /\b(?:bun|node|npm|pnpm|yarn|deno|vitest|jest|tsx|ts-node)\b/.test(command)
+}
 
 /** What `VerificationCandidate` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type VerificationCandidateDeps = {
@@ -78,6 +112,7 @@ export type VerificationCandidateDeps = {
   startAuditorReport: VerificationReview["startAuditorReport"]
   verificationTimeoutDefaults: VerificationTimeoutDefaults
   activeProfile: () => ActiveProfile | undefined
+  retainedDependencyInstaller?: RetainedDependencyInstaller
 }
 
 /**
@@ -103,6 +138,7 @@ export class VerificationCandidate {
   private readonly startAuditorReport: VerificationCandidateDeps["startAuditorReport"]
   private readonly verificationTimeoutDefaults: VerificationCandidateDeps["verificationTimeoutDefaults"]
   private readonly activeProfile: VerificationCandidateDeps["activeProfile"]
+  private readonly retainedDependencyInstaller: RetainedDependencyInstaller | undefined
 
   constructor(
     private readonly core: RuntimeCore,
@@ -125,6 +161,7 @@ export class VerificationCandidate {
     this.failAttempt = (...args) => deps.failAttempt(...args)
     this.startAuditorReport = (...args) => deps.startAuditorReport(...args)
     this.activeProfile = () => deps.activeProfile()
+    this.retainedDependencyInstaller = deps.retainedDependencyInstaller
     this.verificationTimeoutDefaults = deps.verificationTimeoutDefaults
   }
 
@@ -134,6 +171,20 @@ export class VerificationCandidate {
 
   private get directory() {
     return this.core.directory
+  }
+
+  // A retry after an actionable failure must execute the failed check again,
+  // including when a transient failure leaves the candidate unchanged.
+  private completionFailures(attempt: AttemptRow) {
+    if (!JSON.parse(attempt.policy).completionFailureLimit) return undefined
+    return this.store.read(
+      (db) =>
+        db
+          .query<{ failure_count: number }, [string, string]>(
+            "SELECT failure_count FROM runner_task_results WHERE attempt_id=? AND assignment_id=? AND state='checking' LIMIT 1",
+          )
+          .get(attempt.id, attempt.message_id)?.failure_count,
+    )
   }
 
   private get dataDirectory() {
@@ -148,6 +199,203 @@ export class VerificationCandidate {
     return this.core.progress
   }
 
+  /** The private checkout used for a commit-bound completion route, if it has been admitted. */
+  private commitHandoff(attempt: AttemptRow) {
+    return checkingCommitHandoff(this.store, attempt)
+  }
+
+  /** Checks and Fallow must use the exact candidate checkout, never the worker's dirty source. */
+  verificationWorkspace(attempt: AttemptRow): string {
+    return resolveVerificationWorkspace(this.store, attempt)
+  }
+
+  /** Admit the selected completion tree and reserve/recover its native verification checkout. */
+  private async ensureCommitHandoffWorkspace(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    fence: number,
+  ): Promise<boolean> {
+    if (JSON.parse(attempt.policy).commitHandoff !== true) return true
+    const input = this.store.read((db) => checkingInput(db, attempt) ?? attempt.message_id)
+    let handoff = this.store.read((db) =>
+      readCommitHandoff(db, {
+        attemptID: attempt.id,
+        assignmentID: attempt.message_id,
+        inputID: input,
+      }),
+    )
+    const row = this.store.read((db) => completionRow(db, attempt, input))
+    const routeCurrent = () => {
+      try {
+        this.store.fenced(this.core.owner, fence, () => undefined)
+      } catch {
+        return false
+      }
+      return this.store.read((db) => {
+        const live = db
+          .query<{ message_id: string }, [string]>(
+            "SELECT message_id FROM runner_attempts WHERE id=?",
+          )
+          .get(attempt.id)
+        const current = completionRow(db, attempt, input)
+        return Boolean(
+          live?.message_id === attempt.message_id &&
+          checkingInput(db, attempt) === input &&
+          current?.call_id === row?.call_id,
+        )
+      })
+    }
+    const newSubmission = Boolean(
+      handoff &&
+      row?.call_id &&
+      handoff.submissionCallID &&
+      row.call_id !== handoff.submissionCallID,
+    )
+    if (!handoff || newSubmission) {
+      let authored: Record<string, unknown> = {}
+      try {
+        const parsed = row?.result ? JSON.parse(row.result) : undefined
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) authored = parsed
+      } catch {
+        authored = {}
+      }
+      try {
+        const sourceHead = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
+        const selected = await snapshotSelectedCommit({
+          directory: attempt.workspace,
+          commitPaths: Array.isArray(authored.commitPaths)
+            ? authored.commitPaths.filter((path): path is string => typeof path === "string")
+            : undefined,
+          leaveUncommittedPaths: Array.isArray(authored.leaveUncommittedPaths)
+            ? authored.leaveUncommittedPaths.filter(
+                (path): path is string => typeof path === "string",
+              )
+            : undefined,
+          stagingPolicy: authored.stagingPolicy === "worktree" ? "worktree" : undefined,
+          commitMessage:
+            typeof authored.commitMessage === "string" ? authored.commitMessage : undefined,
+          parent: sourceHead,
+        })
+        if (!routeCurrent()) return false
+        const handoffID = crypto.randomUUID()
+        const requested = canonicalProjectWorktreePath(
+          this.core.directory,
+          `verification-${handoffID}`,
+        )
+        const retiredWorkspaces = [
+          ...(handoff?.retiredWorkspaces ?? []),
+          ...(newSubmission && handoff?.checkedWorkspace ? [handoff.checkedWorkspace] : []),
+        ]
+        // Record the resource reservation before invoking the native API. A crash between
+        // admission and acknowledgement therefore leaves a durable path for reconciliation.
+        handoff = this.store.fencedAtomic(this.core.owner, fence, (db) =>
+          upsertCommitHandoff(db, {
+            attemptID: attempt.id,
+            assignmentID: attempt.message_id,
+            inputID: input,
+            sourceHead,
+            selectedCommit: selected.commit,
+            checkedCommit: null,
+            finalCommit: null,
+            commitMessage: selected.message ?? null,
+            selectedPaths: selected.commitPaths,
+            excludedPaths: selected.leaveUncommittedPaths,
+            requestedWorkspace: requested,
+            checkedWorkspace: null,
+            retiredWorkspaces,
+            handoffID,
+            submissionCallID: row?.call_id ?? null,
+            terminalEvent: null,
+            terminalFeedback: null,
+            terminalScore: null,
+          }),
+        )
+      } catch (error) {
+        const message = errorText(error)
+        if (!rejectCheckingSubmission(this.core, attempt, fence, message))
+          this.hold(plan, message, ["resume", "reconcile", "cancel"])
+        return false
+      }
+    }
+    const selectedCommit = handoff.selectedCommit
+    const recorded = handoff.checkedWorkspace
+    const requested =
+      handoff.requestedWorkspace ??
+      canonicalProjectWorktreePath(this.core.directory, `verification-${handoff.handoffID}`)
+    const nativeLocations = await this.core.host.worktrees()
+    const native = (path: string) =>
+      nativeLocations.find(
+        (candidate) => candidate.replaceAll("\\", "/") === path.replaceAll("\\", "/"),
+      )
+    if (recorded) {
+      if (!native(recorded)) {
+        const message = `The recorded candidate verification checkout is no longer a native worktree: ${recorded}`
+        if (!rejectCheckingSubmission(this.core, attempt, fence, message))
+          this.hold(plan, message, ["resume", "reconcile", "cancel"])
+        return false
+      }
+      try {
+        // A prior mechanical autofix may have changed the private checkout. Its native
+        // registration and path are authoritative; do not recreate it or require selected HEAD.
+        await gitAsync(recorded, ["rev-parse", "--show-toplevel"])
+        return routeCurrent()
+      } catch (error) {
+        const message = `The recorded candidate verification checkout is unavailable: ${errorText(error)}`
+        if (!rejectCheckingSubmission(this.core, attempt, fence, message))
+          this.hold(plan, message, ["resume", "reconcile", "cancel"])
+        return false
+      }
+    }
+    try {
+      // A native call may have succeeded before its acknowledgement was lost. Attach only a
+      // unique native location at the selected commit; a colliding unrelated worktree is ignored.
+      const matching = nativeLocations.filter((candidate) => {
+        const normalized = candidate.replaceAll("\\", "/")
+        const requestedNormalized = requested.replaceAll("\\", "/")
+        return (
+          normalized === requestedNormalized || normalized.startsWith(`${requestedNormalized}-`)
+        )
+      })
+      const existing: string[] = []
+      for (const candidate of matching) {
+        try {
+          if ((await gitAsync(candidate, ["rev-parse", "HEAD"])) === selectedCommit)
+            existing.push(candidate)
+        } catch {
+          // A partially-created or unrelated location is not evidence of this candidate.
+        }
+      }
+      if (existing.length > 1)
+        throw new Error("Multiple native candidate checkouts match the lost worktree admission")
+      const workspace =
+        existing[0] ??
+        (await this.core.host.worktree({ directory: requested, base: selectedCommit }))
+      const acknowledged = await this.core.host.worktrees()
+      if (
+        !acknowledged.some(
+          (candidate) => candidate.replaceAll("\\", "/") === workspace.replaceAll("\\", "/"),
+        )
+      )
+        throw new Error("Native candidate checkout was not registered by the host")
+      if ((await gitAsync(workspace, ["rev-parse", "HEAD"])) !== selectedCommit)
+        throw new Error("Native candidate checkout did not use the selected commit")
+      if (!routeCurrent()) return false
+      handoff = this.store.fencedAtomic(this.core.owner, fence, (db) =>
+        updateCommitHandoff(
+          db,
+          { attemptID: attempt.id, assignmentID: attempt.message_id, inputID: input },
+          { requestedWorkspace: requested, checkedWorkspace: workspace },
+        )!,
+      )
+    } catch (error) {
+      const message = `Unable to reserve the candidate verification checkout: ${errorText(error)}`
+      if (!rejectCheckingSubmission(this.core, attempt, fence, message))
+        this.hold(plan, message, ["resume", "reconcile", "cancel"])
+      return false
+    }
+    return true
+  }
+
   /**
    * The mechanical fix (format and lint fix over the changed files) is idempotent, so it never
    * blocks: a completed run whose result is the candidate as it is now prepared it; one still
@@ -160,8 +408,11 @@ export class VerificationCandidate {
     proposal: TaskProposal,
     fence: number,
   ): Promise<"ready" | "prepared" | "pending" | "held"> {
+    if (!(await this.ensureCommitHandoffWorkspace(plan, attempt, fence))) return "held"
+    const workspace = this.verificationWorkspace(attempt)
     const repairID = this.retainedRepairGeneration(plan.id, attempt.task_id)
-    if (await recoverCandidatePublication(this.core, attempt, fence, repairID)) return "pending"
+    if (await recoverCandidatePublication(this.core, attempt, fence, repairID, workspace))
+      return "pending"
     if (candidateConvergenceBlocked(this.core, attempt, repairID)) {
       this.hold(plan, convergenceReason(attempt), ["reconcile", "cancel"])
       return "held"
@@ -175,22 +426,22 @@ export class VerificationCandidate {
           phase: "mechanical-preparation",
         })
     }
-    const recorded = await this.recordedPreparation(plan, attempt, repairID, fence)
+    const recorded = await this.recordedPreparation(plan, attempt, repairID, fence, workspace)
     if (recorded.result) {
       if (recorded.result !== "held") warnOverlap()
       return recorded.result
     }
-    const step = await this.preparationStep(attempt, proposal)
+    const step = await this.preparationStep(attempt, proposal, workspace)
     if (!step) return "ready"
     warnOverlap()
     if (
       this.store.isPlanHomeWorkspace(plan.id, attempt.workspace) &&
-      (await changedPaths(attempt.workspace)).length
+      (await changedPaths(attempt.workspace)).length &&
+      JSON.parse(attempt.policy).commitHandoff !== true
     ) {
-      this.hold(
-        plan,
-        "Commit task edits before verification; shared checkout has uncommitted changes",
-      )
+      const reason =
+        "Commit task edits before verification; shared checkout has uncommitted changes"
+      if (!rejectCheckingSubmission(this.core, attempt, fence, reason)) this.hold(plan, reason)
       return "held"
     }
     const check = verificationCheckWithDefaults(
@@ -198,10 +449,10 @@ export class VerificationCandidate {
       this.verificationTimeoutDefaults,
     )
     const scope = this.store.effectiveWriteScope(attempt.task_id)
-    const inputFingerprint = await workingTreeIdentity(attempt.workspace, attempt.base_commit)
+    const inputFingerprint = await workingTreeIdentity(workspace, attempt.base_commit)
     const previous = recorded.previous
     const payload = {
-      workspace: attempt.workspace,
+      workspace,
       baseCommit: attempt.base_commit,
       inputFingerprint,
       scope,
@@ -245,21 +496,65 @@ export class VerificationCandidate {
         effectID: effect.id,
       },
       run: async (signal) => {
-        const receipt = await runCheck(
-          attempt.workspace,
-          attempt.base_commit,
-          check,
-          payload.receiptPath,
-          {
+        const privateCandidate = this.commitHandoff(attempt) !== undefined
+        let setup: Awaited<ReturnType<typeof prepareCandidateDependencies>> | undefined
+        let receipt: RunnerCheckReceipt
+        try {
+          if (privateCandidate) {
+            const candidateArtifact =
+              this.commitHandoff(attempt)?.selectedCommit ?? attempt.base_commit
+            setup = await prepareCandidateDependencies({
+              candidateWorkspace: workspace,
+              candidateArtifact,
+              profile: retainedCheckProfile(
+                this.store.repository,
+                this.directory,
+                workspace,
+                step.profileRevisionID,
+              ),
+              dependencyInstaller: this.retainedDependencyInstaller,
+              signal,
+              required: true,
+            })
+          }
+          receipt = await runCheck(workspace, attempt.base_commit, check, payload.receiptPath, {
             signal,
             inputIdentity: inputFingerprint,
             environmentIdentity: step.environmentIdentity,
+            ...(setup && Object.keys(setup.environment).length
+              ? { environment: setup.environment }
+              : {}),
             ...(step.runProfile ? { profile: step.runProfile } : {}),
-          },
-        )
+          })
+          await setup?.cleanup()
+        } catch (error) {
+          try {
+            await setup?.cleanup()
+          } catch (cleanupError) {
+            throw new Error(
+              `Candidate dependency cleanup was not proven: ${errorText(cleanupError)}`,
+              { cause: error },
+            )
+          }
+          if (signal.aborted) throw error
+          receipt = {
+            id: check.id,
+            command: check.command,
+            cwd: workspace,
+            artifact: attempt.base_commit,
+            inputIdentity: inputFingerprint,
+            environmentIdentity: step.environmentIdentity,
+            startedAt: Date.now(),
+            endedAt: Date.now(),
+            exitCode: 1,
+            timedOut: false,
+            stdout: "",
+            stderr: `Candidate dependency setup failed: ${errorText(error)}`,
+          }
+        }
         const preparation = {
           inputFingerprint,
-          resultingFingerprint: await workingTreeIdentity(attempt.workspace, attempt.base_commit),
+          resultingFingerprint: await workingTreeIdentity(workspace, attempt.base_commit),
           paths: step.paths,
           scope,
         }
@@ -281,6 +576,7 @@ export class VerificationCandidate {
     attempt: AttemptRow,
     repairID: string | undefined,
     fence: number,
+    workspace: string,
   ): Promise<{ result?: "prepared" | "pending" | "held"; previous?: EffectRow }> {
     const legacyAllowed = legacyVerificationInputAllowed(this.store, attempt)
     const own = this.store.effects(plan.id).filter((effect) => {
@@ -312,19 +608,34 @@ export class VerificationCandidate {
           "Mechanical preparation was interrupted; it runs again on the current candidate",
           fence,
         )
-    const current = await workingTreeIdentity(attempt.workspace, attempt.base_commit)
+    const current = await workingTreeIdentity(workspace, attempt.base_commit)
+    const failures = this.completionFailures(attempt)
     const covering = own.findLast((effect) => {
       if (effect.state !== "completed") return false
       const receipt = preparationReceipt(effect)
       return Boolean(
         receipt?.preparation?.resultingFingerprint === current &&
+        (checkSucceeded(receipt) ||
+          failures === undefined ||
+          failures === JSON.parse(effect.payload).completionFailures) &&
         receipt.artifact === attempt.base_commit &&
-        receipt.cwd === attempt.workspace,
+        receipt.cwd === workspace,
       )
     })
     if (!covering) return { previous: own.at(-1) }
     const receipt = preparationReceipt(covering)!
     if (!checkSucceeded(receipt)) {
+      if (
+        checkResourcesSettled(receipt) &&
+        !(JSON.parse(attempt.policy).completionFailureLimit && checkFailureHolds(receipt)) &&
+        rejectCheckingSubmission(
+          this.core,
+          attempt,
+          fence,
+          await completionDiagnostic(this.core, attempt, receipt, covering.id),
+        )
+      )
+        return { result: "held" }
       this.hold(
         plan,
         `Mechanical candidate preparation failed (${receipt.command}, exit ${receipt.exitCode ?? "unknown"}); the original attempt was preserved without a worker repair`,
@@ -340,7 +651,7 @@ export class VerificationCandidate {
       // A profile fix may only touch the files it was given.
       const before = new Set(recorded.paths ?? [])
       const given = new Set(recorded.fixSteps.flatMap((step) => step.paths))
-      const unexpected = (await changedPaths(attempt.workspace, attempt.base_commit)).filter(
+      const unexpected = (await changedPaths(workspace, attempt.base_commit)).filter(
         (path) => !before.has(path) && !given.has(path),
       )
       if (unexpected.length) {
@@ -360,7 +671,7 @@ export class VerificationCandidate {
    * profile order, each on the changed files its globs select; without a profile, Bun's formatter
    * and lint fix. Undefined when nothing needs preparing.
    */
-  private async preparationStep(attempt: AttemptRow, proposal: TaskProposal) {
+  private async preparationStep(attempt: AttemptRow, proposal: TaskProposal, workspace: string) {
     const commands = proposal.verification.map((check) => check.command)
     const profile = this.activeProfile()
     if (profile) {
@@ -373,9 +684,9 @@ export class VerificationCandidate {
         })
       )
         return undefined
-      const paths = await changedPaths(attempt.workspace, attempt.base_commit)
+      const paths = await changedPaths(workspace, attempt.base_commit)
       if (protectedPaths(paths, this.store.effectiveScope(attempt.task_id)).length) return undefined
-      const filePaths = regularFiles(attempt.workspace, paths)
+      const filePaths = regularFiles(workspace, paths)
       const chain = profileFixChain(fix, filePaths)
       if (!chain) return undefined
       return {
@@ -390,11 +701,11 @@ export class VerificationCandidate {
       }
     }
     if (!needsMechanicalQualityPreparation(commands)) return undefined
-    const paths = await changedPaths(attempt.workspace, attempt.base_commit)
+    const paths = await changedPaths(workspace, attempt.base_commit)
     if (protectedPaths(paths, this.store.effectiveScope(attempt.task_id)).length) return undefined
     const formatPaths: string[] = []
     const lintPaths: string[] = []
-    for (const path of regularFiles(attempt.workspace, paths)) {
+    for (const path of regularFiles(workspace, paths)) {
       const extension = extname(path).toLowerCase()
       if (FORMATTER_EXTENSIONS.has(extension)) formatPaths.push(path)
       if (LINT_EXTENSIONS.has(extension)) lintPaths.push(path)
@@ -423,16 +734,13 @@ export class VerificationCandidate {
   verificationCurrentGuard(plan: PlanRow, attempt: AttemptRow, repairID: string | undefined) {
     return () => {
       const currentPlan = this.store.plan(plan.id)
-      const currentAttempt = this.store
-        .attempts(plan.id)
-        .find((candidate) => candidate.id === attempt.id)
-      const currentNode = this.store
-        .nodes(plan.id)
-        .find((candidate) => candidate.task_id === attempt.task_id)
+      const currentAttempt = this.store.attempt(attempt.id)
+      const currentNode = this.store.node(plan.id, attempt.task_id)
       return Boolean(
         currentPlan &&
         ["running", "blocked"].includes(currentPlan.state) &&
         currentAttempt?.state === "verifying" &&
+        attemptPhase(this.store, currentAttempt) === "checks" &&
         currentAttempt.message_id === attempt.message_id &&
         currentNode?.state === "verifying" &&
         this.retainedRepairGeneration(plan.id, attempt.task_id) === repairID,
@@ -479,6 +787,7 @@ export class VerificationCandidate {
     head: string,
     repairID: string | undefined,
   ) {
+    const workspace = this.verificationWorkspace(attempt)
     return this.store.effects(plan.id).some((effect) => {
       if (
         effect.attempt_id !== attempt.id ||
@@ -495,7 +804,7 @@ export class VerificationCandidate {
             : undefined
       return (
         payload.artifact === head &&
-        payload.workspace === attempt.workspace &&
+        payload.workspace === workspace &&
         proposal.verification.some((check) =>
           sameVerificationCheckIdentity(check, recordedCheck),
         ) &&
@@ -515,6 +824,7 @@ export class VerificationCandidate {
     repairID: string | undefined,
   ): boolean {
     if (!attempt.artifact) return false
+    const workspace = this.verificationWorkspace(attempt)
     const legacyAllowed = Number(legacyVerificationInputAllowed(this.store, attempt))
     // The newest run of each declared check on this candidate.
     const checks = this.store.read((db) => {
@@ -532,7 +842,7 @@ export class VerificationCandidate {
             attempt.id,
             `verify:${check.id}`,
             attempt.artifact!,
-            attempt.workspace,
+            workspace,
             attempt.message_id,
             legacyAllowed,
             repairID ?? "",
@@ -564,14 +874,10 @@ export class VerificationCandidate {
   /** The recorded artifact as `commitArtifact` describes it, whatever the workspace holds now. */
   private async recordedCandidate(plan: PlanRow, attempt: AttemptRow) {
     const commit = attempt.artifact!
+    const workspace = this.verificationWorkspace(attempt)
     const reviewedHead = await verificationReviewHead(this.core, plan.id, attempt)
-    const scopeBase = await reviewedScopeBase(
-      attempt.workspace,
-      attempt.base_commit,
-      commit,
-      reviewedHead,
-    )
-    const changed = await gitAsync(attempt.workspace, [
+    const scopeBase = await reviewedScopeBase(workspace, attempt.base_commit, commit, reviewedHead)
+    const changed = await gitAsync(workspace, [
       "diff",
       "--name-only",
       "--no-renames",
@@ -595,18 +901,46 @@ export class VerificationCandidate {
     verificationCurrent: () => boolean,
   ): Promise<Awaited<ReturnType<typeof commitArtifact>> | undefined> {
     try {
+      const handoff = this.commitHandoff(attempt)
+      if (handoff) {
+        const workspace = this.verificationWorkspace(attempt)
+        const reviewedHead = await verificationReviewHead(this.core, plan.id, attempt)
+        const previousHead = await gitAsync(workspace, ["rev-parse", "HEAD"])
+        const artifact = await commitArtifact(
+          workspace,
+          attempt.base_commit,
+          this.store.effectiveScope(attempt.task_id),
+          true,
+          reviewedHead,
+          "chore(lazers): prepare task candidate",
+        )
+        if (!verificationCurrent()) return undefined
+        if (artifact.commit !== previousHead && verificationCurrent())
+          await publishCandidate(
+            this.core,
+            attempt,
+            artifact,
+            previousHead,
+            fence,
+            false,
+            repairID,
+            workspace,
+          )
+        return verificationCurrent() ? artifact : undefined
+      }
       if (this.candidateUndecided(plan, attempt, proposal, repairID)) {
         const recorded = await this.recordedCandidate(plan, attempt)
         return verificationCurrent() ? recorded : undefined
       }
-      const head = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
-      const isHome = this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
+      const workspace = this.verificationWorkspace(attempt)
+      const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
+      const isHome = this.store.isPlanHomeWorkspace(plan.id, workspace)
       const checkedCandidate = this.candidateAlreadyChecked(plan, attempt, proposal, head, repairID)
       const retainFixes =
         (preparation === "prepared" || checkedCandidate) && this.preparationAllowed(attempt)
       const reviewedHead = await verificationReviewHead(this.core, plan.id, attempt)
       const artifact = await commitArtifact(
-        attempt.workspace,
+        workspace,
         attempt.base_commit,
         this.store.effectiveScope(attempt.task_id),
         !isHome || retainFixes,
@@ -616,8 +950,17 @@ export class VerificationCandidate {
       // Publish the private snapshot before starting checks. Recreating
       // commit-tree on each tick changes its identity
       // and can strand an otherwise valid receipt (or supersede worker edits).
-      if ((!isHome || retainFixes) && artifact.commit !== head)
-        await publishCandidate(this.core, attempt, artifact, head, fence, false, repairID)
+      if ((!isHome || retainFixes) && artifact.commit !== head && verificationCurrent())
+        await publishCandidate(
+          this.core,
+          attempt,
+          artifact,
+          head,
+          fence,
+          false,
+          repairID,
+          workspace,
+        )
       return artifact
     } catch (error) {
       if (!verificationCurrent()) return undefined
@@ -628,7 +971,8 @@ export class VerificationCandidate {
       } catch {
         // The task state machine remains authoritative if annotation storage is unavailable.
       }
-      this.failAttempt(plan, attempt, errorText(error))
+      if (!rejectCheckingSubmission(this.core, attempt, fence, errorText(error)))
+        this.failAttempt(plan, attempt, errorText(error))
       return undefined
     }
   }
@@ -647,6 +991,18 @@ export class VerificationCandidate {
     verificationEpoch: number,
   ) {
     const legacyAllowed = legacyVerificationInputAllowed(this.store, attempt)
+    const workspace = this.verificationWorkspace(attempt)
+    const feedback =
+      Boolean(JSON.parse(attempt.policy).inlineChecks) ||
+      this.store.hasActivity(plan.id, attempt.task_id, {
+        events: ["ATTEMPT_RESUMED"],
+        payload: { kind: "check-feedback", attemptID: attempt.id, messageID: attempt.message_id },
+      })
+    const failures = this.completionFailures(attempt)
+    const profile = feedback ? this.activeProfile() : undefined
+    const environment = feedback
+      ? verificationEnvironmentIdentity(profile ? checkRunProfile(profile).identity : undefined)
+      : undefined
     return this.store
       .effects(plan.id)
       .toReversed()
@@ -661,6 +1017,7 @@ export class VerificationCandidate {
           verificationEpoch?: number
           check?: unknown
           authoredCheck?: unknown
+          completionFailures?: number
           messageID?: unknown
         }
         // A resume replaces interrupted checks. Preserve completed checks
@@ -670,10 +1027,17 @@ export class VerificationCandidate {
             ? (JSON.parse(e.receipt) as { check?: RunnerCheckReceipt }).check
             : undefined
         return (
+          (failures === undefined ||
+            payload.completionFailures === failures ||
+            (passed && checkSucceeded(passed))) &&
           payload.artifact === artifact.commit &&
           payload.identity === artifact.identity &&
-          payload.workspace === attempt.workspace &&
-          verificationInputMatches(payload, attempt.message_id, legacyAllowed) &&
+          payload.workspace === workspace &&
+          (verificationInputMatches(payload, attempt.message_id, legacyAllowed) ||
+            (feedback &&
+              passed &&
+              checkSucceeded(passed) &&
+              passed.environmentIdentity === environment)) &&
           (payload.repairID ?? undefined) === repairID &&
           ((payload.verificationEpoch ?? 0) === verificationEpoch ||
             (passed && checkSucceeded(passed))) &&
@@ -711,6 +1075,7 @@ export class VerificationCandidate {
     )
     // A confirmed profile is pinned into the effect, so a later revision never disturbs the run.
     const profileRevisionID = this.activeProfile()?.revisionID
+    const failures = this.completionFailures(attempt)
     const effect = this.effect(
       plan.id,
       attempt.task_id,
@@ -719,8 +1084,9 @@ export class VerificationCandidate {
       {
         check: effectiveCheck,
         authoredCheck: check,
+        ...(failures === undefined ? {} : { completionFailures: failures }),
         verificationDeadline: verificationReceiptDeadline(deadline),
-        workspace: attempt.workspace,
+        workspace: this.verificationWorkspace(attempt),
         messageID: attempt.message_id,
         artifact: artifact.commit,
         identity: artifact.identity,
@@ -746,18 +1112,88 @@ export class VerificationCandidate {
           attemptID: attempt.id,
           receiptPath,
         },
-        run: (signal) =>
-          this.runVerificationCheck(
-            attempt.workspace,
-            artifact.commit,
-            check,
-            deadline,
-            receiptPath,
-            {
+        run: async (signal) => {
+          let workspace = attempt.workspace
+          let profile: ReturnType<typeof retainedCheckProfile> | undefined
+          let setup: Awaited<ReturnType<typeof prepareCandidateDependencies>> | undefined
+          const startedAt = Date.now()
+          try {
+            workspace = this.verificationWorkspace(attempt)
+            if (!this.commitHandoff(attempt))
+              return this.runVerificationCheck(
+                workspace,
+                artifact.commit,
+                check,
+                deadline,
+                receiptPath,
+                {
+                  signal,
+                  ...(profileRevisionID === undefined ? {} : { profileRevisionID }),
+                },
+              )
+            // Profile resolution is part of candidate setup. Keep it inside the guarded
+            // activity so a stale/missing revision produces a durable failed receipt instead of
+            // leaving the verify effect uncertain forever with no receipt on disk.
+            profile = retainedCheckProfile(
+              this.store.repository,
+              this.directory,
+              workspace,
+              profileRevisionID,
+            )
+            setup = await prepareCandidateDependencies({
+              candidateWorkspace: workspace,
+              candidateArtifact: artifact.commit,
+              profile,
+              dependencyInstaller: this.retainedDependencyInstaller,
               signal,
-              ...(profileRevisionID === undefined ? {} : { profileRevisionID }),
-            },
-          ),
+              required: candidateCheckNeedsDependencies(check.command, profile),
+            })
+            const receipt = await this.runVerificationCheck(
+              workspace,
+              artifact.commit,
+              check,
+              deadline,
+              receiptPath,
+              {
+                signal,
+                ...(Object.keys(setup.environment).length
+                  ? { environment: setup.environment }
+                  : {}),
+                ...(profileRevisionID === undefined ? {} : { profileRevisionID }),
+              },
+            )
+            await writeCheckReceipt(receiptPath, receipt)
+            await setup.cleanup()
+            return receipt
+          } catch (error) {
+            try {
+              await setup?.cleanup()
+            } catch (cleanupError) {
+              if (!signal.aborted)
+                throw new Error(
+                  `Candidate dependency cleanup was not proven: ${errorText(cleanupError)}`,
+                  { cause: error },
+                )
+            }
+            if (signal.aborted) throw error
+            const receipt: RunnerCheckReceipt = {
+              id: check.id,
+              command: check.command,
+              cwd: workspace,
+              artifact: artifact.commit,
+              inputIdentity: artifact.identity,
+              environmentIdentity: verificationEnvironmentIdentity(),
+              startedAt,
+              endedAt: Date.now(),
+              exitCode: 1,
+              timedOut: false,
+              stdout: "",
+              stderr: `Candidate dependency setup failed: ${errorText(error)}`,
+            }
+            await writeCheckReceipt(receiptPath, receipt)
+            return receipt
+          }
+        },
       })
     } catch (error) {
       try {
@@ -818,7 +1254,9 @@ export class VerificationCandidate {
         this.supersedeEffect(known, `Verification ${check.id} runs again`, fence)
       }
       if (known?.state === "completed") {
-        receipts.push(JSON.parse(known.receipt!).check)
+        const receipt: RunnerCheckReceipt = JSON.parse(known.receipt!).check
+        receipts.push(receipt)
+        if (!checkSucceeded(receipt)) return receipts
         continue
       }
       this.startVerifyEffect(
@@ -849,12 +1287,13 @@ export class VerificationCandidate {
     verificationCurrent: () => boolean,
   ): Promise<Awaited<ReturnType<typeof commitArtifact>> | undefined> {
     try {
+      const workspace = this.verificationWorkspace(attempt)
       // Capture automatic fixes in the delivered source; cleanliness is not a pass/fail condition.
-      if (await artifactUnchanged(attempt.workspace, artifact.commit)) return artifact
-      const previousHead = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
+      if (await artifactUnchanged(workspace, artifact.commit)) return artifact
+      const previousHead = await gitAsync(workspace, ["rev-parse", "HEAD"])
       const reviewedHead = await verificationReviewHead(this.core, plan.id, attempt)
       const updated = await commitArtifact(
-        attempt.workspace,
+        workspace,
         attempt.base_commit,
         this.store.effectiveScope(attempt.task_id),
         true,
@@ -869,6 +1308,7 @@ export class VerificationCandidate {
         fence,
         true,
         this.retainedRepairGeneration(plan.id, attempt.task_id),
+        workspace,
       )
       // Anything but the commit its checks passed on is checked first.
       return updated.commit !== artifact.commit ? undefined : updated
@@ -888,6 +1328,7 @@ export class VerificationCandidate {
     attempt: AttemptRow,
     artifact: { commit: string },
   ): Promise<string | undefined> {
+    if (this.commitHandoff(attempt)) return undefined
     const isHome = this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
     if (isTakeoverAttempt(attempt.policy) || (isHome && !this.preparationAllowed(attempt)))
       return undefined
@@ -924,30 +1365,56 @@ export class VerificationCandidate {
     verificationCurrent: () => boolean,
     scope: ScopeReport,
   ) {
-    this.store.fenced(this.owner, fence, (db) => {
-      if (!verificationCurrent()) return
+    const checked = {
+      artifact,
+      outcome: {
+        status: "task-accepted",
+        taskID: attempt.task_id,
+        attemptID: attempt.id,
+        artifact: artifact.commit,
+        evidence: receipts.map((r) => r.id),
+        ...fallowAcceptance(review, this.fallowDispositions(attempt, review)),
+        ...(scopeReportEmpty(scope) ? {} : { scope: boundedScopeReport(scope) }),
+      },
+    }
+    this.publishVerifiedAttempt(plan, attempt, checked, repairID, fence, verificationCurrent)
+  }
+
+  publishSettledSubmission(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    checked: CheckedSubmission,
+    fence: number,
+  ) {
+    const repairID = this.retainedRepairGeneration(plan.id, attempt.task_id)
+    const current = this.verificationCurrentGuard(plan, attempt, repairID)
+    if (!current()) throw new Error("The assignment changed before its checked result settled")
+    this.publishVerifiedAttempt(plan, attempt, checked, repairID, fence, current)
+  }
+
+  private publishVerifiedAttempt(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    checked: CheckedSubmission,
+    repairID: string | undefined,
+    fence: number,
+    verificationCurrent: () => boolean,
+  ) {
+    const accepted = this.store.fencedAtomic(this.owner, fence, (db) => {
+      if (!verificationCurrent()) return false
+      if (finishSubmissionChecks(this.store, db, attempt, checked)) return false
       db.query(
         "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'accepted') WHERE id=?",
       ).run(attempt.id)
       this.store.move(plan.id, attempt.task_id, "ACCEPT")
       this.store.record(plan.id, attempt.task_id, "ARTIFACT_ACCEPTED", {
-        ...artifact,
+        ...checked.artifact,
         ...(repairID ? { sourceGeneration: repairID } : {}),
       })
-      this.outcome(
-        plan.id,
-        {
-          status: "task-accepted",
-          taskID: attempt.task_id,
-          attemptID: attempt.id,
-          artifact: artifact.commit,
-          evidence: receipts.map((r) => r.id),
-          ...fallowAcceptance(review, this.fallowDispositions(attempt, review)),
-          ...(scopeReportEmpty(scope) ? {} : { scope: boundedScopeReport(scope) }),
-        },
-        true,
-      )
+      this.outcome(plan.id, checked.outcome, true)
+      return true
     })
+    if (!accepted) return
     this.startAuditorReport(attempt, "follow-up")
     try {
       this.progress.recordAttemptOutcome(attempt.id, "accepted")
@@ -963,16 +1430,30 @@ export class VerificationCandidate {
     attempt: AttemptRow,
     review: FallowReviewResult | undefined,
   ): FallowDisposition[] | undefined {
-    if (!review?.package || !JSON.parse(attempt.policy).repairAttempt) return undefined
-    const previous = this.store
-      .attempts(attempt.plan_id)
-      .filter((a) => a.task_id === attempt.task_id && a.number < attempt.number)
-      .at(-1)
+    if (!review?.package) return undefined
+    const feedback =
+      this.store.hasActivity(attempt.plan_id, attempt.task_id, {
+        events: ["INLINE_AUDIT_FEEDBACK"],
+        payload: { attemptID: attempt.id },
+      }) ||
+      this.store.hasActivity(attempt.plan_id, attempt.task_id, {
+        events: ["ATTEMPT_RESUMED"],
+        payload: { attemptID: attempt.id, kind: "check-feedback", source: "audit" },
+      })
+    const previous = feedback
+      ? attempt
+      : JSON.parse(attempt.policy).repairAttempt
+        ? this.store
+            .attempts(attempt.plan_id)
+            .filter((a) => a.task_id === attempt.task_id && a.number < attempt.number)
+            .at(-1)
+        : undefined
     if (!previous) return undefined
     const first = this.store.read((db) =>
       db
         .query<{ body: string }, [string, string, string]>(
-          "SELECT body FROM runner_evidence WHERE attempt_id=? AND kind='verification' AND json_extract(body,'$.id') IN (?,?) ORDER BY rowid DESC LIMIT 1",
+          `SELECT body FROM runner_evidence WHERE attempt_id=? AND kind='verification'
+       AND json_extract(body,'$.id') IN (?,?) ORDER BY rowid ${feedback ? "ASC" : "DESC"} LIMIT 1`,
         )
         .get(previous.id, FALLOW_CHECK_ID, LEGACY_FALLOW_CHECK_ID),
     )

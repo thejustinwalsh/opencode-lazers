@@ -4,7 +4,12 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { collectTools } from "../../test/tool-inventory.ts"
 import { PLANNING_AGENT_IDS } from "./contract.ts"
 import { planningAgent } from "./index.ts"
-import { PLANNING_PERMISSIONS, PLANNING_ROUTE_ID, registerPlanningAgents } from "./register.ts"
+import {
+  PLANNING_PERMISSIONS,
+  PLANNING_COMPLETION_TOOL,
+  PLANNING_ROUTE_ID,
+  registerPlanningAgents,
+} from "./register.ts"
 
 type Registered = Record<string, Record<string, any>>
 
@@ -54,6 +59,7 @@ test("five hidden read-only subagents with the composed prompt", async () => {
     expect(agent.model).toBeUndefined()
     for (const allowed of ["read", "grep", "glob"])
       expect(effect(agent.permissions, allowed)).toBe("allow")
+    expect(effect(agent.permissions, PLANNING_COMPLETION_TOOL)).toBe("allow")
     for (const denied of [
       "edit",
       "write",

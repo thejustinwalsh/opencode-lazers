@@ -1,3 +1,6 @@
+import { holdFamily } from "./hold-actions.ts"
+import { realpathSync } from "node:fs"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import { nativeSessionHasActivity } from "./host.ts"
 import { taskPhase } from "./task-phase.ts"
 import type { Database } from "bun:sqlite"
@@ -13,7 +16,7 @@ import type {
   RetainedRepairSeed,
   RetainedVerificationSeed,
 } from "./runtime-helpers.ts"
-import { workerAgent } from "./worker-agent.ts"
+import { plannedWorkerAgent } from "./worker-agent.ts"
 import { changePlanModel } from "./plan-model-change.ts"
 import {
   baseReachable,
@@ -29,7 +32,8 @@ import {
 import { localTargetRef, resolveLocalTargetHead } from "./integration/target-ref.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import type { HostSession } from "./host.ts"
-import { CommandInput } from "./schema.ts"
+import { CommandInput, PlanInput, type ModelPolicy } from "./schema.ts"
+import { githubRepositoryFromRemote } from "../projects/github-remote.ts"
 import type { CommandInput as PlanCommand } from "./schema.ts"
 import {
   PlanMovedDuringCommand,
@@ -79,6 +83,7 @@ export type CommandPipelineDeps = {
   commandAdoptDescendant: CommandsRetained["commandAdoptDescendant"]
   commandVerifyRetained: CommandsRetained["commandVerifyRetained"]
   commandSettleStartup: CommandsRetained["commandSettleStartup"]
+  commandRequestChanges: CommandsRetained["commandRequestChanges"]
   commandRetainedRepair: CommandsRetained["commandRetainedRepair"]
   commandReconcile: CommandsRecovery["commandReconcile"]
   commandResumeOrRetry: CommandsRecovery["commandResumeOrRetry"]
@@ -118,6 +123,7 @@ export class CommandPipeline {
   private readonly commandAdoptDescendant: CommandPipelineDeps["commandAdoptDescendant"]
   private readonly commandVerifyRetained: CommandPipelineDeps["commandVerifyRetained"]
   private readonly commandSettleStartup: CommandPipelineDeps["commandSettleStartup"]
+  private readonly commandRequestChanges: CommandPipelineDeps["commandRequestChanges"]
   private readonly commandRetainedRepair: CommandPipelineDeps["commandRetainedRepair"]
   private readonly commandReconcile: CommandPipelineDeps["commandReconcile"]
   private readonly commandResumeOrRetry: CommandPipelineDeps["commandResumeOrRetry"]
@@ -156,6 +162,7 @@ export class CommandPipeline {
     this.commandAdoptDescendant = (...args) => deps.commandAdoptDescendant(...args)
     this.commandVerifyRetained = (...args) => deps.commandVerifyRetained(...args)
     this.commandSettleStartup = (...args) => deps.commandSettleStartup(...args)
+    this.commandRequestChanges = (...args) => deps.commandRequestChanges(...args)
     this.commandRetainedRepair = (...args) => deps.commandRetainedRepair(...args)
     this.commandReconcile = (...args) => deps.commandReconcile(...args)
     this.commandResumeOrRetry = (...args) => deps.commandResumeOrRetry(...args)
@@ -273,7 +280,7 @@ export class CommandPipeline {
     if (command.action === "change-model") {
       const prior = this.store.priorCommand<unknown>(command.requestID, { command, caller })
       if (prior !== undefined) return prior
-      const plan = await this.admitCommandPlan(command, caller, admission)
+      const { plan } = await this.admitCommandPlan(command, caller, admission)
       return changePlanModel(
         this.core,
         command,
@@ -299,22 +306,30 @@ export class CommandPipeline {
     const prior = this.store.priorCommand<unknown>(command.requestID, { command, caller })
     if (prior !== undefined) return prior
     // Resolve host facts before the transaction, then recheck against the version read here.
-    const old = await this.admitCommandPlan(command, caller, admission)
+    const { plan: old, callerIsArchitect } = await this.admitCommandPlan(command, caller, admission)
     const baseVersion = old.version
     // Only moving an attempt into the shared home reads that home's checkout as its source.
     if (command.workspaceMode === "shared") await this.core.observePlanWorkspace(old.body, old.id)
     let continuedOwner: string | undefined
-    const configuredWorker =
-      command.action === "run" && !JSON.parse(old.body).workerModel
-        ? await this.host.workerModel?.(workerAgent(JSON.parse(old.body).workerAgent))
-        : undefined
+    const configuredWorkers = new Map<string, ModelPolicy | undefined>()
+    if (command.action === "run") {
+      const proposal = PlanInput.parse(JSON.parse(old.body))
+      if (!proposal.workerModel) {
+        const agents = new Set(proposal.nodes.map((node) => plannedWorkerAgent(proposal, node)))
+        await Promise.all(
+          Array.from(agents, async (agent) => {
+            configuredWorkers.set(agent, await this.host.workerModel?.(agent))
+          }),
+        )
+      }
+    }
     let ownerSession = await this.commandOwnerSession(command, old)
     // Integration and baseline proofs run before the transaction (they read Git
     // asynchronously) and are consumed, never recomputed, inside it.
     const preflight = await this.preflightProofs(command, old)
     const resumption =
       command.action === "resume" && command.taskID
-        ? await this.prepareResumeContinuation(old, command, caller, ownerSession, command.taskID)
+        ? await this.prepareResumeContinuation(old, command, ownerSession, command.taskID)
         : undefined
     if (command.action === "resume" && !command.taskID)
       this.assertCombinedVerificationResume(old, command, ownerSession)
@@ -359,12 +374,52 @@ export class CommandPipeline {
     const cleanupDiagnostics =
       command.action === "audit" ? await this.cleanupAuditDiagnostics(old) : undefined
     const obs = new GitObservations()
+    let returnWorker: CommandContext["returnWorker"]
+    if (command.action === "request-changes") {
+      const latest = command.taskID && this.store.latestAttemptID(old.id, command.taskID)
+      const attempt = latest && this.store.attempt(latest)
+      const divergence = this.divergenceHold(old, command.taskID)
+      if (
+        old.state === "blocked" &&
+        !divergence &&
+        holdFamily(old.reason ?? "")?.name !== "combined-verification"
+      )
+        throw new Error("Resolve the current plan hold before requesting changes")
+      if (
+        !attempt ||
+        (divergence
+          ? attempt.id !== divergence.attemptID || attempt.state !== "verifying"
+          : attempt.state !== "accepted")
+      )
+        throw new Error("Request changes after the task worker has completed its assignment")
+      const session = await this.host.session(attempt.session_id, { messages: true })
+      if (session && (nativeSessionHasActivity(session) || session.turn?.state === "pending"))
+        throw new Error("Wait for the assigned worker turn to settle before requesting changes")
+      if (
+        session &&
+        (session.projectID !== this.core.projectID ||
+          session.metadata?.lazersAttemptID !== attempt.id ||
+          (session.directory !== attempt.workspace &&
+            realpathSync(session.directory) !== realpathSync(attempt.workspace)) ||
+          !matchesAttemptWorkerAgent(session.agent, attempt.policy, old.body))
+      )
+        throw new Error("The native session no longer matches this task assignment")
+      returnWorker = {
+        attemptID: attempt.id,
+        inputID: attempt.message_id,
+        sessionID: attempt.session_id,
+        replaceSession: !session || session.archived,
+        scopePaths: divergence ? (divergence.paths ?? []) : undefined,
+      }
+    }
     const ctx: CommandContext = {
+      returnWorker,
       command,
       caller,
+      callerIsArchitect,
       baseVersion,
       continuedOwner,
-      configuredWorker,
+      configuredWorkers,
       ownerSession,
       preflight,
       terminalContinuation: resumption?.terminalContinuation,
@@ -395,24 +450,18 @@ export class CommandPipeline {
   }
   /** Authorize the caller before applying any legacy plan routing. */
   async admitCommandPlan(command: PlanCommand, caller: string, admission: boolean) {
-    let old = this.store.plan(command.planID)
+    const old = this.store.plan(command.planID)
     if (!old) throw new Error("Plan not found")
     // The recorded state decides legality; reject before any asynchronous owner recovery effect.
     const unavailable = planCommandProblem(old.state, command)
     if (unavailable) throw new Error(unavailable)
+    let callerIsArchitect = false
     if (command.action !== "audit" && !admission) {
-      if (!this.validArchitect(await this.host.session(caller)))
+      callerIsArchitect = this.validArchitect(await this.host.session(caller))
+      if (!callerIsArchitect)
         throw new Error("A live Architect session of this project must command the plan")
-      // Editing scope or recording a reviewed landing does not transfer future wakes.
-      if (
-        command.action !== "amend-scope" &&
-        command.action !== "integrated" &&
-        caller !== old.owner &&
-        this.store.adoptPlanOwner(old.id, old.owner, caller)
-      )
-        old = this.store.plan(command.planID)!
     }
-    return old
+    return { plan: old, callerIsArchitect }
   }
   async commandOwnerSession(
     command: PlanCommand,
@@ -538,9 +587,10 @@ export class CommandPipeline {
     return this.dispatchCommandIn(db, ctx, plan)
   }
   dispatchCommandIn(db: Database, ctx: CommandContext, plan: PlanRow) {
-    const { command, caller, ownerSession, cleanupDiagnostics } = ctx
+    const { command, caller, ownerSession, callerIsArchitect, cleanupDiagnostics } = ctx
     if (["integrated", "integration-target"].includes(command.action))
       return this.dispatchIntegrationCommand(db, ctx, plan)
+    if (command.action === "request-changes") return this.commandRequestChanges(db, ctx, plan)
     if (command.action === "retained-repair")
       return this.divergenceHold(plan, command.taskID)
         ? this.commandSendBackDivergence(db, ctx, plan)
@@ -549,14 +599,7 @@ export class CommandPipeline {
     if (command.action === "adopt-descendant") return this.commandAdoptDescendant(ctx, plan)
     if (command.action === "verify-retained") return this.commandVerifyRetained(db, ctx, plan)
     if (command.action === "pause" || command.action === "unpause")
-      return changeDispatchPause(
-        this.store,
-        plan,
-        command,
-        caller,
-        ownerSession,
-        this.validArchitect(ownerSession),
-      )
+      return changeDispatchPause(this.store, plan, command, caller, callerIsArchitect)
     if (command.action === "schedule") return this.dispatchScheduleCommand(ctx, plan)
     if (command.action === "audit")
       return {
@@ -646,15 +689,39 @@ export class CommandPipeline {
       "--verify",
       `${baseRevision}^{commit}`,
     ])
-    const existing = new CodeReviewIntegrationTargetStore(this.store.repository).targetByBranch(
-      targetBranch,
-    )
+    const targetStore = new CodeReviewIntegrationTargetStore(this.store.repository)
+    const existing = targetStore.targetByBranch(targetBranch)
+    const remote = command.targetRemote ?? existing?.target.remote
+    let repository: string | undefined
+    if (remote) {
+      const remoteNames = obs
+        .git(directory, ["remote"])
+        .split(/\r?\n/)
+        .map((remote) => remote.trim())
+        .filter(Boolean)
+      if (!remoteNames.includes(remote)) throw new Error("Selected Git remote is unavailable")
+      const remoteURL = obs.git(directory, ["remote", "get-url", "--", remote])
+      const pushURLs = obs
+        .git(directory, ["remote", "get-url", "--push", "--all", "--", remote])
+        .split(/\r?\n/)
+        .map((url) => url.trim())
+        .filter(Boolean)
+      repository = githubRepositoryFromRemote(remoteURL)
+      if (
+        !repository ||
+        pushURLs.length !== 1 ||
+        githubRepositoryFromRemote(pushURLs[0]!) !== repository
+      )
+        throw new Error("Choose a Git remote with a single push URL for the intended PR repository")
+    }
     return recordIntegrationTarget(this.store, db, plan, command, this.core.projectID, {
       head,
       advanced: existing ? obs.isAncestor(directory, existing.observedHead, head) : false,
       baseBranchHead,
       baseRevision: resolvedBaseRevision,
       baseIsAncestor: obs.isAncestor(directory, baseRevision, head),
+      ...(remote ? { remote } : {}),
+      ...(repository ? { repository } : {}),
     })
   }
 }
@@ -666,8 +733,14 @@ function commandWakesScheduler(command: PlanCommand, result: unknown): boolean {
   switch (command.action) {
     case "run":
       return status === "running"
+    case "integration-target":
+      return (
+        status === "integration-target-recorded" ||
+        status === "integration-target-updated" ||
+        status === "integration-target-reconciled"
+      )
     case "integrated":
-      return status === "cleanup-requested"
+      return status === "cleanup-requested" || status === "task-integration-recorded"
     case "reconcile":
       return status === "reconciling"
     case "cancel":
@@ -688,6 +761,8 @@ function commandWakesScheduler(command: PlanCommand, result: unknown): boolean {
           Array.isArray(outcome?.instructionUpdates) &&
           outcome.instructionUpdates.length > 0)
       )
+    case "request-changes":
+      return status === "changes-requested"
     case "retained-repair":
       return status === "retained-repair-requested"
     default:

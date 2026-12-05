@@ -26,6 +26,7 @@ const attemptStates = {
   },
   verifying: {
     on: {
+      running: "running",
       preparing: "preparing",
       accepted: "accepted",
       failed: "failed",
@@ -75,6 +76,296 @@ function defineLifecycle(id: string, initial: string, edges: Record<string, read
     ),
   })
 }
+
+// The next action is an XState tag. Admission resolves the planned role. Once
+// assigned, each action uses the operation and native session in the phase row.
+export type TaskPhaseOperation = "none" | "attempt" | "review" | "check" | "cleanup"
+export type TaskPhaseSession = "none" | "bound" | "architect"
+export type TaskPhaseRecipient = "none" | "worker" | "auditor" | "architect"
+export type TaskPhaseSessionActor = "none" | "worker" | "auditor" | "architect" | "runtime"
+export type TaskPhaseWake =
+  "dispatch" | "active" | "architect" | "review" | "settlement" | "check" | "cleanup"
+export type TaskPhasePolicy = {
+  operation: TaskPhaseOperation
+  session: TaskPhaseSession
+  sessionActor: TaskPhaseSessionActor
+  wake: TaskPhaseWake
+  recipient: TaskPhaseRecipient
+  suppressArchitectWake: boolean
+  suppressRunningWake: boolean
+  requiresCompletionTool?: boolean
+}
+
+type TaskPhasePolicyInput = Omit<TaskPhasePolicy, "recipient">
+
+function phase<const A extends string, const T extends string[]>(
+  action: A,
+  policy: TaskPhasePolicyInput,
+  ...next: T
+) {
+  return { action, policy, next }
+}
+
+const taskPhases = {
+  available: phase(
+    "admitWorker",
+    {
+      operation: "none",
+      session: "none",
+      sessionActor: "none",
+      wake: "dispatch",
+      suppressArchitectWake: false,
+      suppressRunningWake: false,
+    },
+    "assigned",
+    "auditAssigned",
+    "auditWaiting",
+    "settling",
+    "combinedChecks",
+    "implementation",
+    "checks",
+    "audit",
+    "verification",
+    "cleanup",
+    "decision",
+  ),
+  assigned: phase(
+    "promptWorker",
+    {
+      operation: "attempt",
+      session: "bound",
+      sessionActor: "worker",
+      wake: "active",
+      suppressArchitectWake: true,
+      suppressRunningWake: true,
+      requiresCompletionTool: true,
+    },
+    "implementation",
+    "checks",
+    "available",
+  ),
+  auditWaiting: phase(
+    "askArchitect",
+    {
+      operation: "review",
+      session: "architect",
+      sessionActor: "architect",
+      wake: "architect",
+      suppressArchitectWake: true,
+      suppressRunningWake: false,
+    },
+    "auditAssigned",
+    "audit",
+    "settling",
+    "available",
+    "retiring",
+  ),
+  auditAssigned: phase(
+    "promptAuditor",
+    {
+      operation: "review",
+      session: "bound",
+      sessionActor: "auditor",
+      wake: "active",
+      suppressArchitectWake: true,
+      suppressRunningWake: true,
+    },
+    "auditWaiting",
+    "audit",
+    "settling",
+    "decision",
+    "retiring",
+    "available",
+  ),
+  implementation: phase(
+    "observeWorker",
+    {
+      operation: "attempt",
+      session: "bound",
+      sessionActor: "worker",
+      wake: "active",
+      suppressArchitectWake: true,
+      suppressRunningWake: true,
+      requiresCompletionTool: true,
+    },
+    "assigned",
+    "checks",
+    "verification",
+    "available",
+  ),
+  checks: phase(
+    "runChecks",
+    {
+      operation: "attempt",
+      session: "bound",
+      sessionActor: "worker",
+      wake: "active",
+      suppressArchitectWake: true,
+      suppressRunningWake: true,
+      requiresCompletionTool: true,
+    },
+    "assigned",
+    "implementation",
+    "verification",
+    "available",
+  ),
+  combinedChecks: phase(
+    "runCombinedChecks",
+    {
+      operation: "check",
+      session: "none",
+      sessionActor: "runtime",
+      wake: "check",
+      suppressArchitectWake: true,
+      suppressRunningWake: true,
+    },
+    "available",
+  ),
+  retiring: phase(
+    "retireReview",
+    {
+      operation: "review",
+      session: "bound",
+      sessionActor: "auditor",
+      wake: "settlement",
+      suppressArchitectWake: true,
+      suppressRunningWake: true,
+    },
+    "available",
+  ),
+  verification: phase(
+    "verifyRetained",
+    {
+      operation: "check",
+      session: "none",
+      sessionActor: "runtime",
+      wake: "check",
+      suppressArchitectWake: true,
+      suppressRunningWake: true,
+    },
+    "available",
+  ),
+  audit: phase(
+    "observeAuditor",
+    {
+      operation: "review",
+      session: "bound",
+      sessionActor: "auditor",
+      wake: "review",
+      suppressArchitectWake: true,
+      suppressRunningWake: true,
+    },
+    "auditAssigned",
+    "auditWaiting",
+    "retiring",
+    "settling",
+    "decision",
+    "available",
+  ),
+  settling: phase(
+    "settleReview",
+    {
+      operation: "review",
+      session: "bound",
+      sessionActor: "auditor",
+      wake: "settlement",
+      suppressArchitectWake: true,
+      suppressRunningWake: true,
+    },
+    "auditWaiting",
+    "retiring",
+    "decision",
+    "available",
+    "audit",
+  ),
+  decision: phase(
+    "askArchitect",
+    {
+      operation: "review",
+      session: "architect",
+      sessionActor: "architect",
+      wake: "architect",
+      suppressArchitectWake: true,
+      suppressRunningWake: false,
+    },
+    "combinedChecks",
+    "assigned",
+    "auditAssigned",
+    "auditWaiting",
+    "settling",
+    "implementation",
+    "checks",
+    "audit",
+    "verification",
+    "cleanup",
+    "available",
+  ),
+  cleanup: phase(
+    "cleanWorkspace",
+    {
+      operation: "cleanup",
+      session: "none",
+      sessionActor: "runtime",
+      wake: "cleanup",
+      suppressArchitectWake: true,
+      suppressRunningWake: false,
+    },
+    "available",
+  ),
+} as const
+
+export type TaskPhase = keyof typeof taskPhases
+
+const taskPhaseRecipients: Record<string, TaskPhaseRecipient> = {
+  admitWorker: "none",
+  promptWorker: "worker",
+  observeWorker: "none",
+  runChecks: "none",
+  runCombinedChecks: "none",
+  promptAuditor: "auditor",
+  askArchitect: "architect",
+  observeAuditor: "none",
+  settleReview: "none",
+  retireReview: "none",
+  verifyRetained: "none",
+  cleanWorkspace: "none",
+}
+
+export const taskPhasePolicies = Object.fromEntries(
+  Object.entries(taskPhases).map(([state, value]) => [
+    state,
+    { ...value.policy, recipient: taskPhaseRecipients[value.action] },
+  ]),
+) as Record<TaskPhase, TaskPhasePolicy>
+
+export function taskPhaseRecipient(state: TaskPhase | undefined) {
+  return state ? taskPhasePolicies[state].recipient : undefined
+}
+
+export function taskPhaseSessionActor(state: TaskPhase | undefined) {
+  return state ? taskPhasePolicies[state].sessionActor : undefined
+}
+
+export function taskPhaseStates(predicate: (policy: TaskPhasePolicy) => boolean): TaskPhase[] {
+  return (Object.keys(taskPhasePolicies) as TaskPhase[]).filter((state) =>
+    predicate(taskPhasePolicies[state]),
+  )
+}
+
+export function taskPhaseAction(state: TaskPhase | undefined) {
+  return state && taskPhases[state].action
+}
+
+const taskPhaseMachine = createMachine({
+  id: "lazers-task-phase",
+  initial: "available",
+  states: Object.fromEntries(
+    Object.entries(taskPhases).map(([state, { action, next }]) => [
+      state,
+      { tags: action, on: Object.fromEntries([state, ...next].map((target) => [target, target])) },
+    ]),
+  ),
+})
 
 /**
  * A notice is queued until the Architect session's inbox holds it, then delivered.
@@ -212,7 +503,7 @@ const codeReviewDiscussionMachine = defineLifecycle("lazers-code-review-discussi
 const integrationReviewMachine = defineLifecycle("lazers-integration-review", "staged", {
   staged: ["running", "rejected", "superseded"],
   running: ["reported", "stopped", "rejected", "superseded"],
-  reported: ["running", "rejected", "superseded", "landed"],
+  reported: ["stopped", "running", "rejected", "superseded", "landed"],
   stopped: ["running", "reported", "rejected", "superseded"],
   rejected: ["running", "superseded"],
   superseded: [],
@@ -257,45 +548,21 @@ const projectionMachine = defineLifecycle("lazers-projection", "backfilling", {
 })
 export const lifecycleMachines = {
   task: taskMachine,
-  taskPhase: defineLifecycle("lazers-task-phase", "available", {
-    available: [
-      "assigned",
-      "auditAssigned",
-      "auditWaiting",
-      "settling",
-      "combinedChecks",
-      "implementation",
-      "checks",
-      "audit",
-      "verification",
-      "cleanup",
-      "decision",
-    ],
-    assigned: ["implementation", "checks", "available"],
-    auditWaiting: ["auditAssigned", "audit", "settling", "available", "retiring"],
-    auditAssigned: ["auditWaiting", "audit", "settling", "decision", "retiring", "available"],
-    implementation: ["assigned", "checks", "verification", "available"],
-    checks: ["assigned", "implementation", "verification", "available"],
-    combinedChecks: ["available"],
-    retiring: ["available"],
-    verification: ["available"],
-    audit: ["auditWaiting", "retiring", "settling", "decision", "available"],
-    settling: ["retiring", "decision", "available", "audit"],
-    decision: [
-      "combinedChecks",
-      "assigned",
-      "auditAssigned",
-      "auditWaiting",
-      "settling",
-      "implementation",
-      "checks",
-      "audit",
-      "verification",
-      "cleanup",
-      "available",
-    ],
-    cleanup: ["available"],
+  completion: createMachine({
+    id: "lazers-task-completion",
+    initial: "awaiting",
+    states: {
+      checking: { on: { PASS: "submitted", FAIL: "rejected" } },
+      rejected: { on: { CHECK: "checking", SETTLE: "settled" } },
+      awaiting: { on: { CHECK: "checking", SUBMIT: "submitted", SETTLE: "settled" } },
+      submitted: {
+        on: { CHECK: "checking", FAIL: "rejected", SUBMIT: "submitted", SETTLE: "complete" },
+      },
+      settled: { on: { SETTLE: "settled", SUBMIT: "complete" } },
+      complete: { type: "final" },
+    },
   }),
+  taskPhase: taskPhaseMachine,
   dispatch: dispatchControlMachine,
   source: architectSourceMachine,
   contact: architectContactMachine,

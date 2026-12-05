@@ -1,3 +1,6 @@
+import { taskHandoffBrief } from "./task-handoff-brief.ts"
+import { completionRow, missingResultReason } from "./task-completion.ts"
+import { attemptPhase } from "./task-phase.ts"
 import { prepareColdDispatch } from "./cold-dispatch.ts"
 import { sameNativeModel } from "./model-route.ts"
 import { workerAgent, workerTaskAssignment } from "./worker-agent.ts"
@@ -8,6 +11,7 @@ import {
 import { attemptModel } from "./attempt-model.ts"
 import { effectSuperseded, errorText } from "./runtime-helpers.ts"
 import { WorkerPersona } from "./schema.ts"
+import { selfEvaluationPrompt } from "./completion-packet.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
 import { workerPersonaLabels, workerPersonaOverlay } from "../personas/index.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
@@ -26,6 +30,7 @@ const placementEvent = "WORKER_PLACEMENT_OBSERVED"
 export type WorkerPreparationDeps = {
   wakeScheduler?: (delayMs: number) => void
   effect: RuntimeJournal["effect"]
+  supersedeEffect: RuntimeJournal["supersedeEffect"]
   hold: RuntimeJournal["hold"]
   receipt: RuntimeJournal["receipt"]
   uncertain: RuntimeJournal["uncertain"]
@@ -49,6 +54,7 @@ export type WorkerPreparationDeps = {
 export class WorkerPreparation {
   private readonly wakeScheduler: WorkerPreparationDeps["wakeScheduler"]
   private readonly effect: WorkerPreparationDeps["effect"]
+  private readonly supersedeEffect: WorkerPreparationDeps["supersedeEffect"]
   private readonly hold: WorkerPreparationDeps["hold"]
   private readonly receipt: WorkerPreparationDeps["receipt"]
   private readonly uncertain: WorkerPreparationDeps["uncertain"]
@@ -69,6 +75,7 @@ export class WorkerPreparation {
   ) {
     this.wakeScheduler = deps.wakeScheduler
     this.effect = (...args) => deps.effect(...args)
+    this.supersedeEffect = (...args) => deps.supersedeEffect(...args)
     this.hold = (...args) => deps.hold(...args)
     this.receipt = (...args) => deps.receipt(...args)
     this.uncertain = (...args) => deps.uncertain(...args)
@@ -155,6 +162,7 @@ export class WorkerPreparation {
     return (
       this.store.plan(plan.id)?.state === "running" &&
       current?.id === attempt.id &&
+      attemptPhase(this.store, current) === "assigned" &&
       current.state === "preparing" &&
       current.session_id === attempt.session_id &&
       current.workspace === attempt.workspace &&
@@ -280,7 +288,12 @@ export class WorkerPreparation {
 
   async prepareWorker(plan: PlanRow, attempt: AttemptRow, fence: number) {
     const admissionPlan = this.store.plan(plan.id)
-    if (!admissionPlan || admissionPlan.state !== "running") return
+    if (
+      !admissionPlan ||
+      admissionPlan.state !== "running" ||
+      attemptPhase(this.store, attempt) !== "assigned"
+    )
+      return
     if (!(await this.startupWorkspaceReady(admissionPlan, attempt, fence))) return
     if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
     const retainedRepair = this.retainedRepairForAttempt(attempt)
@@ -309,9 +322,15 @@ export class WorkerPreparation {
     }
     if (
       !retainedRepair &&
-      !existing.some((e) => e.attempt_id === attempt.id && e.kind === "session")
+      !existing.some(
+        (e) =>
+          e.attempt_id === attempt.id &&
+          e.kind === "session" &&
+          JSON.parse(e.payload).sessionID === attempt.session_id,
+      )
     ) {
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
+      if (!this.placementCurrent(plan, attempt)) return
       const effect = this.effect(
         plan.id,
         attempt.task_id,
@@ -321,15 +340,16 @@ export class WorkerPreparation {
         fence,
       )
       try {
+        const policy = JSON.parse(attempt.policy)
+        const agent = workerAgent(policy.agent ?? "lazers-implementor")
         await this.host.create({
           id: attempt.session_id,
-          parentID: plan.owner,
-          agent: workerAgent(JSON.parse(attempt.policy).agent ?? "lazers-implementor"),
+          // Managed completion is delivered by the task phase. Native children also notify their parent.
+          ...(policy.completionTool ? {} : { parentID: plan.owner }),
+          agent,
           model: attemptModel(this.store, attempt),
           directory: attempt.workspace,
-          title: this.sessionTitle(
-            this.store.repository.get(attempt.task_id)!.proposal.objective.slice(0, 100),
-          ),
+          title: this.sessionTitle(agent, plan.id, [attempt.task_id]),
           attemptID: attempt.id,
         })
         this.receipt(effect, { sessionID: attempt.session_id }, fence)
@@ -431,19 +451,21 @@ export class WorkerPreparation {
         }
       }
       const evidence: NonNullable<Parameters<VerificationReview["repairFailureBrief"]>[1]> = []
+      const missingResult = this.store.hasActivity(plan.id, attempt.task_id, {
+        events: ["ATTEMPT_RESUMED"],
+        payload: { attemptID: attempt.id, messageID: attempt.message_id, kind: "missing-result" },
+      })
       const failureBrief = this.repairFailureBrief(attempt, evidence)
       // Optional source/token work must precede the final admission and journal claim.
       // In particular, retained repair must re-observe native input after this await.
-      const prepareGambits = await this.repairGambits(
-        attempt,
-        retainedRepair,
-        failureBrief,
-        evidence,
-      )
+      const prepareGambits = missingResult
+        ? undefined
+        : await this.repairGambits(attempt, retainedRepair, failureBrief, evidence)
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
       if (!(await this.preparePromptScope(plan, attempt, retainedRepair, fence))) return
       // An amendment may have superseded the delivered entry during any of the awaits above.
-      if (!scopeInstructionConfirmed(this.core, attempt)) return
+      if (!this.placementCurrent(plan, attempt) || !scopeInstructionConfirmed(this.core, attempt))
+        return
       const effect = this.effect(
         plan.id,
         attempt.task_id,
@@ -475,12 +497,13 @@ export class WorkerPreparation {
       )
       try {
         const gambits = prepareGambits?.() ?? ""
-        const selectedPersona = WorkerPersona.safeParse(JSON.parse(attempt.policy).persona)
+        const policy = JSON.parse(attempt.policy)
+        const selectedPersona = WorkerPersona.safeParse(policy.persona)
         const personaGuidance = selectedPersona.success
           ? `\n\nSelected ${workerPersonaLabels[selectedPersona.data]} persona (advisory, independent of model/provider):\n${workerPersonaOverlay(selectedPersona.data)}`
           : ""
         const assignment = workerTaskAssignment(
-          workerAgent(JSON.parse(attempt.policy).agent ?? "lazers-implementor"),
+          workerAgent(policy.agent ?? "lazers-implementor"),
           attempt.task_id,
           attempt.workspace,
           retainedRepair && {
@@ -490,6 +513,34 @@ export class WorkerPreparation {
             ),
           },
         )
+        let completionInstructions = ""
+        const resumed = policy.completionFailureLimit
+          ? this.store.read((db) => completionRow(db, attempt, attempt.message_id))
+          : undefined
+        if (resumed && ["awaiting_packet", "judging"].includes(resumed.route_state)) {
+          completionInstructions =
+            "\n" + missingResultReason(policy.completionTool, resumed.route_state)
+        } else if (policy.completionFailureLimit) {
+          completionInstructions = `\nCall ${policy.completionTool} with the work summary and evidence. After mechanical checks pass: ${selfEvaluationPrompt()} Follow any check diagnostic or feedback. End this turn only when the tool tells you to end.`
+        } else if (policy.completionTool) {
+          completionInstructions = `\nBefore ending this turn, call ${policy.completionTool} with your summary, selfEvaluation and evidence. Runtime runs acceptance checks. ${policy.inlineChecks ? "Read the tool response. Fix a failure and call again in this turn. End the turn when checks pass." : ""}`
+        }
+        if (policy.commitHandoff && !resumed) {
+          completionInstructions +=
+            " For dirty work, name commitPaths to include, leaveUncommittedPaths to keep separately and a Conventional Commit commitMessage. A clean committed candidate needs no commit message."
+        }
+        // Prompt admission is intentionally repeated after all prompt construction. Gambits,
+        // scope preparation and native placement can yield while cancellation, reassignment or a
+        // competing task changes the durable assignment. Never send text for that old binding.
+        if (!(await this.promptAdmissionAllowed(plan.id, attempt))) {
+          this.supersedeEffect(
+            effect,
+            "Worker prompt admission changed before native dispatch",
+            fence,
+          )
+          this.wakeScheduler?.(0)
+          return
+        }
         await this.host.prompt({
           sessionID: attempt.session_id,
           id: attempt.message_id,
@@ -498,11 +549,16 @@ export class WorkerPreparation {
           model: attemptModel(this.store, attempt),
           moveIfNeeded: false,
           text:
-            assignment +
-            failureBrief +
-            this.repairWarningBrief(attempt) +
-            personaGuidance +
-            gambits,
+            (missingResult
+              ? `Finish task ${attempt.task_id} in ${attempt.workspace}. Use lz-get-task if you need the task contract. ${failureBrief.trim()}`
+              : assignment +
+                completionInstructions +
+                failureBrief +
+                this.repairWarningBrief(attempt) +
+                personaGuidance +
+                gambits) +
+            "\n\n" +
+            taskHandoffBrief(this.store, plan.id, [attempt.task_id], { compact: true }),
         })
         this.receipt(
           effect,

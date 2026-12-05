@@ -14,6 +14,8 @@ export const DraftID = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/)
 const TaskDraft = z.strictObject({
   draftID: DraftID,
   dependsOn: z.array(DraftID).max(100).default([]),
+  reviewedParent: DraftID.optional(),
+  workerAgent: PlanSubmissionInput.shape.workerAgent,
   persona: WorkerPersona.optional(),
   proposal: z.unknown().optional(),
 })
@@ -41,6 +43,7 @@ export const PlanningBody = z
     /** The plan-level fields `lz-submit-plan` takes. */
     plan: z.strictObject({
       objective: PlanSubmissionInput.shape.objective,
+      draft: PlanSubmissionInput.shape.draft,
       priority: PlanSubmissionInput.shape.priority,
       afterPlans: PlanSubmissionInput.shape.afterPlans,
       workspaceMode: PlanSubmissionInput.shape.workspaceMode,
@@ -84,8 +87,16 @@ const problems = (error: z.ZodError): Problem[] =>
 export function validateBody(body: PlanningBody): Validation {
   const drafts: Validation["drafts"] = {}
   for (const task of body.tasks) {
+    if (task.reviewedParent !== undefined && !task.dependsOn.includes(task.reviewedParent)) {
+      const taskProblems = (drafts[task.draftID] ??= [])
+      taskProblems.push({
+        path: "reviewedParent",
+        message: "The reviewed parent must also be listed in dependsOn",
+      })
+    }
     const parsed = TaskProposalSchema.safeParse(task.proposal)
-    if (!parsed.success) drafts[task.draftID] = problems(parsed.error)
+    if (!parsed.success)
+      drafts[task.draftID] = [...(drafts[task.draftID] ?? []), ...problems(parsed.error)]
   }
   const plan: Problem[] = []
   for (const key of ["verification", "acceptance"] as const) {
@@ -160,11 +171,15 @@ export function fieldHashes(body: PlanningBody): Hashes {
     for (const [key, value] of Object.entries(proposal))
       if (value !== undefined) entry[key] = hash(value)
     entry.dependsOn = hash([...task.dependsOn].sort())
+    if (task.reviewedParent !== undefined) entry.reviewedParent = hash(task.reviewedParent)
+    if (task.workerAgent !== undefined) entry.workerAgent = hash(task.workerAgent)
     if (task.persona !== undefined) entry.persona = hash(task.persona)
     entry["*"] = hash({
       proposal: task.proposal,
       dependsOn: [...task.dependsOn].sort(),
+      reviewedParent: task.reviewedParent,
       persona: task.persona,
+      ...(task.workerAgent ? { workerAgent: task.workerAgent } : {}),
     })
     out[task.draftID] = entry
   }

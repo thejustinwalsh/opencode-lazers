@@ -1,3 +1,4 @@
+import { plannedWorkerAgent } from "../../runner/worker-agent.ts"
 import { fingerprint } from "../../identity.ts"
 import type { Database } from "bun:sqlite"
 import type { TaskRepository } from "../../storage.ts"
@@ -76,7 +77,7 @@ function planContract(repository: TaskRepository, receipt: DeliveryReceipt) {
     workspaceMode: plan.workspaceMode,
     acceptance: plan.acceptance,
     verification: plan.verification,
-    agent: plan.workerAgent ?? "implementor",
+    agent: plannedWorkerAgent(plan, plan.nodes[0]!),
     persona: plan.nodes.find((node) => node.taskID === receipt.taskID)?.persona ?? null,
   }
 }

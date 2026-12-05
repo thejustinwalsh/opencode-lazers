@@ -1,3 +1,4 @@
+import { sameObservedPullRequest } from "./pr-identity.ts"
 import { randomUUID } from "node:crypto"
 import type { Database } from "bun:sqlite"
 import type { TaskRepository } from "../../storage.ts"
@@ -15,6 +16,11 @@ type IntegrationTargetRow = {
   branch: string
   base_branch: string
   base_revision: string
+  remote_name: string | null
+  repository: string | null
+  landing_task_id: string | null
+  merge_policy: "manual" | "auto" | null
+  stack_policy: "independent" | "together" | null
   pull_request_json: string | null
   observed_head: string
   created_at: number
@@ -34,10 +40,49 @@ type IntegrationTargetWrite = {
   baseRevision: string
   expectedHead: string
   currentHead: string
+  remote?: string
+  repository?: string
+  landingTaskID?: string
+  mergePolicy?: "manual" | "auto"
+  stackPolicy?: "independent" | "together"
   /** The branch moved forward from its recorded head; a rewrite needs reconciliation first. */
   advanced?: boolean
   pullRequest?: CodeReviewIntegrationPullRequest | null
   now?: number
+}
+
+function pullRequestAddress(
+  pullRequest: CodeReviewIntegrationPullRequest,
+): { repository: string; number: number } | undefined {
+  const url = URL.parse(pullRequest.url)
+  if (!url || url.protocol !== "https:" || url.username || url.password) return undefined
+  if (url.search || url.hash) return undefined
+  const match = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)\/?$/.exec(url.pathname)
+  if (!match) return undefined
+  const number = Number(match[3])
+  if (!Number.isSafeInteger(number) || number < 1) return undefined
+  return {
+    repository: `${url.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`,
+    number,
+  }
+}
+
+function enrolledPullRequest(
+  pullRequest: CodeReviewIntegrationPullRequest,
+  repository: string,
+): CodeReviewIntegrationPullRequest {
+  const address = pullRequestAddress(pullRequest)
+  if (!address)
+    throw new Error("Enrolled integration targets require a canonical HTTPS pull request URL")
+  if (address.repository !== repository.toLowerCase())
+    throw new Error("Pull request repository does not match the enrolled integration target")
+  if (pullRequest.number !== null && pullRequest.number !== address.number)
+    throw new Error("Pull request number does not match its URL")
+  return {
+    ...pullRequest,
+    url: `https://${repository}/pull/${address.number}`,
+    number: address.number,
+  }
 }
 
 type IntegrationTargetReconciliation = {
@@ -122,6 +167,42 @@ function assertTaskIDsAvailable(
   }
 }
 
+function assertNoLiveWritersInTarget(
+  db: Database,
+  repository: TaskRepository,
+  taskIDs: string[],
+): void {
+  const runnerTables =
+    db
+      .query<{ count: number }, []>(
+        "SELECT count(*) AS count FROM sqlite_master WHERE type='table' AND name IN ('runner_attempts','runner_plans','runner_effects')",
+      )
+      .get()?.count ?? 0
+  if (runnerTables < 2) return
+  const liveWriterPredicate =
+    runnerTables === 3
+      ? `(
+           a.state IN ('running','verifying') OR
+           (a.state='preparing' AND EXISTS (
+             SELECT 1 FROM runner_effects e
+             WHERE e.attempt_id=a.id AND e.kind='prompt' AND e.state<>'failed'
+               AND json_extract(e.payload,'$.messageID')=a.message_id
+           ))
+         )`
+      : "a.state IN ('running','verifying')"
+  const placeholders = taskIDs.map(() => "?").join(",")
+  const rows = db
+    .query<{ task_id: string; attempt_id: string }, [string, ...string[]]>(
+      `SELECT a.task_id,a.id AS attempt_id
+       FROM runner_attempts a JOIN runner_plans p ON p.id=a.plan_id
+       WHERE p.project_directory=? AND a.task_id IN (${placeholders})
+         AND ${liveWriterPredicate}
+       LIMIT 2`,
+    )
+    .all(repository.projectDirectory, ...taskIDs)
+  if (rows.length > 1) throw new Error("Cannot enroll multiple live task writers in one PR target")
+}
+
 function insertTargetTasks(
   db: Database,
   projectDirectory: string,
@@ -148,6 +229,36 @@ function assertTargetCanExtend(
     existing.target.baseRevision !== input.baseRevision
   )
     throw new Error("Integration branch is already bound to a different project or base")
+  if (
+    input.remote !== undefined &&
+    existing.target.remote != null &&
+    existing.target.remote !== input.remote
+  )
+    throw new Error("Integration target is already bound to a different Git remote")
+  if (
+    input.repository !== undefined &&
+    existing.target.repository != null &&
+    existing.target.repository !== input.repository
+  )
+    throw new Error("Integration target is already bound to a different repository")
+  if (
+    input.landingTaskID !== undefined &&
+    existing.target.landingTaskID != null &&
+    existing.target.landingTaskID !== input.landingTaskID
+  )
+    throw new Error("Integration target already has a different landing task")
+  if (
+    input.mergePolicy !== undefined &&
+    existing.target.mergePolicy != null &&
+    existing.target.mergePolicy !== input.mergePolicy
+  )
+    throw new Error("Integration target already has a different merge policy")
+  if (
+    input.stackPolicy !== undefined &&
+    existing.target.stackPolicy != null &&
+    existing.target.stackPolicy !== input.stackPolicy
+  )
+    throw new Error("Integration target already has a different stack policy")
   if (existing.observedHead !== input.expectedHead && !input.advanced)
     throw new Error("Integration target is stale; its recorded head was rewritten")
 }
@@ -164,7 +275,7 @@ function addTargetTasks(
   return newTaskIDs
 }
 
-function updateTargetPullRequest(
+function updateTarget(
   db: Database,
   repository: TaskRepository,
   existing: StoredIntegrationTarget,
@@ -173,16 +284,51 @@ function updateTargetPullRequest(
   now: number,
 ): void {
   const { target } = existing
-  const nextPullRequest = input.pullRequest === undefined ? target.pullRequest : input.pullRequest
-  if (nextPullRequest)
+  const suppliedPR = input.pullRequest === undefined ? target.pullRequest : input.pullRequest
+  const nextRemote = target.remote ?? input.remote ?? null
+  const nextRepository = target.repository ?? input.repository ?? null
+  const nextLandingTaskID = target.landingTaskID ?? input.landingTaskID ?? null
+  const nextMergePolicy = target.mergePolicy ?? input.mergePolicy ?? null
+  const nextStackPolicy = target.stackPolicy ?? input.stackPolicy ?? null
+  const nextPullRequest =
+    suppliedPR && nextRepository ? enrolledPullRequest(suppliedPR, nextRepository) : suppliedPR
+  if (target.pullRequest && nextRepository) {
+    const original = enrolledPullRequest(target.pullRequest, nextRepository)
+    if (
+      !nextPullRequest ||
+      original.id !== nextPullRequest.id ||
+      original.number !== nextPullRequest.number
+    )
+      throw new Error("Integration target is already bound to a different pull request")
+  }
+  if (nextPullRequest && nextRepository)
+    assertPullRequestAvailable(
+      db,
+      repository.projectDirectory,
+      target.id,
+      nextPullRequest,
+      nextRepository,
+    )
+  else if (nextPullRequest)
     assertPullRequestAvailable(db, repository.projectDirectory, target.id, nextPullRequest)
   const changed =
-    newTaskIDs.length > 0 || JSON.stringify(nextPullRequest) !== JSON.stringify(target.pullRequest)
+    newTaskIDs.length > 0 ||
+    JSON.stringify(nextPullRequest) !== JSON.stringify(target.pullRequest) ||
+    nextRemote !== (target.remote ?? null) ||
+    nextRepository !== (target.repository ?? null) ||
+    nextLandingTaskID !== (target.landingTaskID ?? null) ||
+    nextMergePolicy !== (target.mergePolicy ?? null) ||
+    nextStackPolicy !== (target.stackPolicy ?? null)
   if (!changed) return
   db.query(
-    `UPDATE code_review_integration_targets SET pull_request_json=?,updated_at=?
+    `UPDATE code_review_integration_targets SET remote_name=?,repository=?,landing_task_id=?,merge_policy=?,stack_policy=?,pull_request_json=?,updated_at=?
      WHERE project_directory=? AND target_id=? AND observed_head=?`,
   ).run(
+    nextRemote,
+    nextRepository,
+    nextLandingTaskID,
+    nextMergePolicy,
+    nextStackPolicy,
     nextPullRequest ? JSON.stringify(nextPullRequest) : null,
     now,
     repository.projectDirectory,
@@ -199,8 +345,12 @@ function extendTargetIn(
   now: number,
 ): { target: CodeReviewIntegrationTarget; created: false } {
   assertTargetCanExtend(existing, input)
+  if (input.remote || input.repository || existing.target.remote || existing.target.repository)
+    assertNoLiveWritersInTarget(db, repository, [
+      ...new Set([...existing.target.taskIDs, ...input.taskIDs]),
+    ])
   const newTaskIDs = addTargetTasks(db, repository, existing.target, input.taskIDs)
-  updateTargetPullRequest(db, repository, existing, input, newTaskIDs, now)
+  updateTarget(db, repository, existing, input, newTaskIDs, now)
   return {
     target: targetByIDIn(db, repository, existing.target.id)!.target,
     created: false,
@@ -214,18 +364,29 @@ function createTargetIn(
   now: number,
 ): { target: CodeReviewIntegrationTarget; created: true } {
   assertTaskIDsAvailable(db, repository.projectDirectory, undefined, input.taskIDs)
+  if (input.remote || input.repository) assertNoLiveWritersInTarget(db, repository, input.taskIDs)
   const targetID = randomUUID()
+  const suppliedPR = input.pullRequest
+    ? CodeReviewIntegrationPullRequestSchema.parse(input.pullRequest)
+    : null
   const pullRequest =
-    input.pullRequest === undefined
-      ? null
-      : CodeReviewIntegrationPullRequestSchema.parse(input.pullRequest)
-  if (pullRequest)
+    suppliedPR && input.repository ? enrolledPullRequest(suppliedPR, input.repository) : suppliedPR
+  if (pullRequest && input.repository)
+    assertPullRequestAvailable(
+      db,
+      repository.projectDirectory,
+      targetID,
+      pullRequest,
+      input.repository,
+    )
+  else if (pullRequest)
     assertPullRequestAvailable(db, repository.projectDirectory, targetID, pullRequest)
   db.query(
     `INSERT INTO code_review_integration_targets(
        project_directory,target_id,project_id,branch,base_branch,base_revision,
+       remote_name,repository,landing_task_id,merge_policy,stack_policy,
        pull_request_json,observed_head,created_at,updated_at
-     ) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     repository.projectDirectory,
     targetID,
@@ -233,6 +394,11 @@ function createTargetIn(
     input.branch,
     input.baseBranch,
     input.baseRevision,
+    input.remote ?? null,
+    input.repository ?? null,
+    input.landingTaskID ?? null,
+    input.mergePolicy ?? (input.landingTaskID ? "manual" : null),
+    input.stackPolicy ?? (input.landingTaskID ? "independent" : null),
     pullRequest ? JSON.stringify(pullRequest) : null,
     input.currentHead,
     now,
@@ -249,7 +415,8 @@ function targetByIDIn(
 ): StoredIntegrationTarget | undefined {
   const row = db
     .query<IntegrationTargetRow, [string, string]>(
-      `SELECT target_id,project_id,branch,base_branch,base_revision,pull_request_json,
+      `SELECT target_id,project_id,branch,base_branch,base_revision,
+              remote_name,repository,landing_task_id,merge_policy,stack_policy,pull_request_json,
               observed_head,created_at,updated_at
        FROM code_review_integration_targets WHERE project_directory=? AND target_id=?`,
     )
@@ -263,6 +430,11 @@ function targetByIDIn(
       branch: row.branch,
       baseBranch: row.base_branch,
       baseRevision: row.base_revision,
+      remote: row.remote_name,
+      repository: row.repository,
+      landingTaskID: row.landing_task_id,
+      mergePolicy: row.merge_policy,
+      stackPolicy: row.stack_policy,
       pullRequest: row.pull_request_json ? JSON.parse(row.pull_request_json) : null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -298,6 +470,35 @@ export class CodeReviewIntegrationTargetStore {
     return targetByIDIn(db, this.repository, targetID)
   }
 
+  bindPullRequestIn(
+    db: Database,
+    targetID: string,
+    observed: CodeReviewIntegrationPullRequest,
+    now = Date.now(),
+  ): CodeReviewIntegrationTarget {
+    const existing = this.targetIn(db, targetID)?.target
+    if (!existing?.repository) throw new Error("The enrolled integration target is unavailable")
+    const next = enrolledPullRequest(
+      CodeReviewIntegrationPullRequestSchema.parse(observed),
+      existing.repository,
+    )
+    const current = existing.pullRequest
+    if (current && !sameObservedPullRequest(current, next, existing.repository))
+      throw new Error("Integration target is already bound to a different pull request")
+    assertPullRequestAvailable(
+      db,
+      this.repository.projectDirectory,
+      targetID,
+      next,
+      existing.repository,
+    )
+    db.query(
+      `UPDATE code_review_integration_targets SET pull_request_json=?,updated_at=?
+              WHERE project_directory=? AND target_id=?`,
+    ).run(JSON.stringify(next), now, this.repository.projectDirectory, targetID)
+    return { ...existing, pullRequest: next, updatedAt: now }
+  }
+
   targetForTask(taskID: string): StoredIntegrationTarget | undefined {
     return this.repository.read((db) => {
       const row = db
@@ -321,6 +522,15 @@ export class CodeReviewIntegrationTargetStore {
     if (input.expectedHead !== input.currentHead)
       throw new Error("Integration target head changed; re-inspect before updating it")
     const existing = targetByBranchIn(db, this.repository, input.branch)
+    const deliveryRepository = existing?.target.repository ?? input.repository
+    if (deliveryRepository)
+      assertDeliveryBranchAvailable(
+        db,
+        this.repository.projectDirectory,
+        existing?.target.id ?? "",
+        deliveryRepository,
+        input.branch,
+      )
     const now = input.now ?? Date.now()
     return existing
       ? extendTargetIn(db, this.repository, existing, input, now)
@@ -371,12 +581,57 @@ export class CodeReviewIntegrationTargetStore {
   }
 }
 
-function assertPullRequestAvailable(
+export function assertDeliveryBranchAvailable(
+  db: Database,
+  project: string,
+  targetID: string,
+  repository: string,
+  branch: string,
+): void {
+  if (
+    db
+      .query(
+        `SELECT 1 FROM code_review_integration_targets
+    WHERE repository=? COLLATE NOCASE AND branch=? AND NOT (project_directory=? AND target_id=?) LIMIT 1`,
+      )
+      .get(repository, branch, project, targetID)
+  )
+    throw new Error("Another landing task owns this GitHub repository and head branch")
+}
+
+export function assertPullRequestAvailable(
   db: Database,
   projectDirectory: string,
   targetID: string,
   pullRequest: CodeReviewIntegrationPullRequest,
+  enrolledRepository?: string,
 ) {
+  if (enrolledRepository) {
+    const enrolled = enrolledPullRequest(pullRequest, enrolledRepository)
+    const address = pullRequestAddress(enrolled)!
+    const duplicate = db
+      .query<{ one: number }, [string, string, string, string, number, string]>(
+        `SELECT 1 AS one FROM code_review_integration_targets
+         WHERE repository=? COLLATE NOCASE
+           AND NOT (project_directory=? AND target_id=?)
+           AND pull_request_json IS NOT NULL
+           AND (
+             lower(json_extract(pull_request_json,'$.url'))=? OR
+             CAST(json_extract(pull_request_json,'$.number') AS INTEGER)=? OR
+             json_extract(pull_request_json,'$.id')=?
+           ) LIMIT 1`,
+      )
+      .get(
+        enrolledRepository,
+        projectDirectory,
+        targetID,
+        `https://${enrolledRepository.toLowerCase()}/pull/${address.number}`,
+        address.number,
+        enrolled.id,
+      )
+    if (duplicate)
+      throw new Error("Pull request is already associated with another integration target")
+  }
   const duplicate = db
     .query<{ target_id: string }, [string, string, string, string]>(
       `SELECT target_id FROM code_review_integration_targets

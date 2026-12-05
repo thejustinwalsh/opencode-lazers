@@ -891,15 +891,18 @@ test("journal revision triggers are replaced on a second connection without rese
 test("active project reservations preserve priority and attempt order and refresh across transitions and reopen", () => {
   const f = fixture("reservation-facts")
   const task = f.repository.get(f.input.nodes[0]!.taskID)!
-  const addPlan = (priority: number, foreign = false) => {
+  const addPlan = (priority: number, foreign = false, twoTasks = false) => {
     const next = f.repository.insert({ ...task, id: crypto.randomUUID() })
+    const sibling = twoTasks ? f.repository.insert({ ...task, id: crypto.randomUUID() }) : undefined
+    const terminal = sibling ? f.repository.insert({ ...task, id: crypto.randomUUID() }) : undefined
+    const taskIDs = terminal ? [next.id, sibling!.id, terminal.id] : [next.id]
     const plan = f.store.submit(
       {
         ...f.input,
         requestID: crypto.randomUUID(),
         priority,
-        nodes: [{ taskID: next.id, revision: 1 }],
-        integrationOrder: [next.id],
+        nodes: taskIDs.map((taskID) => ({ taskID, revision: 1 as const })),
+        integrationOrder: taskIDs,
       },
       "owner",
     )
@@ -909,12 +912,24 @@ test("active project reservations preserve priority and attempt order and refres
           .query("UPDATE runner_plans SET project_directory=? WHERE id=?")
           .run("/foreign/project", plan.planID),
       )
-    return { id: plan.planID, taskID: next.id }
+    return {
+      id: plan.planID,
+      taskID: next.id,
+      siblingTaskID: sibling?.id,
+      terminalTaskID: terminal?.id,
+    }
   }
-  const low = addPlan(0)
+  const low = addPlan(0, false, true)
   const high = addPlan(5)
   const foreign = addPlan(10, true)
-  const insert = (plan: typeof low, id: string, number: number, startedAt: number, state: string) =>
+  const insert = (
+    plan: typeof low,
+    id: string,
+    number: number,
+    startedAt: number,
+    state: string,
+    taskID = plan.taskID,
+  ) =>
     f.store.atomic((db) =>
       db
         .query(
@@ -925,7 +940,7 @@ test("active project reservations preserve priority and attempt order and refres
         .run(
           id,
           plan.id,
-          plan.taskID,
+          taskID,
           number,
           `ses_${id}`,
           `msg_${id}`,
@@ -936,9 +951,12 @@ test("active project reservations preserve priority and attempt order and refres
           startedAt,
         ),
     )
-  insert(low, "low-later", 1, 200, "preparing")
+  insert(low, "low-later", 1, 200, "preparing", low.siblingTaskID!)
   insert(low, "low-first", 2, 100, "running")
-  insert(low, "low-terminal", 3, 1, "accepted")
+  insert(low, "low-terminal", 3, 1, "accepted", low.terminalTaskID!)
+  expect(() => insert(low, "low-duplicate-active", 4, 400, "preparing")).toThrow(
+    "Task has another active phase assignment",
+  )
   insert(high, "high", 1, 300, "verifying")
   insert(foreign, "foreign", 1, 0, "running")
   const expected = () =>

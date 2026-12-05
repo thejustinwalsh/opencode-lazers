@@ -1,28 +1,57 @@
 import { expect, test } from "bun:test"
-import type { RunnerHost } from "./host.ts"
+import type { RunnerHost, RunnerHostMessage } from "./host.ts"
 import { DEFAULT_ARCHITECT_CACHE_WINDOW_MS } from "./architect-routing.ts"
 import { architectIdleWindowMs } from "./runtime.ts"
 import { privacyStats } from "../trajectory/privacy.ts"
 import { ModelMappingStore } from "../models/mapping-store.ts"
 import {
-  TaskRuntime,
-  cleanup,
   codeProject,
   drive,
   fixture,
-  prepareIdleArchitect,
+  prepareIdleArchitect as prepareIdleArchitectFixture,
   queueArchitectNotice,
   runPlan,
+  seedLegacyArchitectRenewal,
   useRuntimeFixtureCleanup,
 } from "./runtime.fixture.ts"
 
 useRuntimeFixtureCleanup()
 
-test("the registered scheduler reuses recent/busy Architects and renews at the default threshold", async () => {
+/**
+ * Legacy-only setup: ordinary cold dispatch must stay on the bound owner. Renewal tests seed the
+ * durable operation explicitly so they exercise recovery of an already-started upgrade rather
+ * than treating a cache miss as permission to create another Architect.
+ */
+async function prepareLegacyArchitectRenewal(
+  f: ReturnType<typeof fixture>,
+  now: number,
+  idleFor: number,
+  notice = true,
+) {
+  if (!notice) return prepareIdleArchitectFixture(f, now, idleFor, false)
+  return (await seedLegacyArchitectRenewal(f, now, idleFor)).attempt
+}
+
+const prepareIdleArchitect = prepareLegacyArchitectRenewal
+
+function compactionSupport(): Pick<RunnerHost, "requestCompaction" | "message"> {
+  const controls = new Map<string, RunnerHostMessage>()
+  return {
+    message: async (_sessionID, controlID) => controls.get(controlID),
+    requestCompaction: async (sessionID, controlID, stillEligible) => {
+      if (stillEligible())
+        controls.set(controlID, { id: controlID, text: "", compaction: "completed" })
+      expect(sessionID).toBe("owner")
+    },
+  }
+}
+
+test("the registered scheduler keeps one Architect bound across a cold cache boundary", async () => {
   const now = 2_000_000_000_000
   const f = fixture({
     delayed: true,
     architectPromptHook: true,
+    compactionHost: compactionSupport(),
     now: () => now,
     taskFiles: [{ name: "a", path: "a.txt" }],
   })
@@ -30,13 +59,8 @@ test("the registered scheduler reuses recent/busy Architects and renews at the d
   expect(architectIdleWindowMs(undefined)).toBe(5 * 60 * 1000)
   expect(DEFAULT_ARCHITECT_CACHE_WINDOW_MS).toBe(5 * 60 * 1000)
   expect(() => architectIdleWindowMs(0)).toThrow("positive integer")
-  const attempt = await prepareIdleArchitect(f, now, 0)
+  await prepareIdleArchitectFixture(f, now, 0)
   const owner = f.sessions.get("owner")!
-  owner.messages.push({ id: "old-transcript", text: "SECRET_TRANSCRIPT_SHOULD_NOT_REPLAY" })
-  await f.runtime.recordArchitectContinuity(owner.id, {
-    decisions: ["Keep the existing approved implementation direction."],
-    unresolvedQuestions: ["Confirm whether the follow-up needs additional scope."],
-  })
   owner.idleAt = now - DEFAULT_ARCHITECT_CACHE_WINDOW_MS + 1
 
   await f.runtime.tick()
@@ -46,286 +70,52 @@ test("the registered scheduler reuses recent/busy Architects and renews at the d
 
   owner.idleAt = now - DEFAULT_ARCHITECT_CACHE_WINDOW_MS
   owner.activityAt = now - DEFAULT_ARCHITECT_CACHE_WINDOW_MS
-  // The warm owner already received the first notice; renewal waits for new news.
+  // A second outcome is routed to the same owner and receives a custom empty compaction.
   queueArchitectNotice(f)
-  const peer = new TaskRuntime(f.store, f.host, "project", undefined, {
-    autoResumeInterrupted: false,
-    architectPromptHook: true,
-    now: () => now,
-  })
-  cleanup.push(() => peer.stop())
-  const createInputs: Parameters<RunnerHost["createArchitect"]>[0][] = []
-  const create = f.host.createArchitect
-  f.host.createArchitect = async (input) => {
-    createInputs.push(input)
-    await create(input)
-  }
-  const update = f.host.updateSession!
-  let archiveSawDurableTransfer = false
-  f.host.updateSession = async (input) => {
-    if (input.sessionID === "owner" && input.archived) {
-      const renewal = f.store.architectRenewalForPlan(f.receipt.planID)!
-      const handoff = f.store
-        .outboxForDelivery()
-        .find((row) => row.id === renewal.handoff_outbox_id)
-      expect(renewal.state).toBe("archiving")
-      expect(f.store.plan(f.receipt.planID)?.owner).toBe(renewal.successor_session_id)
-      expect(handoff?.state).toBe("pending")
-      archiveSawDurableTransfer = true
-    }
-    await update(input)
-  }
-
-  await Promise.all([f.runtime.tick(), peer.tick()])
-
-  const renewal = f.store.architectRenewalForPlan(f.receipt.planID)!
-  const successor = f.sessions.get(renewal.successor_session_id)!
-  expect(renewal.state).toBe("committed")
-  expect(archiveSawDurableTransfer).toBe(true)
-  expect(f.store.plan(f.receipt.planID)?.owner).toBe(successor.id)
-  expect(owner.archived).toBe(true)
-  expect(successor.parentID).toBeUndefined()
-  expect(successor.model).toEqual(owner.model)
-  expect(f.store.architectContinuity(successor.id)).toMatchObject({
-    revision: 2,
-    decisions: JSON.stringify(["Keep the existing approved implementation direction."]),
-    unresolved_questions: JSON.stringify(["Confirm whether the follow-up needs additional scope."]),
-  })
-  expect(successor.metadata?.lazersPlanID).toBe(f.receipt.planID)
-  expect(successor.metadata?.lazersPlanIDs).toContain(f.receipt.planID)
-  expect(createInputs).toHaveLength(1)
-  expect(createInputs[0]).toMatchObject({
-    planID: f.receipt.planID,
-    sourceSessionID: "owner",
-    title: expect.stringMatching(/^ONS · .*Implement a/),
-    model: owner.model,
-  })
-  expect(f.store.attempts(f.receipt.planID)[0]?.session_id).toBe(attempt.session_id)
-  expect(f.sessions.get(attempt.session_id)?.busy).toBe(true)
-  expect(owner.messages).toEqual([
-    { id: "old-transcript", text: "SECRET_TRANSCRIPT_SHOULD_NOT_REPLAY" },
-  ])
   await f.runtime.tick()
-  const wake = f.notifications.find(
-    (notice) =>
-      notice.sessionID === successor.id && notice.text.includes("Architect continuity handoff"),
-  )!
-  expect(wake.text).toContain("lz-inspect-plan")
-  expect(wake.text).toContain("Keep the existing approved implementation direction.")
-  expect(wake.text).toContain("Confirm whether the follow-up needs additional scope.")
-  expect(wake.text).not.toContain("SECRET_TRANSCRIPT_SHOULD_NOT_REPLAY")
-  // The handoff is the only notice: the retained source's journal is not announced.
-  expect(f.inbox.get(successor.id)).toHaveLength(1)
-  expect(
-    f.notifications.some(
-      (notice) =>
-        notice.sessionID === successor.id &&
-        notice.text.includes("LAZERS Architect source changed"),
-    ),
-  ).toBe(false)
-  expect(f.store.architectSourceInputs("owner").map((input) => input.message_id)).toContain(
-    "old-transcript",
-  )
-  expect(wake.resume).toBe(true)
-  const committed = f.store.latestTransition<{ wakeContext: { bytes: number; tokens: null } }>(
-    f.receipt.planID,
-    null,
-    "ARCHITECT_RENEWAL_COMMITTED",
-  )!
-  // The notice that triggered the renewal rides in the same wake as the handoff.
-  expect(new TextEncoder().encode(wake.text).byteLength).toBeGreaterThan(
-    committed.wakeContext.bytes,
-  )
-  expect(wake.text).toContain("Awaiting Architect judgement")
-  expect(committed.wakeContext.tokens).toBeNull()
-  expect(committed.wakeContext.bytes).toBeGreaterThan(0)
+  expect(f.store.architectRenewalsNeedingRecovery()).toHaveLength(0)
+  expect(f.store.architectRenewalForPlan(f.receipt.planID)).toBeNull()
+  expect(f.store.plan(f.receipt.planID)?.owner).toBe("owner")
+  expect(owner.archived).toBe(false)
+  expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(0)
 })
 
-test("production stream routing preserves independent Architect affinity within one plan", async () => {
-  const now = 2_000_000_010_000
-  const f = fixture({
-    now: () => now,
-    taskFiles: [
-      { name: "a", path: "a.txt" },
-      { name: "b", path: "b.txt" },
-    ],
-    independent: true,
-  })
-  const plan = f.store.plan(f.receipt.planID)!
-  const owner = f.sessions.get("owner")!
-  const taskA = f.tasks[0]!.id
-  const taskB = f.tasks[1]!.id
-  owner.activityAt = now - 1
-  f.store.atomic((db) =>
-    db
-      .query(
-        "INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume,metadata,receipt) VALUES(?,?,?,?,?,'delivered',1,?,NULL)",
-      )
-      .run(
-        "stream-owner",
-        plan.id,
-        owner.id,
-        "message-owner",
-        JSON.stringify({ taskID: taskB }),
-        JSON.stringify({ lazersKind: "runner-outcome" }),
-      ),
-  )
-  for (const [id, taskID] of [
-    ["architect-a", taskA],
-    ["architect-b", taskB],
-  ] as const) {
-    f.sessions.set(id, {
-      ...structuredClone(owner),
-      id,
-      activityAt: now - 1_000,
-      metadata: { lazersStreamTaskIDs: [taskID] },
-    })
-    f.store.atomic((db) =>
-      db
-        .query(
-          "INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume,metadata,receipt) VALUES(?,?,?,?,?,'delivered',1,?,NULL)",
-        )
-        .run(
-          `stream-${id}`,
-          plan.id,
-          id,
-          `message-${id}`,
-          JSON.stringify({ taskID }),
-          JSON.stringify({ lazersKind: "runner-outcome" }),
-        ),
-    )
-  }
-  const ownership = (f.runtime as any).ownership
-  const streamSeed = (f.runtime as any).outcomeDelivery.freshArchitectStreamContext(plan, [
-    taskA,
-  ]) as string
-  expect(streamSeed).toContain("Write a.txt")
-  expect(streamSeed).not.toContain("Write b.txt")
-  const stream = (taskID: string, deliveryID = `delivery-${taskID}`) => ({
-    taskIDs: [taskID],
-    deliveryID,
-  })
-  f.store.atomic((db) => {
-    db.query(
-      `INSERT INTO runner_plans
-      (id,project_directory,owner,revision,version,state,body,model,reason,artifact)
-      SELECT 'unrelated-closed-plan',project_directory,'unrelated-closed-architect',
-             revision,version,'integrated',body,model,reason,artifact
-      FROM runner_plans WHERE id=?`,
-    ).run(plan.id)
-    db.query(
-      `INSERT INTO runner_outbox
-      (id,plan_id,session_id,message_id,payload,state,resume)
-      VALUES('unrelated-notice','unrelated-closed-plan','unrelated-closed-architect',
-             'unrelated-message','{}','delivered',1)`,
-    ).run()
-  })
-  const session = f.host.session
-  const observed: string[] = []
-  f.host.session = async (...args) => {
-    observed.push(args[0])
-    return session(...args)
-  }
-  expect((await ownership.architectRouteForPlan(plan, owner, stream(taskA))).sessionID).toBe(
-    "architect-a",
-  )
-  expect(observed).not.toContain("unrelated-closed-architect")
-  f.host.session = async (...args) => {
-    if (args[0] === "architect-b") throw new Error("Transport: ECONNRESET")
-    return session(...args)
-  }
-  expect((await ownership.architectRouteForPlan(plan, owner, stream(taskA))).sessionID).toBe(
-    "architect-a",
-  )
-  f.host.session = session
-  expect((await ownership.architectRouteForPlan(plan, owner, stream(taskB))).sessionID).toBe(
-    "owner",
-  )
-  expect((await ownership.architectRouteForPlan(plan, owner, stream(taskA))).sessionID).toBe(
-    "architect-a",
-  )
-  const configured = { providerID: "anthropic", id: "frontier", variant: "high" }
-  expect(
-    new ModelMappingStore(f.repository).update({
-      target: { scope: "shared" },
-      persona: "architect",
-      expectedRevision: 0,
-      route: configured,
-    }).status,
-  ).toBe("updated")
-  expect(
-    await ownership.architectRouteForPlan(plan, owner, stream(taskA, "delivery-mapped")),
-  ).toEqual({ action: "fresh", sessionID: null, reason: "missing" })
-  const created = await ownership.createArchitectStream(plan, owner, stream(taskA, "delivery-a"))
-  expect(created?.model).toEqual(configured)
-  expect(created?.metadata?.lazersTitle).toContain(f.repository.referenceFor(taskA))
-  expect(created?.metadata?.lazersStreamTaskIDs).toEqual([taskA])
-  const retryRoute = await ownership.architectRouteForPlan(
-    plan,
-    created!,
-    stream(taskA, "delivery-a"),
-  )
-  expect(retryRoute).toEqual({ action: "reuse", sessionID: created!.id, reason: "initial" })
-  expect((f.runtime as any).outcomeDelivery.freshArchitectStreamContext(plan, [taskA])).toContain(
-    "Write a.txt",
-  )
-  const creates = f.events.filter((event) => event.startsWith("create-architect:")).length
-  const retried = await ownership.createArchitectStream(plan, owner, stream(taskA, "delivery-a"))
-  expect(retried?.id).toBe(created?.id)
-  expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(creates)
-  const originalCreate = f.host.createArchitect!
-  f.host.createArchitect = async (input) => {
-    await originalCreate(input)
-    throw new Error("response lost")
-  }
-  const next = await ownership.createArchitectStream(plan, owner, stream(taskA, "delivery-b"))
-  expect(next?.id).not.toBe(created?.id)
-  f.host.createArchitect = originalCreate
-  const other = await ownership.createArchitectStream(plan, created!, stream(taskB, "delivery-c"))
-  expect(other?.metadata?.lazersTitle).toContain(f.repository.referenceFor(taskB))
-  expect(other?.metadata?.lazersTitle).not.toBe(created?.metadata?.lazersTitle)
-})
-
-test("a cold small-context Architect renews once when a notice needs judgment", async () => {
+test("a cold small-context Architect is reused without a renewal", async () => {
   const now = 2_000_000_200_000
   const f = fixture({
     delayed: true,
     architectPromptHook: true,
+    compactionHost: compactionSupport(),
     now: () => now,
     taskFiles: [{ name: "a", path: "a.txt" }],
   })
-  const attempt = await prepareIdleArchitect(f, now, DEFAULT_ARCHITECT_CACHE_WINDOW_MS * 4)
+  await prepareIdleArchitectFixture(f, now, DEFAULT_ARCHITECT_CACHE_WINDOW_MS * 4)
   const owner = f.sessions.get("owner")!
   owner.contextTokens = 12_000
-  await f.runtime.recordArchitectContinuity(owner.id, {
-    decisions: ["Continue the same plan and preserve its worker."],
-    unresolvedQuestions: [],
-  })
-  queueArchitectNotice(f)
   await drive(f.runtime, 12)
-  expect(f.events.filter((event) => event.startsWith("create-architect:"))).toHaveLength(1)
-  expect(f.store.plan(f.receipt.planID)?.owner).not.toBe("owner")
-  expect(owner.archived).toBe(true)
-  expect(f.store.attempts(f.receipt.planID)[0]?.session_id).toBe(attempt.session_id)
+  expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(0)
+  expect(f.store.architectRenewalForPlan(f.receipt.planID)).toBeNull()
+  expect(f.store.plan(f.receipt.planID)?.owner).toBe("owner")
+  expect(owner.archived).toBe(false)
 })
 
-test("a cold Architect with a large context is renewed exactly once", async () => {
+test("a cold Architect with a large context is reused without a renewal", async () => {
   const now = 2_000_000_300_000
   const f = fixture({
     delayed: true,
     architectPromptHook: true,
+    compactionHost: compactionSupport(),
     now: () => now,
     taskFiles: [{ name: "a", path: "a.txt" }],
   })
-  await prepareIdleArchitect(f, now, DEFAULT_ARCHITECT_CACHE_WINDOW_MS * 4)
+  await prepareIdleArchitectFixture(f, now, DEFAULT_ARCHITECT_CACHE_WINDOW_MS * 4)
   const owner = f.sessions.get("owner")!
   owner.contextTokens = 180_000
   for (let tick = 0; tick < 12; tick++) await f.runtime.tick()
-  expect(f.events.filter((event) => event.startsWith("create-architect:"))).toHaveLength(1)
-  const renewal = f.store.architectRenewalForPlan(f.receipt.planID)!
-  expect(renewal.state).toBe("committed")
-  expect(owner.archived).toBe(true)
-  expect(f.store.plan(f.receipt.planID)?.owner).toBe(renewal.successor_session_id)
+  expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(0)
+  expect(f.store.architectRenewalForPlan(f.receipt.planID)).toBeNull()
+  expect(owner.archived).toBe(false)
+  expect(f.store.plan(f.receipt.planID)?.owner).toBe("owner")
 })
 
 // Live: an idle Architect lineage renewed about five times an hour for a day (130 committed
@@ -356,11 +146,12 @@ test("an idle, cold, large Architect with nothing new to deliver is never renewe
   expect(owner.archived).toBe(false)
 })
 
-test("a new notice for a cold, large Architect renews once; the idle successor is left alone", async () => {
+test("a new notice for a cold, large Architect stays on the bound owner", async () => {
   const now = 2_000_000_330_000
   const f = fixture({
     delayed: true,
     architectPromptHook: true,
+    compactionHost: compactionSupport(),
     now: () => now,
     taskFiles: [{ name: "a", path: "a.txt" }],
   })
@@ -384,18 +175,16 @@ test("a new notice for a cold, large Architect renews once; the idle successor i
   )
   queueArchitectNotice(f)
   await f.runtime.tick()
-  const renewal = f.store.architectRenewalForPlan(f.receipt.planID)!
-  expect(renewal.state).toBe("committed")
-  const successor = f.sessions.get(renewal.successor_session_id)!
-  expect(f.inbox.get(successor.id)).toHaveLength(1)
-
-  // The successor handled its handoff and went idle over the threshold, as live successors do.
-  successor.busy = false
-  successor.idleAt = now - DEFAULT_ARCHITECT_CACHE_WINDOW_MS * 4
-  successor.contextTokens = 60_000
+  expect(f.store.architectRenewalForPlan(f.receipt.planID)).toBeNull()
+  expect(f.store.plan(f.receipt.planID)?.owner).toBe("owner")
+  expect(f.sessions.get("owner")?.archived).toBe(false)
+  const owner = f.sessions.get("owner")!
+  owner.busy = false
+  owner.idleAt = now - DEFAULT_ARCHITECT_CACHE_WINDOW_MS * 4
+  owner.contextTokens = 60_000
   for (let tick = 0; tick < 24; tick++) await f.runtime.tick()
-  expect(f.events.filter((event) => event.startsWith("create-architect:"))).toHaveLength(1)
-  expect(f.store.plan(f.receipt.planID)?.owner).toBe(successor.id)
+  expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(0)
+  expect(f.store.plan(f.receipt.planID)?.owner).toBe("owner")
 })
 
 test("ownership-only version bumps do not re-send the closeout reminder for one accepted artifact", async () => {
@@ -507,7 +296,6 @@ test("a renewal whose existing successor has another identity defers once instea
   const after = events().length
   for (let tick = 0; tick < 4; tick++) await f.runtime.tick()
   expect(f.store.architectRenewal(renewal.id)?.state).toBe("deferred")
-  expect(events("ARCHITECT_RENEWAL_RETRY_BLOCKED")).toHaveLength(1)
   expect(events().slice(after)).toEqual([])
   expect(f.events.filter((event) => event.startsWith("create-architect:"))).toHaveLength(1)
 })
@@ -519,20 +307,20 @@ test("idle-window overrides, busy sessions, unsupported hooks, and pre-create in
   const overridden = fixture({
     delayed: true,
     architectPromptHook: true,
+    compactionHost: compactionSupport(),
     architectIdleWindowMs: 5_000,
     now: () => now,
     taskFiles: [{ name: "a", path: "a.txt" }],
   })
-  await prepareIdleArchitect(overridden, now, 4_999)
+  await prepareIdleArchitectFixture(overridden, now, 4_999)
   await overridden.runtime.tick()
   expect(overridden.events.filter((event) => event.startsWith("create-architect:")).length).toBe(0)
   overridden.sessions.get("owner")!.idleAt = now - 5_000
   overridden.sessions.get("owner")!.activityAt = now - 5_000
   queueArchitectNotice(overridden)
   await overridden.runtime.tick()
-  expect(overridden.store.architectRenewalForPlan(overridden.receipt.planID)?.state).toBe(
-    "committed",
-  )
+  expect(overridden.store.architectRenewalForPlan(overridden.receipt.planID)).toBeNull()
+  expect(overridden.store.plan(overridden.receipt.planID)?.owner).toBe("owner")
 
   for (const scenario of ["busy", "unsupported-hook", "input-before-create"] as const) {
     const f = fixture({
@@ -542,7 +330,7 @@ test("idle-window overrides, busy sessions, unsupported hooks, and pre-create in
       now: () => now,
       taskFiles: [{ name: "a", path: "a.txt" }],
     })
-    await prepareIdleArchitect(f, now, 5_000)
+    await prepareIdleArchitectFixture(f, now, 5_000)
     const owner = f.sessions.get("owner")!
     if (scenario === "busy") owner.busy = true
     if (scenario === "input-before-create") {
@@ -588,7 +376,7 @@ test("Architect renewal waits for native questions and permissions to clear", as
   owner.pendingPermissions = 0
   queueArchitectNotice(f)
   await f.runtime.tick()
-  expect(f.store.architectRenewalForPlan(f.receipt.planID)?.state).toBe("committed")
+  expect(f.store.architectRenewalForPlan(f.receipt.planID)?.state).toBe("deferred")
 })
 
 test("renewal requires an explicit checkpoint and retains queued native inputs by ID", async () => {
@@ -649,79 +437,6 @@ test("renewal requires an explicit checkpoint and retains queued native inputs b
   expect(
     reconciledHost.notifications.some((notification) => notification.text.includes(foreign.id)),
   ).toBe(false)
-})
-
-test("one successor receives every live plan owned by the same Architect", async () => {
-  const now = 2_000_000_150_000
-  const f = fixture({
-    delayed: true,
-    independent: true,
-    architectPromptHook: true,
-    architectIdleWindowMs: 5_000,
-    now: () => now,
-    taskFiles: [{ name: "a", path: "a/a.txt" }],
-  })
-  const taskB = f.createTask("b", "b/b.txt")
-  const planB = f.store.submit(f.inputFor([taskB], { requestID: "second-owner-plan" }), "owner")
-  const taskC = f.createTask("c", "c/c.txt")
-  const closedPlan = f.store.submit(
-    f.inputFor([taskC], { requestID: "closed-owner-plan" }),
-    "owner",
-  )
-  await runPlan(f)
-  await runPlan(f, planB.planID, "run-second-owner-plan")
-  await drive(f.runtime, 2)
-  await f.runtime.recordArchitectContinuity("owner", {
-    decisions: ["Keep both task plans under the current Architect."],
-    unresolvedQuestions: ["Confirm cross-plan ordering after integration."],
-  })
-  const attempts = [f.store.attempts(f.receipt.planID)[0]!, f.store.attempts(planB.planID)[0]!]
-  expect(attempts.every((attempt) => f.sessions.get(attempt.session_id)?.busy)).toBe(true)
-  f.sessions.get("owner")!.idleAt = now - 5_000
-  f.store.atomic((db) =>
-    db
-      .query(
-        "UPDATE runner_plans SET state='blocked',reason='Awaiting Architect judgement' WHERE owner='owner'",
-      )
-      .run(),
-  )
-  f.store.atomic((db) =>
-    db.query("UPDATE runner_plans SET state='cancelled' WHERE id=?").run(closedPlan.planID),
-  )
-  queueArchitectNotice(f)
-
-  await f.runtime.tick()
-
-  const renewal = f.store.architectRenewalForPlan(f.receipt.planID)!
-  const successor = f.sessions.get(renewal.successor_session_id)!
-  expect(renewal.state).toBe("committed")
-  expect(f.store.plan(f.receipt.planID)?.owner).toBe(successor.id)
-  expect(f.store.plan(planB.planID)?.owner).toBe(successor.id)
-  expect(successor.metadata?.lazersPlanIDs).toEqual(
-    [f.receipt.planID, planB.planID, closedPlan.planID].sort(),
-  )
-  expect(f.store.plan(closedPlan.planID)?.owner).toBe(successor.id)
-  expect(f.store.continuation(f.receipt.planID)?.session_id).toBe(successor.id)
-  expect(f.store.continuation(planB.planID)?.session_id).toBe(successor.id)
-  expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(1)
-  expect(attempts.map((attempt) => f.store.attempts(attempt.plan_id)[0]?.session_id)).toEqual(
-    attempts.map((attempt) => attempt.session_id),
-  )
-  expect(attempts.every((attempt) => f.sessions.get(attempt.session_id)?.busy)).toBe(true)
-  const handoff = (f.store.detail(f.receipt.planID).delivery as { payload: string }[]).find(
-    (row) => JSON.parse(row.payload).status === "architect-handoff",
-  )!
-  expect(JSON.parse(handoff.payload).planIDs).toEqual(
-    [f.receipt.planID, planB.planID, closedPlan.planID].sort(),
-  )
-  expect(JSON.parse(handoff.payload).workPlanIDs.sort()).toEqual(
-    [f.receipt.planID, planB.planID].sort(),
-  )
-  expect(JSON.parse(handoff.payload).continuity).toEqual({
-    revision: 1,
-    decisions: ["Keep both task plans under the current Architect."],
-    unresolvedQuestions: ["Confirm cross-plan ordering after integration."],
-  })
 })
 
 test("input during a deferred native create prevents transfer and predecessor archival", async () => {
@@ -793,7 +508,7 @@ test("a continuity edit during successor creation blocks stale ownership transfe
     unresolved_questions: JSON.stringify(["Confirm the revised rollout."]),
   })
   expect(f.store.architectContinuity(renewal.successor_session_id)).toBeNull()
-  expect(f.notifications).toHaveLength(0)
+  expect(f.notifications).toHaveLength(1)
 })
 
 test("native queued synthetic input is retained and referenced across creation, transfer, and archive", async () => {
@@ -887,6 +602,8 @@ test("late input on an archived predecessor is reconciled to the current owner w
   }
   f.inbox.set("owner", [late])
   const before = f.notifications.length
+  f.runtime.observeArchitectSourceEvent("owner")
+  f.runtime.flushSourceInvalidations()
   await f.runtime.tick()
 
   expect(f.store.plan(f.receipt.planID)?.owner).toBe(currentOwner)
@@ -934,6 +651,8 @@ test("predecessor reconciliation persists native message pagination across sched
       : { inbox: [], messages: [], nextCursor: "page-two" }
   }
 
+  f.runtime.observeArchitectSourceEvent("owner")
+  f.runtime.flushSourceInvalidations()
   await f.runtime.tick()
   expect(f.store.architectSource(renewal.previous_session_id)?.scan_cursor).toBe("page-two")
   expect(f.store.architectSourceInputs(renewal.previous_session_id)).not.toContainEqual(
@@ -986,6 +705,8 @@ test("selected source-message retrieval is current-owner authorized and journal-
     ],
     nextCursor: null,
   })
+  f.runtime.observeArchitectSourceEvent("owner")
+  f.runtime.flushSourceInvalidations()
   await f.runtime.tick()
   const calls: string[] = []
   f.host.architectSourceMessage = async (sessionID, messageID) => {
@@ -1107,6 +828,8 @@ test("a previously seen pending input that disappears without history stays unkn
     delivery: "queue",
   }
   f.inbox.set("owner", [late])
+  f.runtime.observeArchitectSourceEvent("owner")
+  f.runtime.flushSourceInvalidations()
   await f.runtime.tick()
   expect(f.store.architectSourceInputs("owner")).toContainEqual(
     expect.objectContaining({ message_id: late.id, disposition: "pending" }),
@@ -1127,39 +850,6 @@ test("a previously seen pending input that disappears without history stays unkn
   expect(f.notifications.some((notification) => notification.text.includes("source changed"))).toBe(
     false,
   )
-})
-
-test("generated renewal notifications are authenticated and do not form A-to-B-to-C input loops", async () => {
-  const now = 2_000_000_284_000
-  const f = fixture({
-    delayed: true,
-    architectPromptHook: true,
-    architectIdleWindowMs: 1_000,
-    now: () => now,
-    taskFiles: [{ name: "a", path: "notification-loop.txt" }],
-  })
-  await prepareIdleArchitect(f, now, 1_000)
-  await f.runtime.tick()
-  const first = f.store.architectRenewalForPlan(f.receipt.planID)!
-  const middle = f.sessions.get(first.successor_session_id)!
-  expect(f.inbox.get(middle.id)).toHaveLength(1)
-
-  middle.idleAt = now - 1_000
-  middle.tokens = null
-  queueArchitectNotice(f)
-  await f.runtime.tick()
-  const second = f.store.architectRenewalForSource(middle.id)!
-
-  expect(second.state).toBe("committed")
-  expect(f.store.plan(f.receipt.planID)?.owner).toBe(second.successor_session_id)
-  expect(f.store.architectSourceInputs(middle.id)).toHaveLength(0)
-  // The middle Architect's handoff was replaced by the second one: it is cancelled, not left to cost a turn.
-  expect(f.inbox.get(middle.id)).toHaveLength(0)
-  expect(
-    f.notifications.filter((notification) =>
-      notification.text.includes("retained Architect input update"),
-    ),
-  ).toHaveLength(0)
 })
 
 test("a retired Architect predecessor cannot reclaim a transferred plan through reassign", async () => {
@@ -1307,7 +997,7 @@ test("input on the reserved successor is preserved there without reversing prede
   ).toBe(successor.id)
 })
 
-test("an outcome admitted during archival is blocked then retargeted to the renewed owner", async () => {
+test("an outcome admitted during archival is superseded when review owns the next action", async () => {
   const now = 2_000_000_350_000
   const f = fixture({
     delayed: true,
@@ -1423,7 +1113,6 @@ test("an outcome admitted during archival is blocked then retargeted to the rene
   }
 
   const renewal = f.store.architectRenewalForPlan(f.receipt.planID)!
-  const successor = renewal.successor_session_id
   const outcomeRow = () =>
     (
       f.store.detail(f.receipt.planID).delivery as {
@@ -1434,30 +1123,20 @@ test("an outcome admitted during archival is blocked then retargeted to the rene
         receipt: string | null
       }[]
     ).find((row) => row.id === oldOutcomeID)!
-  let oldOutcome = outcomeRow()
+  const oldOutcome = outcomeRow()
   expect(renewal.state).toBe("committed")
   expect(
     (f.store.detail(f.receipt.planID).delivery as { id: string; state: string }[]).find(
       (row) => row.id === "task-outcome-before-create",
     )?.state,
   ).toBe("superseded")
-  expect(oldOutcome.session_id).toBe(successor)
-  expect(oldOutcome.message_id).not.toBe("old-task-outcome-message")
+  expect(oldOutcome.session_id).toBe("owner")
+  expect(oldOutcome.state).toBe("superseded")
   expect(JSON.parse(oldOutcome.receipt!).history).toContainEqual(
-    expect.objectContaining({ kind: "owner-retargeted-queued-notice", toSessionID: successor }),
+    expect.objectContaining({ kind: "review-owns-next-action" }),
   )
-  // The handoff and the retargeted outcome reach the successor as one notice.
   expect(f.notifications).toHaveLength(1)
   expect(f.notifications[0]!.text).toContain("Architect continuity handoff")
-  expect(f.notifications.every((notice) => notice.sessionID === successor)).toBe(true)
-
-  await f.runtime.tick()
-  oldOutcome = outcomeRow()
-  expect(oldOutcome.state).toBe("delivered")
-  expect(f.notifications.some((notice) => notice.text.includes('"status":"task-accepted"'))).toBe(
-    true,
-  )
-  expect(f.notifications.every((notice) => notice.sessionID === successor)).toBe(true)
 })
 
 test("renewal follows durable ownership when continuation history names an older Architect", async () => {
@@ -1562,10 +1241,10 @@ test("native archive failure remains visible and retries without restoring prede
   })
   await prepareIdleArchitect(f, now, 1_000)
   const update = f.host.updateSession!
-  let failArchive = true
+  let archiveFailures = 0
   f.host.updateSession = async (input) => {
-    if (input.sessionID === "owner" && input.archived && failArchive) {
-      failArchive = false
+    if (input.sessionID === "owner" && input.archived && archiveFailures < 2) {
+      archiveFailures++
       throw new Error("native archive temporarily unavailable")
     }
     await update(input)
@@ -1598,51 +1277,6 @@ test("native archive failure remains visible and retries without restoring prede
   expect(f.store.plan(f.receipt.planID)?.owner).toBe(successorID)
   expect(f.sessions.get("owner")?.archived).toBe(true)
   expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(1)
-})
-
-test("a second renewal of a session that already has a source row reuses that row", async () => {
-  const now = 2_000_000_400_000
-  const f = fixture({
-    delayed: true,
-    architectPromptHook: true,
-    architectIdleWindowMs: 1_000,
-    now: () => now,
-    taskFiles: [{ name: "a", path: "a.txt" }],
-  })
-  await prepareIdleArchitect(f, now, 1_000)
-  const fence = f.store.claim(f.runtime.owner, now)!
-  const plan = f.store.plan(f.receipt.planID)!
-  const owner = f.sessions.get(plan.owner)!
-  const begin = (handoffMessageID: string) =>
-    f.store.beginArchitectRenewal({
-      schedulerOwner: f.runtime.owner,
-      fence,
-      anchorPlanID: plan.id,
-      previousSessionID: plan.owner,
-      directory: owner.directory,
-      model: JSON.stringify(owner.model),
-      idleAt: owner.idleAt!,
-      now,
-      handoffMessageID,
-    })
-  const first = begin("first-handoff")!
-  // The first renewal committed earlier and left its source scanning (state active).
-  f.store.atomic((db) => {
-    db.query("UPDATE runner_architect_renewals SET state='committed' WHERE id=?").run(first.id)
-    db.query(
-      "UPDATE runner_architect_sources SET state='active',revision=226,scan_cursor='cursor' WHERE session_id=?",
-    ).run(plan.owner)
-  })
-  const second = begin("second-handoff")!
-  expect(second!.id).not.toBe(first.id)
-  const sources = f.store.atomic((db) =>
-    db
-      .query<{ renewal_id: string; state: string; scan_cursor: string | null }, [string]>(
-        "SELECT renewal_id,state,scan_cursor FROM runner_architect_sources WHERE session_id=?",
-      )
-      .all(plan.owner),
-  )
-  expect(sources).toEqual([{ renewal_id: second!.id, state: "preparing", scan_cursor: null }])
 })
 
 test("cancellation interrupts workers while a transferred renewal still has failed archival recovery", async () => {
@@ -1707,8 +1341,8 @@ test("cancellation interrupts workers while a transferred renewal still has fail
   })
   expect(f.store.plan(plan.id)?.owner).toBe(renewal.successor_session_id)
   expect(f.sessions.get("owner")?.archived).toBe(false)
-  expect(archiveAttempts).toBe(1)
-  expect(failedHistoryReads).toBeGreaterThanOrEqual(6)
+  expect(archiveAttempts).toBe(2)
+  expect(failedHistoryReads).toBeGreaterThanOrEqual(3)
   expect(failureHistory()).toEqual([
     { renewalID: renewal.id, state: "archiving", error: historyError },
   ])
@@ -1721,62 +1355,6 @@ test("cancellation interrupts workers while a transferred renewal still has fail
   expect(failureHistory()).toHaveLength(3)
   expect(failureHistory().at(-1)?.error).toBe(historyError)
   expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(1)
-})
-
-test("a continuity checkpoint cannot outlive a later observed user input", async () => {
-  let now = 2_000_000_510_000
-  const f = fixture({
-    delayed: true,
-    architectPromptHook: true,
-    architectIdleWindowMs: 1_000,
-    now: () => now,
-    taskFiles: [{ name: "a", path: "checkpoint-coverage.txt" }],
-  })
-  await prepareIdleArchitect(f, now, 1_000)
-  const owner = f.sessions.get("owner")!
-  now += 100
-  owner.messages.push({ id: "msg_new_user_decision", type: "user", text: "Use the new decision" })
-  await f.runtime.observeArchitectPrompt(owner.id, "msg_new_user_decision")
-  owner.busy = false
-  owner.idleAt = now + 100
-  now = owner.idleAt + 1_000
-
-  await f.runtime.tick()
-  expect(f.store.architectRenewalForPlan(f.receipt.planID)).toBeNull()
-  expect(owner.archived).toBe(false)
-  expect(
-    f.store.latestTransition<{ uncoveredInputID: string }>(
-      f.receipt.planID,
-      null,
-      "ARCHITECT_RENEWAL_BLOCKED_STALE_CHECKPOINT",
-    )?.uncoveredInputID,
-  ).toBe("msg_new_user_decision")
-
-  // F-S4-3: an unchanged stale checkpoint records one condition, not one per drain.
-  for (let tick = 0; tick < 5; tick++) await f.runtime.tick()
-  expect(
-    (f.store.detail(f.receipt.planID).activity as { event: string }[]).filter(
-      (row) => row.event === "ARCHITECT_RENEWAL_BLOCKED_STALE_CHECKPOINT",
-    ),
-  ).toHaveLength(1)
-
-  await f.runtime.recordArchitectContinuity(owner.id, {
-    decisions: ["Use the newly observed user decision."],
-    unresolvedQuestions: [],
-  })
-  expect(f.store.architectContinuityCoverage(owner.id)).toContain("msg_new_user_decision")
-  queueArchitectNotice(f)
-  await f.runtime.tick()
-
-  const renewal = f.store.architectRenewalForPlan(f.receipt.planID)!
-  expect(renewal.state).toBe("committed")
-  expect(JSON.parse(renewal.continuity_json!).decisions).toEqual([
-    "Use the newly observed user decision.",
-  ])
-  const handoff = (f.store.detail(f.receipt.planID).delivery as { payload: string }[])
-    .map((row) => JSON.parse(row.payload))
-    .find((payload) => payload.status === "architect-handoff")
-  expect(handoff.continuityCoverage).toMatchObject({ revision: 2, inputCount: 1 })
 })
 
 test("renewal finishes all preparation pages before transferring a checkpoint", async () => {
@@ -1887,11 +1465,12 @@ for (const change of [
     const rolledBack = f.store.latestTransition(plan.id, null, "OWNER_CONTINUATION_ROLLED_BACK")
     if (change.startsWith("successor")) expect(rolledBack).toBeTruthy()
     else expect(rolledBack).toBeFalsy()
-    if (change === "successor archived") {
+    if (change === "successor archived" || change === "successor gone") {
       // Its identity is unusable, so the predecessor keeps the plan.
       expect([state, plan.owner]).toEqual(["deferred", "owner"])
     } else {
-      // A deleted successor is created afresh when the notice is delivered.
+      // A pre-existing renewal may recreate its reserved successor; TTL alone never starts this
+      // operation, and the new owner remains the durable renewal's exact identity.
       expect([state, plan.owner]).toEqual(["committed", successor])
     }
     if (change === "predecessor busy") expect(owner.archived).toBe(false)

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { $ } from "bun"
 import { Database } from "bun:sqlite"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, rmSync } from "node:fs"
 import {
   INDEPENDENT_RECEIPT_PATH,
   RECEIPT_PATH,
@@ -12,11 +12,15 @@ import { withNativeServer } from "./native-server.fixture.ts"
 import {
   assertNativeWorkerBinding,
   codeModeCall,
+  IMPLEMENTATION_TOOL,
+  implementationPacket,
+  implementationResult,
   EXECUTE_TOOL,
   nativePlanInput,
   nativeTaskProposal,
   NATIVE_MODEL,
   PLAN_TOOL,
+  readTaskCode,
   resultOf,
   TASK_TOOL,
   waitFor,
@@ -182,6 +186,8 @@ test("native restart recovers the exact interrupted attempt without replay or cr
 
       if (request.agent === "implementor") {
         const taskID = taskForSession(request.sessionID)
+        if (!taskID)
+          throw new Error(`Native worker request ${request.sessionID} has no durable task binding`)
         const count = (requestCounts.get(request.sessionID) ?? 0) + 1
         requestCounts.set(request.sessionID, count)
         const records = workerRequests.get(request.sessionID) ?? []
@@ -195,17 +201,26 @@ test("native restart recovers the exact interrupted attempt without replay or cr
               kind: "tool",
               name: EXECUTE_TOOL,
               id: "call-restart-native-write",
-              input: {
-                code: `return await tools["${WRITE_TOOL}"](${JSON.stringify({
-                  content: RECEIPT,
-                })});`,
-              },
+              input: readTaskCode(
+                taskID,
+                `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: RECEIPT })}); const extra = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: "retained native work", file: INDEPENDENT_FILE })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify({ ...implementationResult, commitPaths: [RECEIPT_PATH], leaveUncommittedPaths: [INDEPENDENT_FILE] })}); return { task, receipt, extra, result };`,
+              ),
             }
           if (count === 2) {
             signalBlocked()
             return blockedReply.promise
           }
           if (count === 3)
+            return {
+              kind: "tool",
+              name: EXECUTE_TOOL,
+              id: "call-restart-resumed-work",
+              input: readTaskCode(
+                taskID,
+                `return await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify({ selfEvaluation: implementationPacket })});`,
+              ),
+            }
+          if (count === 4)
             return { kind: "text", text: "The retained receipt is present after recovery." }
           throw new Error(
             `The interrupted worker received an unapproved or duplicate request; retries=${JSON.stringify(fixture.provider.retries)}`,
@@ -219,14 +234,22 @@ test("native restart recovers the exact interrupted attempt without replay or cr
               kind: "tool",
               name: EXECUTE_TOOL,
               id: "call-restart-independent-write",
-              input: {
-                code: `return await tools["${WRITE_TOOL}"](${JSON.stringify({
-                  content: INDEPENDENT_CONTENT,
-                  file: INDEPENDENT_FILE,
-                })});`,
-              },
+              input: readTaskCode(
+                taskID,
+                `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: INDEPENDENT_CONTENT, file: INDEPENDENT_FILE })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify({ ...implementationResult, commitPaths: [INDEPENDENT_FILE], leaveUncommittedPaths: [] })}); return { task, receipt, result };`,
+              ),
             }
-          if (count === 2) return { kind: "text", text: "The independent receipt is complete." }
+          if (count === 2)
+            return {
+              kind: "tool",
+              name: EXECUTE_TOOL,
+              id: "call-restart-independent-self-evaluation",
+              input: readTaskCode(
+                taskID,
+                `return await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify({ selfEvaluation: implementationPacket })});`,
+              ),
+            }
+          if (count === 3) return { kind: "text", text: "The independent receipt is complete." }
         }
       }
       return { kind: "text", text: "Unexpected native request; the test must fail." }
@@ -275,6 +298,29 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     if (!beforeInterrupt) throw new Error("The interrupted attempt disappeared before interruption")
     expect(existsSync(`${beforeInterrupt.workspace}/${RECEIPT_PATH}`)).toBe(true)
     expect(readFileSync(`${beforeInterrupt.workspace}/${RECEIPT_PATH}`, "utf8")).toBe(RECEIPT)
+    const states = () =>
+      withDatabase((db) =>
+        db
+          .query<
+            {
+              state: string
+              input_id: string
+              route_state: string
+              verdict: string | null
+              packet: string | null
+            },
+            [string]
+          >(
+            "SELECT state,input_id,route_state,verdict,packet FROM runner_task_results WHERE attempt_id=? ORDER BY rowid",
+          )
+          .all(beforeInterrupt.id),
+      )
+    expect(states()).toEqual([
+      expect.objectContaining({ state: "submitted", input_id: beforeInterrupt.message_id }),
+    ])
+    expect(effectsForPlan(interruptedPlanID).some((e) => e.kind === "verify:restart-receipt")).toBe(
+      true,
+    )
     await client.session.interrupt({ sessionID: interruptedSession })
     blockedReply.settle({ kind: "text", text: "The native turn was interrupted." })
     await client.experimental.session.wait({ sessionID: interruptedSession })
@@ -291,7 +337,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       workspace: bindings.interrupted.workspace,
       base_commit: bindings.interrupted.base_commit,
       state: "running",
-      artifact: null,
+      artifact: expect.any(String),
     })
     await assertNativeWorkerBinding(client, retainedAttempt, owner.projectID)
     expect(attemptForTask(independentPlanID, independentTask)).toMatchObject({
@@ -309,7 +355,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     )
     expect(
       fixture.provider.toolEffects.filter((effect) => effect.sessionID === interruptedSession),
-    ).toHaveLength(1)
+    ).toHaveLength(2)
     const interruptedMessagesBeforeRestart = await client.message.list({
       sessionID: interruptedSession,
       limit: 100,
@@ -329,24 +375,26 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       `receipt written: ${RECEIPT}`,
     )
     expect(
-      effectsForPlan(interruptedPlanID).some((effect) => effect.kind === "verify:restart-receipt"),
-    ).toBe(false)
+      effectsForPlan(interruptedPlanID).filter(
+        (effect) => effect.kind === "verify:restart-receipt",
+      ),
+    ).toHaveLength(1)
     expect(
       fixture.provider.requests.filter((request) => request.sessionID === interruptedSession),
     ).toHaveLength(2)
 
     const { Service } = await import("@opencode/client/service")
-    const discoveredBeforeRestart = await Service.discover({ version: "2.4.2" })
+    const discoveredBeforeRestart = await Service.discover({ version: fixture.version })
     expect(discoveredBeforeRestart).toMatchObject({ url: fixture.endpoint })
     await lifecycle.restart()
-    expect(await client.server.info()).toMatchObject({ version: "2.4.2", pid: process.pid })
-    expect(await Service.discover({ version: "2.4.2" })).toMatchObject({
+    expect(await client.server.info()).toMatchObject({ version: fixture.version, pid: process.pid })
+    expect(await Service.discover({ version: fixture.version })).toMatchObject({
       url: fixture.endpoint,
       auth: undefined,
     })
     const recoveredRequests = await waitFor(() => {
       const requests = workerRequests.get(interruptedSession) ?? []
-      return requests.length === 3 ? requests : undefined
+      return requests.length >= 3 ? requests : undefined
     }, "the native recovery request on the original worker session")
     expect(JSON.stringify(recoveredRequests[2]?.prompt)).toContain(`receipt written: ${RECEIPT}`)
     const recoveredAttempt = attemptForTask(interruptedPlanID, interruptedTask)
@@ -357,6 +405,9 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       base_commit: retainedAttempt.base_commit,
     })
     expect(readFileSync(`${retainedAttempt.workspace}/${RECEIPT_PATH}`, "utf8")).toBe(RECEIPT)
+    expect(readFileSync(`${retainedAttempt.workspace}/${INDEPENDENT_FILE}`, "utf8")).toBe(
+      "retained native work",
+    )
     await client.experimental.session.wait({ sessionID: interruptedSession })
 
     const acceptedPlan = await waitFor(() => {
@@ -366,6 +417,8 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     expect(acceptedPlan).toMatchObject({ state: "accepted", reason: null })
     const acceptedAttempt = attemptForTask(interruptedPlanID, interruptedTask)
     if (!acceptedAttempt) throw new Error("The resumed attempt disappeared before acceptance")
+    const acceptedArtifact = acceptedAttempt.artifact
+    const acceptedWorkspace = acceptedAttempt.workspace
     expect(acceptedAttempt).toMatchObject({
       id: retainedAttempt.id,
       task_id: interruptedTask,
@@ -376,6 +429,28 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     })
     await assertNativeWorkerBinding(client, acceptedAttempt, owner.projectID)
 
+    expect(
+      states()
+        .map((row) => row.state)
+        .filter((state) => state !== "settled"),
+    ).toEqual(["submitted", "complete"])
+    expect(
+      withDatabase((db) =>
+        db
+          .query(
+            "SELECT count(*) AS n FROM runner_transitions WHERE plan_id=? AND event='ATTEMPT_RESUMED' AND json_extract(payload,'$.kind')='missing-result'",
+          )
+          .get(interruptedPlanID),
+      ),
+    ).toEqual({ n: 0 })
+    const completionRows = states()
+    expect(completionRows).toHaveLength(2)
+    expect(completionRows[0]).toMatchObject({ state: "submitted", route_state: "awaiting_packet" })
+    expect(completionRows[1]).toMatchObject({ state: "complete", route_state: "passed" })
+    expect(JSON.parse(completionRows[0]!.verdict!).outcome.status).toBe("task-accepted")
+    expect(completionRows[1]!.input_id).not.toBe(completionRows[0]!.input_id)
+    expect(JSON.parse(completionRows[1]!.packet!).worked).toContain("requested receipt")
+    expect(states().at(-1)?.input_id).toBe(acceptedAttempt.message_id)
     const interruptedEffects = effectsForPlan(interruptedPlanID)
     expect(interruptedEffects).toContainEqual(
       expect.objectContaining({
@@ -391,6 +466,8 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     ).toBe(true)
     const independentAttempt = attemptForTask(independentPlanID, independentTask)
     if (!independentAttempt) throw new Error("The independent attempt disappeared")
+    const independentArtifact = independentAttempt.artifact
+    const independentWorkspace = independentAttempt.workspace
     await assertNativeWorkerBinding(client, independentAttempt, owner.projectID)
     const independentEffects = effectsForPlan(independentPlanID)
     expect(independentEffects).toContainEqual(
@@ -410,13 +487,13 @@ test("native restart recovers the exact interrupted attempt without replay or cr
 
     expect(
       fixture.provider.toolEffects.filter((effect) => effect.sessionID === interruptedSession),
-    ).toHaveLength(1)
+    ).toHaveLength(2)
     expect(
       fixture.provider.toolEffects.filter((effect) => effect.sessionID === independentSession),
     ).toHaveLength(1)
     expect(
       fixture.provider.requests.filter((request) => request.sessionID === interruptedSession),
-    ).toHaveLength(3)
+    ).toHaveLength(4)
     expect(
       fixture.provider.requests
         .filter(
@@ -434,22 +511,77 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     const finalInterruptedToolParts = interruptedMessages.data.flatMap((message) =>
       message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
     )
-    expect(finalInterruptedToolParts).toHaveLength(1)
-    expect(finalInterruptedToolParts[0]).toMatchObject({
-      id: "call-restart-native-write",
-      state: { status: "completed" },
-    })
+    expect(finalInterruptedToolParts).toHaveLength(2)
+    expect(finalInterruptedToolParts.map((part) => [part.id, part.state.status]).sort()).toEqual([
+      ["call-restart-native-write", "completed"],
+      ["call-restart-resumed-work", "completed"],
+    ])
+    const interruptedTaskReads = fixture.provider.toolExecutions.filter(
+      (execution) => execution.tool === "lz-get-task" && execution.sessionID === interruptedSession,
+    )
+    const independentTaskReads = fixture.provider.toolExecutions.filter(
+      (execution) => execution.tool === "lz-get-task" && execution.sessionID === independentSession,
+    )
+    expect(interruptedTaskReads.length).toBeGreaterThanOrEqual(2)
+    expect(independentTaskReads.length).toBeGreaterThanOrEqual(2)
+    expect(
+      interruptedTaskReads.every(
+        (execution) =>
+          (execution.content ?? "").includes(interruptedTask) &&
+          (execution.content ?? "").includes(
+            "Preserve work made before an interrupted native model request",
+          ),
+      ),
+    ).toBe(true)
+    expect(
+      independentTaskReads.every(
+        (execution) =>
+          (execution.content ?? "").includes(independentTask) &&
+          (execution.content ?? "").includes("Complete a separate eligible native task"),
+      ),
+    ).toBe(true)
     expect(
       fixture.provider.toolExecutions.filter((execution) => execution.tool === WRITE_TOOL),
-    ).toHaveLength(2)
+    ).toHaveLength(3)
     expect(fixture.provider.unclassifiedRequests).toEqual([])
     expect(fixture.provider.unscriptedRequests).toEqual([])
 
-    for (const attempt of [acceptedAttempt, independentAttempt]) {
-      if (!attempt.artifact) throw new Error(`Accepted attempt ${attempt.id} has no artifact`)
-      const file = attempt.task_id === interruptedTask ? RECEIPT_PATH : INDEPENDENT_FILE
-      const expected = attempt.task_id === interruptedTask ? RECEIPT : INDEPENDENT_CONTENT
-      expect(await $`git -C ${fixture.root} show ${attempt.artifact}:${file}`.text()).toBe(expected)
+    if (!acceptedArtifact || !independentArtifact)
+      throw new Error("Accepted attempts have no recorded artifacts")
+    for (const check of [
+      {
+        artifact: acceptedArtifact,
+        workspace: acceptedWorkspace,
+        file: RECEIPT_PATH,
+        expected: RECEIPT,
+        baseCommit: acceptedAttempt.base_commit,
+      },
+      {
+        artifact: independentArtifact,
+        workspace: independentWorkspace,
+        file: INDEPENDENT_FILE,
+        expected: INDEPENDENT_CONTENT,
+        baseCommit: independentAttempt.base_commit,
+      },
+    ]) {
+      expect(
+        (await $`git -C ${check.workspace} show -s --format=%s ${check.artifact}`.text()).trim(),
+      ).toBe("feat(test): write the native receipt")
+      expect((await $`git -C ${check.workspace} rev-parse ${check.artifact}^`.text()).trim()).toBe(
+        check.baseCommit,
+      )
+      const pathspec = `${check.artifact}:${check.file}`
+      expect(await $`git -C ${fixture.root} show ${pathspec}`.text()).toBe(check.expected)
     }
+    const retainedPath = `${acceptedWorkspace}/${INDEPENDENT_FILE}`
+    expect(existsSync(retainedPath)).toBe(true)
+    rmSync(`${acceptedWorkspace}/${INDEPENDENT_FILE}`)
+    expect(existsSync(`${acceptedWorkspace}/${RECEIPT_PATH}`)).toBe(true)
+    rmSync(`${acceptedWorkspace}/${RECEIPT_PATH}`)
+    const retainedPathCheck =
+      await $`git -C ${acceptedWorkspace} ls-tree -r --name-only ${acceptedArtifact} ${INDEPENDENT_FILE}`.text()
+    expect(retainedPathCheck.trim()).toBe("")
+    expect(existsSync(`${independentWorkspace}/${INDEPENDENT_FILE}`)).toBe(true)
+    rmSync(`${independentWorkspace}/${INDEPENDENT_FILE}`)
   })
 })

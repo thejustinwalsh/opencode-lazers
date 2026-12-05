@@ -43,7 +43,6 @@ export type TerminalWorkerContinuationFacts = {
   model?: ModelPolicy
   commandTaskID: string | undefined
   commandAttemptID: string | undefined
-  caller: string
   owner: HostSession | null | undefined
   worker: HostSession | null | undefined
   projectID: string
@@ -93,7 +92,7 @@ export function terminalWorkerContinuationProblem(
 ): string | undefined {
   const { plan, node, attempt, owner, worker, stopObservation, planHoldObservation } = facts
 
-  if (facts.caller !== plan.owner || !owner || owner.id !== plan.owner || owner.archived)
+  if (!owner || owner.id !== plan.owner || owner.archived)
     return "Terminal worker continuation requires the current plan owner"
   if (owner.projectID !== facts.projectID || owner.agent !== "architect")
     return "Terminal worker continuation requires the same-project Architect owner"

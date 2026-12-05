@@ -6,15 +6,19 @@ export const WorkerAgent = z.string().min(1).max(200)
 export type WorkerAgent = z.infer<typeof WorkerAgent>
 
 const DEFAULT_WORKER_AGENT = "implementor" as const
-const PACKAGED_WORKERS = new Set(["implementor", "auditor"])
+const PACKAGED_WORKERS = new Set(["implementor", "auditor", "verifier"])
 
-/** The two historical LAZERS roles. This is not a managed-attempt ownership check. */
+/** Packaged LAZERS roles. This is not a managed-attempt ownership check. */
 export function isWorkerAgent(value: unknown): value is WorkerAgent {
   return typeof value === "string" && PACKAGED_WORKERS.has(currentAgentID(value))
 }
 
 export function workerAgent(value?: unknown): WorkerAgent {
   return value === undefined ? DEFAULT_WORKER_AGENT : WorkerAgent.parse(value)
+}
+
+export function plannedWorkerAgent(plan: { workerAgent?: string }, node: { workerAgent?: string }) {
+  return workerAgent(node.workerAgent ?? plan.workerAgent)
 }
 
 function readObject(json: string): Record<string, unknown> | undefined {
@@ -65,6 +69,8 @@ export function workerTaskAssignment(
     ? ` ${repair.interrupted ? "Continue the interrupted repair. " : ""}Reported defect: ${repair.defect}.`
     : ""
   switch (currentAgentID(agent)) {
+    case "architect":
+      return `Work on ${task} as the bound Architect. ${read}${defect} Make the task's scoped decision or implementation and return the result required by the task contract. Use the assigned completion tool before ending the turn; do not dispatch a separate worker for this task.`
     case "auditor":
       return `Audit ${task}. ${read}${defect} Check the assigned behavior against its contract. Report demonstrated findings with evidence. Commit any in-scope fixes and hand the result back for runtime checks.`
     case "verifier":

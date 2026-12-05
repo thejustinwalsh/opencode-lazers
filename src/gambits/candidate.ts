@@ -31,6 +31,14 @@ type CandidateInput = z.infer<typeof CandidateSchema>
 type SelectionInput = z.infer<typeof SelectionSchema>
 const MAX_BUILDER_ITEMS = 200
 
+/** The JSON domain accepted by lz-complete-gambit-builder before inventory checks. */
+export const BuilderWork = z.strictObject({
+  selections: z.array(SelectionSchema).max(MAX_BUILDER_ITEMS),
+  candidates: z.array(CandidateSchema).max(MAX_BUILDER_ITEMS),
+})
+export const BuilderWorkSchema = BuilderWork
+export type BuilderWork = z.infer<typeof BuilderWork>
+
 export type ParsedBuilderResult = {
   validJson: boolean
   selections: SelectionInput[]

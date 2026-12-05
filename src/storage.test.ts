@@ -1230,14 +1230,14 @@ test("preparing, running, verifying, and approval-held execution cannot be exter
     return { task, plan }
   }
 
-  const active = createCancelledPlan("active-attempts")
-  repository.atomic((db) => {
-    const insert = db.query(
-      `INSERT INTO runner_attempts
+  for (const [index, state] of ["preparing", "running", "verifying"].entries()) {
+    const active = createCancelledPlan(`active-${state}`)
+    repository.atomic((db) => {
+      const insert = db.query(
+        `INSERT INTO runner_attempts
        (id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,started_at)
        VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-    )
-    for (const [index, state] of ["preparing", "running", "verifying"].entries())
+      )
       insert.run(
         `active-attempt-${index}`,
         active.plan.planID,
@@ -1251,20 +1251,21 @@ test("preparing, running, verifying, and approval-held execution cannot be exter
         state,
         index,
       )
-  })
-  expect(() =>
-    repository.recordDisposition(
-      {
-        taskID: active.task.id,
-        requestID: "active-attempts-review",
-        disposition: "fulfilled",
-        reason: "An active reservation is not external completion.",
-        evidence: [{ kind: "human", reference: "review" }],
-      },
-      { sessionID: "architect-session", agent: "architect" },
-    ),
-  ).toThrow("active execution")
-  expect(repository.taskDisposition(active.task.id)).toBeUndefined()
+    })
+    expect(() =>
+      repository.recordDisposition(
+        {
+          taskID: active.task.id,
+          requestID: `active-${state}-review`,
+          disposition: "fulfilled",
+          reason: "An active reservation is not external completion.",
+          evidence: [{ kind: "human", reference: "review" }],
+        },
+        { sessionID: "architect-session", agent: "architect" },
+      ),
+    ).toThrow("active execution")
+    expect(repository.taskDisposition(active.task.id)).toBeUndefined()
+  }
 
   const held = createCancelledPlan("approval-held")
   repository.atomic((db) => {

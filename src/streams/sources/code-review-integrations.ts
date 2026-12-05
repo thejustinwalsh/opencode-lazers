@@ -34,6 +34,9 @@ defineSource({
             ORDER BY ordinal,task_id LIMIT 101
           ))),
           'branch', t.branch, 'baseBranch', t.base_branch, 'baseRevision', t.base_revision,
+          'remote', t.remote_name, 'repository', t.repository,
+          'landingTaskID', t.landing_task_id, 'mergePolicy', t.merge_policy,
+          'stackPolicy', t.stack_policy,
           'pullRequest', json(t.pull_request_json), 'createdAt', t.created_at, 'updatedAt', t.updated_at
         )) END AS integration_json
     FROM code_review_integrations i

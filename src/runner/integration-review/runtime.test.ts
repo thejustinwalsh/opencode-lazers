@@ -14,12 +14,14 @@ import {
   fixture,
   includeArtifact,
   registeredIntegrationReview,
+  reopenRuntime,
   runPlan,
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
 import type { HostSession } from "../host.ts"
 import { IntegrationReviewStore } from "./store.ts"
 import { assertModelSwitchSession } from "../owned-model-switch.ts"
+import { upsertCommitHandoff } from "../commit-handoff-store.ts"
 
 useRuntimeFixtureCleanup()
 
@@ -369,6 +371,22 @@ test("a review runs on ticks to its report, is readable everywhere, and holds cl
   expect(await f.host.worktrees()).toEqual([f.root])
 })
 
+test("an Auditor cannot report a passing review while its worktree is dirty", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  f.auditor.report = (report, input) => {
+    writeFileSync(join(input.directory, "uncommitted-auditor-note.txt"), "keep me\n")
+    return report
+  }
+
+  const result = await review.round("start")
+  expect(result.state).toBe("reported")
+  expect(result.completion).toBeNull()
+  expect(result.problems).toContain("The review worktree has uncommitted changes")
+  expect(existsSync(join(result.workspace!, "uncommitted-auditor-note.txt"))).toBe(true)
+  await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow("No complete Auditor review")
+})
+
 test("a cleanup-blocked plan can explicitly land a second review without replacing its first receipt", async () => {
   const { f, plan, first, firstReceipt, receiptsAfterRetry } = await cleanupBlockedLanding()
   expect(first.current().state).toBe("landed")
@@ -555,6 +573,60 @@ test("an incomplete report is kept with its reasons and cannot land", async () =
   expect(await land(f, plan.id, plan.artifact!)).toMatchObject({ status: "cleanup-requested" })
 })
 
+test("reuses a same-attempt checked receipt after commit handoff finalization", async () => {
+  const { f, plan } = await mergedCandidate({ combinedCheckCommand: "true" })
+  const task = f.tasks[0]!
+  const attempt = f.store.attempts(plan.id).find((row) => row.task_id === task.id)!
+  const candidate = f.store.nodes(plan.id).find((row) => row.task_id === task.id)!.artifact!
+  const effect = f.store
+    .effects(plan.id)
+    .find(
+      (row) =>
+        row.task_id === task.id && row.attempt_id === attempt.id && row.kind === "verify:content",
+    )
+  expect(effect?.receipt).toBeTruthy()
+  const tree = git(f.root, ["rev-parse", `${candidate}^{tree}`])
+  const checked = git(f.root, [
+    "commit-tree",
+    tree,
+    "-p",
+    f.base,
+    "-m",
+    "chore(test): prepare candidate",
+  ])
+  f.store.atomic((db) => {
+    upsertCommitHandoff(db, {
+      handoffID: crypto.randomUUID(),
+      attemptID: attempt.id,
+      assignmentID: attempt.message_id,
+      inputID: "integration-review-input",
+      sourceHead: f.base,
+      selectedCommit: checked,
+      checkedCommit: checked,
+      finalCommit: candidate,
+      commitMessage: "feat: preserve reviewed candidate",
+      excludedPaths: [],
+      checkedWorkspace: f.root,
+      terminalEvent: "JEV_ACCEPTED",
+      terminalFeedback: "accepted",
+      terminalScore: 1,
+    })
+    const payload = JSON.parse(effect!.payload) as Record<string, unknown>
+    payload.artifact = checked
+    const envelope = JSON.parse(effect!.receipt!) as { check: Record<string, unknown> }
+    envelope.check.artifact = checked
+    db.query("UPDATE runner_effects SET payload=?,receipt=? WHERE id=?").run(
+      JSON.stringify(payload),
+      JSON.stringify(envelope),
+      effect!.id,
+    )
+  })
+
+  const review = await stage(f, plan.id, { taskID: task.id })
+  const check = review.current().checks.find((row) => row.id === `task:${task.id}:content`)
+  expect(check?.runtimeReceipt).toMatchObject({ source: "task", runID: effect!.id })
+})
+
 test("a lost prompt response is observed by its ID, never sent twice", async () => {
   const { f, plan } = await mergedCandidate()
   const review = await stage(f, plan.id)
@@ -568,11 +640,52 @@ test("a lost prompt response is observed by its ID, never sent twice", async () 
   await review.round("start")
   expect(review.current().state).toBe("running")
   f.sessions.get(review.current().sessionID!)!.busy = false
-  await advanceIntegrationReviews(f)
+  await f.runtime.stop()
+  await advanceIntegrationReviews(reopenRuntime(f))
   expect(review.current()).toMatchObject({
     state: "stopped",
     detail: "The Auditor's turn ended without a report for this round",
   })
+  expect(prompts(f)).toHaveLength(1)
+})
+
+test("a rejected active Auditor survives a lost interrupt and releases its task on settlement after restart", async () => {
+  const { f, plan } = await mergedCandidate()
+  const taskID = f.tasks[0]!.id
+  const review = await stage(f, plan.id, { taskID })
+  f.auditor.report = () => undefined
+  const prompt = f.host.promptIntegrationReview!
+  f.host.promptIntegrationReview = async (input) => {
+    await prompt(input)
+    const session = f.sessions.get(input.sessionID)!
+    session.busy = true
+    session.turn = { inputID: input.id, state: "pending" }
+  }
+  const round = await review.round("start")
+  f.host.interrupt = async () => {
+    throw new Error("host offline during interrupt")
+  }
+  await review.request("reject", "Withdraw this round")
+  const assignment = () => f.store.read((db) => taskPhase(db, taskID))
+  expect(assignment()).toMatchObject({
+    phase: "retiring",
+    operation_id: round.id,
+    session_id: round.sessionID,
+  })
+  await f.runtime.stop()
+  const reopened = reopenRuntime(f)
+  const read = f.host.session
+  f.host.session = async (id, options) => {
+    if (id === round.sessionID) throw new Error("Host still offline")
+    return read(id, options)
+  }
+  await advanceIntegrationReviews(reopened)
+  f.host.session = read
+  await advanceIntegrationReviews(reopened)
+  expect(assignment()?.phase).toBe("retiring")
+  f.completeWorker(round.sessionID!, "interrupted")
+  await advanceIntegrationReviews(reopened)
+  expect(assignment()).toMatchObject({ phase: "available", operation_id: null, session_id: null })
   expect(prompts(f)).toHaveLength(1)
 })
 
@@ -1385,4 +1498,62 @@ test("retained verification takes only its quiet source attempt and restores it 
     operation_id: attempt.id,
     session_id: attempt.session_id,
   })
+})
+
+test("Architect requests changes after review and the same task returns to its worker", async () => {
+  const { f, plan } = await acceptedCandidate()
+  const task = f.tasks.at(-1)!
+  const original = f.store.attempts(plan.id).find((a) => a.task_id === task.id)!
+  const audit = await stage(f, plan.id)
+  await audit.round("start")
+  await advanceIntegrationReviews(f)
+  expect(audit.current().state).toBe("reported")
+  const command = {
+    action: "request-changes",
+    requestID: "return-reviewed-work",
+    planID: plan.id,
+    taskID: task.id,
+    reason: "Include the missing integration detail.",
+  }
+  const response = await f.runtime.command(command, "owner")
+  expect(response).toMatchObject({
+    status: "changes-requested",
+    attemptID: original.id,
+    sessionID: original.session_id,
+  })
+  expect(await f.runtime.command(command, "owner")).toEqual(response)
+  expect(audit.current().state).toBe("superseded")
+  await f.runtime.tick()
+  const current = f.store.attempt(original.id)!
+  expect(current.session_id).toBe(original.session_id)
+  expect(current.workspace).toBe(original.workspace)
+  expect(current.message_id).not.toBe(original.message_id)
+  expect(
+    f.sessions.get(current.session_id)?.messages.find((m) => m.id === current.message_id)?.text,
+  ).toContain(command.reason)
+})
+
+test("review feedback retains the task workspace when its native worker session is gone", async () => {
+  const { f, plan } = await acceptedCandidate()
+  const task = f.tasks.at(-1)!
+  const original = f.store.attempts(plan.id).find((a) => a.task_id === task.id)!
+  f.sessions.delete(original.session_id)
+  const command = {
+    action: "request-changes",
+    requestID: "replace-missing-worker",
+    planID: plan.id,
+    taskID: task.id,
+    reason: "Include the missing detail.",
+  }
+  await f.runtime.command(command, "owner")
+  await f.runtime.tick()
+  const rebound = f.store.attempt(original.id)!
+  expect(rebound.session_id).not.toBe(original.session_id)
+  expect(rebound.workspace).toBe(original.workspace)
+  expect(
+    f.sessions
+      .get(rebound.session_id)
+      ?.messages.filter((m) => m.id === rebound.message_id)
+      .map((m) => m.text),
+  ).toEqual([expect.stringContaining(command.reason)])
 })

@@ -20,6 +20,7 @@ export async function assertNativeWorkerBinding(
   projectID: string,
 ) {
   const session = await client.session.get({ sessionID: attempt.session_id })
+  expect(session.parentID).toBeUndefined()
   expect(session).toMatchObject({
     id: attempt.session_id,
     projectID,
@@ -158,4 +159,47 @@ export function codeModeCall(tool: string, input: unknown) {
   return {
     code: `return await tools["${tool}"](${JSON.stringify(input)});`,
   }
+}
+
+/** Read the durable task contract in the worker turn before doing scoped work. */
+export function readTaskCode(taskID: string, body: string) {
+  return {
+    code: `const task = await tools["lz-get-task"]({taskID:${JSON.stringify(taskID)},format:"structured"});${body}`,
+  }
+}
+
+export const IMPLEMENTATION_TOOL = "lz-complete-implementation"
+export const implementationResult = {
+  summary: "Wrote the scoped receipt",
+  evidence: ["Observed the write tool confirmation in the assigned worktree"],
+  commitMessage: "feat(test): write the native receipt",
+}
+export const implementationPacket = {
+  worked: "The requested receipt was written in the assigned worktree.",
+  wentWrong: "The first check found an incorrect receipt where applicable.",
+  struggled: "The worker used the returned check evidence to correct the work.",
+  recommendations: "No further implementation work is needed for this candidate.",
+}
+
+/** The worker writes, then submits its own result in the same native Code Mode call. */
+export function writeAndReport(tool: string, input: unknown) {
+  const file =
+    input && typeof input === "object" && "file" in input && typeof input.file === "string"
+      ? input.file
+      : undefined
+  const result = {
+    ...implementationResult,
+    commitPaths: file ? [file] : [],
+    leaveUncommittedPaths: [],
+  }
+  return {
+    code: `const receipt = await tools[${JSON.stringify(tool)}](${JSON.stringify(input)}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(result)}); return { receipt, result };`,
+  }
+}
+
+export function submitSelfEvaluation(packet = implementationPacket) {
+  return codeModeCall(IMPLEMENTATION_TOOL, {
+    ...implementationResult,
+    selfEvaluation: packet,
+  })
 }

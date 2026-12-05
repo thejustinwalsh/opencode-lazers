@@ -26,6 +26,7 @@ export type Reservation = {
   shared: boolean
   scopes: readonly string[]
   workspaceKey?: string
+  prTargetID?: string
 }
 
 export type StatusFacts = {
@@ -44,6 +45,7 @@ export type StatusFacts = {
   /** `undefined` when the plan body does not parse: reservations are then not consulted. */
   planMode: "shared" | "isolated" | undefined
   workspaceKey?: string
+  prTargetID?: string
   scope: readonly string[]
   reservations: readonly Reservation[]
   /** The candidate task's active attempt, if it is retaining a live reservation. */
@@ -79,6 +81,7 @@ function reservationBlocksTask(facts: StatusFacts, entry: Reservation): boolean 
       shared: facts.planMode === "shared",
       scopes: [...facts.scope],
       workspaceKey: facts.workspaceKey ?? facts.plan.workspaceKey,
+      prTargetID: facts.prTargetID,
     },
     { ...entry, scopes: [...entry.scopes] },
   )
@@ -131,17 +134,16 @@ export function effectiveStatus(facts: StatusFacts): EffectiveStatus {
     return result("blocked", `Waiting for prerequisite integration: ${details}${more}. ${actions}`)
   }
   if (!facts.planMode) return result(state, reason)
-  const blockers = [
-    ...new Set(
-      facts.reservations
-        .filter((entry) => reservationBlocksTask(facts, entry))
-        .map((entry) => entry.taskID),
-    ),
-  ]
-  if (!blockers.length) return result(state, reason)
+  const conflicts = facts.reservations.filter((entry) => reservationBlocksTask(facts, entry))
+  if (!conflicts.length) return result(state, reason)
+  const blockers = [...new Set(conflicts.map((entry) => entry.taskID))]
+  const resource =
+    facts.prTargetID && conflicts.every((entry) => entry.prTargetID === facts.prTargetID)
+      ? "PR target"
+      : "checkout or write scope"
   return result(
     "blocked",
-    `Waiting for checkout or write scope: ${blockers.map((id) => facts.reference(id)).join(", ")}`,
+    `Waiting for ${resource}: ${blockers.map((id) => facts.reference(id)).join(", ")}`,
     blockers,
   )
 }
@@ -159,6 +161,7 @@ export function reservationFingerprint(set: readonly Reservation[]): string {
           entry.planID ?? null,
           entry.attemptID ?? null,
           entry.workspaceKey ?? null,
+          entry.prTargetID ?? null,
           entry.unsent ?? null,
           entry.priority ?? null,
           entry.startedAt ?? null,

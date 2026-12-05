@@ -2,7 +2,7 @@ import type { TaskDetail } from "./contract.ts"
 import { taskPersonaInstructions } from "./persona-instructions.ts"
 import { scopeInstructions, section } from "./instruction-sections.ts"
 
-/** Human-readable task instructions for the implementor's readable fetch path. */
+/** Human-readable task instructions shared by all readers. */
 export function taskInstructions(detail: TaskDetail): string {
   if (detail.status !== "found") return `Task ${detail.status}.`
   const { task } = detail,
@@ -55,7 +55,7 @@ export function taskInstructions(detail: TaskDetail): string {
   return (
     `# Task ${task.id} (${detail.reference}), revision ${task.revision}\n\n${proposal.objective}` +
     taskPersonaInstructions(proposal.persona) +
-    "\n\nImplement and commit the change, then end your turn with a concise handoff. Runtime applies mechanical fixes and runs acceptance. Run a focused diagnostic when its result changes your next edit. For UI work, name the interaction to verify in Desktop." +
+    "\n\nRuntime applies mechanical fixes and runs acceptance. Your assignment specifies your role and how to hand back the result." +
     (detail.disposition
       ? `\n\n## Disposition\n${detail.disposition.disposition}: ${detail.disposition.reason}\nEvidence: ${detail.disposition.evidence.map((item) => item.reference).join("; ")}`
       : "") +

@@ -27,6 +27,7 @@ import { IntegrationReviewStore } from "../runner/integration-review/store.ts"
 import { integrationReviewInspection } from "../runner/integration-review/inspection.ts"
 import { summaryOf } from "./summary-row.ts"
 import { selectionCursor } from "./selection-cursor.ts"
+import { taskHandoff } from "../runner/task-handoff.ts"
 
 /**
  * One window of the stored task list for an agent tool: a stream opened on the project's reader
@@ -230,11 +231,19 @@ export async function getTaskDetail(
       { payloads: "all" },
     )
     if (detail.status !== "found") return GetOutput.parse(detail)
+    const handoff = repository.read((db) =>
+      taskHandoff(db, {
+        projectDirectory: repository.projectDirectory,
+        taskID: detail.task.id,
+        ...(detail.execution ? { planID: detail.execution.planID } : {}),
+      }),
+    )
     const integrationReviews = new IntegrationReviewStore(repository)
       .forTask(detail.task.id, 100)
       .map(integrationReviewInspection)
     return GetOutput.parse({
       ...detail,
+      ...(detail.execution && { execution: { ...detail.execution, handoff } }),
       ...(integrationReviews.length ? { integrationReviews } : {}),
     })
   } finally {

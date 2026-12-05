@@ -5,7 +5,7 @@ import type { AttemptRow } from "../../runner/store.ts"
 import type { TaskRepository } from "../../storage.ts"
 import { prepareGambitPacket } from "./prepare.ts"
 
-/** Called only while the existing runner prepares its already-authorized repair/resume prompt. */
+/** Prepare optional advice for a repair prompt or the current completion tool response. */
 export async function prepareRepairGambits(
   repository: TaskRepository,
   index: ProjectIndex,
@@ -16,6 +16,7 @@ export async function prepareRepairGambits(
     attemptID: string
     check: Pick<RunnerCheckReceipt, "command" | "stdout" | "stderr">
   }[] = [],
+  signal?: AbortSignal,
 ) {
   const task = repository.get(attempt.task_id)
   if (!task || (!failures.length && !correction.trim())) return
@@ -24,6 +25,7 @@ export async function prepareRepairGambits(
     index,
     task,
     sessionID: attempt.session_id,
+    signal,
     agent: workerAgent(JSON.parse(attempt.policy).agent),
     instructions: `${JSON.stringify(task.proposal)}\n${correction}`,
     failure: {

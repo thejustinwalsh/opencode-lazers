@@ -70,8 +70,8 @@ export function reviewChecks(task: TaskProposal): ReviewCheck[] {
       family: "verification",
       path: `acceptance.${assertion.id}`,
       goodWhen: "no",
-      question: `Could a materially broken result pass the proposed verification or live product observation for this assertion: ${JSON.stringify(assertion.assertion)}? Count coverage from an existing check for the same flow. Judge visual design by observing the live product.`,
-      guidance: `For acceptance ${assertion.id}, reuse the closest existing flow check. Add an assertion only for a concrete failure existing checks miss. For visual design, state what to observe in the live product.`,
+      question: `Could a materially broken result pass the proposed verification or live product observation for this assertion: ${JSON.stringify(assertion.assertion)}? Count existing checks and direct observations of the changed flow. One observation can establish several assertions.`,
+      guidance: `For acceptance ${assertion.id}, reuse the closest existing flow check. State what to observe in the live product. Existing evidence is sufficient when it distinguishes correct behavior from a material failure.`,
     })
   }
   for (const [index, exclusion] of task.exclusions.entries()) {

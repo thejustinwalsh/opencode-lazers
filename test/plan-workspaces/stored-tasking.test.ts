@@ -71,17 +71,20 @@ test("tasking a stored plan binds its creator worktree and defaults from that fe
       f.repository,
       verificationTimeoutDefaults(),
     ),
-    submitPlan: (input, sessionID) => submitPlanReceipt(f.runtime, undefined, input, sessionID),
+    submitPlan: (input, sessionID, beforeCommit) =>
+      submitPlanReceipt(f.runtime, undefined, input, sessionID, beforeCommit),
     headCommit: async (sessionID) =>
       (await f.runtime.creatorPlanWorkspace(sessionID)).observation.head,
     cancelReviews: async () => {},
     timeoutDefaults: verificationTimeoutDefaults(),
   })
-  const result = await tasker.call(PlanTaskInput.parse({ planningID }), { sessionID: owner.id })
+  const result = await tasker.call(PlanTaskInput.parse({ planningID }))
   expect(result.status).toBe("tasked")
   if (result.status !== "tasked") throw new Error("Stored plan was not tasked")
 
   const plan = f.store.plan(result.planID)!
+  expect(planning.planning(planningID)?.state).toBe("tasked")
+  expect(planning.planning(planningID)?.taskedPlanId).toBe(result.planID)
   const saved = PlanInput.parse(JSON.parse(plan.body))
   expect(saved.baseCommit).toBe(featureHead)
   expect(saved.home).toMatchObject({

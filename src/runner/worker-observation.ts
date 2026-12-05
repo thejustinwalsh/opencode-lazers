@@ -1,3 +1,4 @@
+import { attemptPhase } from "./task-phase.ts"
 import { planWaitOf } from "./plan-machine.ts"
 import { attemptModel } from "./attempt-model.ts"
 import { workerHasBackgroundWork } from "./host.ts"
@@ -273,18 +274,14 @@ export class WorkerObservation {
 
   workerObservationFence(plan: PlanRow, attempt: AttemptRow): WorkerObservationFence | undefined {
     const currentPlan = this.store.plan(plan.id)
-    const currentAttempt = this.store
-      .attempts(plan.id)
-      .filter((candidate) => candidate.task_id === attempt.task_id)
-      .at(-1)
-    const node = this.store
-      .nodes(plan.id)
-      .find((candidate) => candidate.task_id === attempt.task_id)
+    const currentAttempt = this.store.currentTaskAttempt(plan.id, attempt.task_id)
+    const node = this.store.node(plan.id, attempt.task_id)
     if (
       !currentPlan ||
       currentPlan.version !== plan.version ||
       currentPlan.state !== plan.state ||
       !currentAttempt ||
+      attemptPhase(this.store, currentAttempt) !== "implementation" ||
       currentAttempt.id !== attempt.id ||
       currentAttempt.state !== attempt.state ||
       currentAttempt.session_id !== attempt.session_id ||
@@ -314,19 +311,15 @@ export class WorkerObservation {
 
   workerObservationCurrent(observation: WorkerObservationFence) {
     const plan = this.store.plan(observation.planID)
-    const attempt = this.store
-      .attempts(observation.planID)
-      .filter((candidate) => candidate.task_id === observation.taskID)
-      .at(-1)
-    const node = this.store
-      .nodes(observation.planID)
-      .find((candidate) => candidate.task_id === observation.taskID)
+    const attempt = this.store.currentTaskAttempt(observation.planID, observation.taskID)
+    const node = this.store.node(observation.planID, observation.taskID)
     return Boolean(
       plan &&
       plan.version === observation.planVersion &&
       plan.state === observation.planState &&
       this.reconcileRequestID(observation.planID) === observation.reconcileRequestID &&
       attempt?.id === observation.attemptID &&
+      attemptPhase(this.store, attempt) === "implementation" &&
       attempt.state === observation.attemptState &&
       attempt.session_id === observation.sessionID &&
       attempt.workspace === observation.workspace &&

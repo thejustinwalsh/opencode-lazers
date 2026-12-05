@@ -75,6 +75,9 @@ export function getConfiguredScriptedProvider() {
 export class ScriptedProvider {
   readonly requests: CapturedRequest[] = []
   readonly unclassifiedRequests: Array<Omit<CapturedRequest, "sessionID" | "kind" | "agent">> = []
+  /** Direct decision-model calls do not have a native session request to classify. */
+  readonly decisionRequests: Array<Omit<CapturedRequest, "sessionID" | "kind" | "agent">> = []
+  decisionRepliesEnabled = false
   readonly unscriptedRequests: CapturedRequest[] = []
   readonly abortedRequests: Array<Pick<CapturedRequest, "sessionID" | "agent" | "kind">> = []
   readonly modelRequests: Array<{

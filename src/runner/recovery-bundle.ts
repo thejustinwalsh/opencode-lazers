@@ -1,4 +1,4 @@
-import { phaseOwnsNextAction } from "./task-phase.ts"
+import { legacyConcernWorkerActive, phaseOwnsNextAction } from "./task-phase.ts"
 import { existsSync } from "node:fs"
 import { z } from "zod"
 import { fingerprint } from "../identity.ts"
@@ -12,12 +12,7 @@ import { messageID } from "./runtime-helpers.ts"
 import { readRecoveryBrief, renderRecoveryBrief } from "../recovery/brief.ts"
 import { healthConcernID } from "../recovery/concern-id.ts"
 import { readCheckpoints } from "../recovery/corrections.ts"
-import {
-  HEALTH_CHECK_RULE,
-  isTakeoverAttempt,
-  openConcerns,
-  type OpenConcern,
-} from "../recovery/detector.ts"
+import { HEALTH_CHECK_RULE, openConcerns, type OpenConcern } from "../recovery/detector.ts"
 import { runbook } from "../guidance/index.ts"
 import { noticeMarker } from "./notice-marker.ts"
 import { addOutboxReceipt } from "./store.ts"
@@ -30,7 +25,7 @@ import { planIs, planJoin } from "./identity-read.ts"
  * A failed task or a held plan waits for its Architect to choose an unblocking action. When
  * Architect contact was paused, or the notice went unanswered, that work sat for days. The
  * scheduler therefore collects every item that still needs a decision, once it is stale and
- * nothing live is working on it, and hands the Architect ONE bundle through the outbox.
+ * its phase permits recovery, and groups decisions by their current Architect in the outbox.
  *
  * No state is added here. An item is a reading of existing plan, node and attempt states; the
  * bundle is an outbox row (`status: "recovery-bundle"`) plus a `RECOVERY_BUNDLE_RAISED`
@@ -132,6 +127,7 @@ const RecoveryItem = z.strictObject({
   recommendation: RecoveryRecommendation,
   /** What decides a live item, as the notice prints it; read when the notice is raised. */
   brief: z.array(z.string()).optional(),
+  attemptID: z.string().optional(),
   /** The recorded concern behind a live item. */
   concern: z
     .strictObject({
@@ -212,7 +208,7 @@ export function recommend(facts: RecoveryFacts): z.infer<typeof RecoveryRecommen
   if (kind === "accepted-unintegrated")
     return {
       action: null,
-      because: `Artifact ${short} passed review but is not in the landing branch; merge it, then record integrated, or send it back with retained-repair`,
+      because: `Artifact ${short} passed review but is not in the landing branch; merge it, then record integrated, or request changes on the task with concrete feedback`,
     }
   if (kind === "cleanup-blocked") {
     if (reuse.worktree?.uncommitted || reuse.worktree?.unmergedCommits)
@@ -225,7 +221,7 @@ export function recommend(facts: RecoveryFacts): z.infer<typeof RecoveryRecommen
   if (family === "scope-divergence")
     return pick(
       "amend-scope",
-      "The change diverged from the task's scope and checks passed; the worker's reason is in the hold reason. Accept it with amend-scope and a reason, send it back with retained-repair, or cancel",
+      "The change diverged from the task's scope and checks passed; the worker's reason is in the hold reason. Accept it with amend-scope and a reason, return it with request-changes, or cancel",
     )
   if (family === "scope-violation")
     return pick("amend-scope", "The change reached outside the write scope; decide the scope")
@@ -490,6 +486,7 @@ export class RecoveryBundles {
       const task = store.repository.get(concern.taskID)
       if (!plan || !node || !task || store.repository.taskDisposition(concern.taskID)) continue
       const attempt = store.attempts(plan.id).find((a) => a.id === concern.attemptID)
+      if (!legacyConcernWorkerActive(store, plan, concern.taskID, concern.attemptID)) continue
       const reuse = await this.reuse(plan, node, attempt, head)
       const title = taskTitle(task.proposal.objective)
       const reference = store.repository.referenceFor(concern.taskID) ?? null
@@ -510,6 +507,7 @@ export class RecoveryBundles {
         kind: "worker-concern",
         planID: plan.id,
         taskID: concern.taskID,
+        attemptID: concern.attemptID,
         reference,
         title,
         state: node.state,
@@ -620,16 +618,19 @@ export class RecoveryBundles {
       const id = fingerprint({ kind: HEALTH_CHECK_STATUS, concernID })
       if (store.outboxRowByID(id)) continue
       const plan = store.plan(concern.planID)
-      const attempt = store.attempts(concern.planID).findLast((own) => own.task_id === taskID)
-      if (plan?.state !== "running" || !attempt || isTakeoverAttempt(attempt.policy)) continue
-      if (store.repository.taskDisposition(taskID)) continue
+      if (!plan) continue
+      if (
+        store.repository.taskDisposition(taskID) ||
+        !legacyConcernWorkerActive(store, plan, taskID, concern.attemptID)
+      )
+        continue
       const reference = store.repository.referenceFor(taskID) ?? null
       const payload = HealthCheckNotice.parse({
         status: HEALTH_CHECK_STATUS,
         planID: plan.id,
         version: plan.version,
-        taskID: taskID,
-        attemptID: attempt.id,
+        taskID,
+        attemptID: concern.attemptID,
         concernID,
         reference,
         title: taskTitle(store.repository.get(taskID)!.proposal.objective),
@@ -707,7 +708,7 @@ export class RecoveryBundles {
             node.state === "failed" ||
             node.state === "exhausted" ||
             (stale && node.state === "blocked" && attempt?.state === "failed")
-          if (!failed) continue
+          if (!failed || phaseOwnsNextAction(store, plan, node.task_id)) continue
           const task = store.repository.get(node.task_id)
           if (!task || store.repository.taskDisposition(node.task_id)) continue
           if (await this.live(attempt ? [attempt] : [])) continue
@@ -818,7 +819,7 @@ export class RecoveryBundles {
   }
 
   /** The open bundle for this project: the newest raised one, with its outbox state. */
-  private latestBundle(): {
+  private latestBundle(sessionID?: string): {
     outboxID: string
     raisedAt: number
     keys: string[]
@@ -826,11 +827,11 @@ export class RecoveryBundles {
   } | null {
     const row = this.deps.store.read((db) =>
       db
-        .query<{ payload: string }, [string, string]>(
+        .query<{ payload: string }, [string, string, string | null]>(
           `SELECT t.payload FROM runner_transitions t JOIN runner_plans p ON ${planJoin(db, "runner_transitions", "t", "p.id")}
-           WHERE p.project_directory=? AND t.event=? ORDER BY t.id DESC LIMIT 1`,
+           WHERE p.project_directory=?1 AND t.event=?2 AND (?3 IS NULL OR EXISTS (SELECT 1 FROM runner_outbox o WHERE o.id=json_extract(t.payload,'$.outboxID') AND o.session_id=?3)) ORDER BY t.id DESC LIMIT 1`,
         )
-        .get(this.deps.directory, RECOVERY_BUNDLE_EVENT),
+        .get(this.deps.directory, RECOVERY_BUNDLE_EVENT, sessionID ?? null),
     )
     if (!row) return null
     const body = JSON.parse(row.payload) as {
@@ -858,66 +859,6 @@ export class RecoveryBundles {
               count: latest.keys.length,
             }
           : null,
-    }
-  }
-
-  /**
-   * Sessions that may be this project's Architect, most likely first: owners of plans by recent
-   * activity, sessions that received notices, plan continuations, then the sessions that
-   * submitted tasks. The first one the host reports as a live Architect receives the bundle.
-   */
-  private candidateSessions(items: RecoveryItem[]): string[] {
-    const { store, directory } = this.deps
-    const column = (sql: string, ...args: string[]) =>
-      store.read((db) =>
-        db
-          .query<{ id: string | null }, string[]>(sql)
-          .all(...args)
-          .flatMap((row) => row.id ?? []),
-      )
-    const itemOwners = items.flatMap((item) => store.plan(item.planID)?.owner ?? [])
-    const ownerActivity = store.read((db) => planJoin(db, "runner_transitions", "t", "p.id"))
-    return [
-      ...new Set([
-        ...itemOwners,
-        ...column(
-          `SELECT p.owner AS id FROM runner_plans p
-           LEFT JOIN runner_transitions t ON ${ownerActivity}
-           WHERE p.project_directory=? GROUP BY p.owner ORDER BY max(t.id) DESC LIMIT 10`,
-          directory,
-        ),
-        ...column(
-          `SELECT o.session_id AS id FROM runner_outbox o JOIN runner_plans p ON p.id=o.plan_id
-           WHERE p.project_directory=? GROUP BY o.session_id ORDER BY max(o.rowid) DESC LIMIT 10`,
-          directory,
-        ),
-        ...column(
-          `SELECT c.session_id AS id FROM runner_continuations c JOIN runner_plans p ON p.id=c.plan_id
-           WHERE p.project_directory=? ORDER BY c.rowid DESC LIMIT 10`,
-          directory,
-        ),
-        ...column(
-          `SELECT json_extract(body,'$.provenance.sessionID') AS id FROM tasks
-           WHERE project_directory=? ORDER BY rowid DESC LIMIT 20`,
-          directory,
-        ),
-      ]),
-    ]
-  }
-
-  /** The Architect that receives the bundle: the project's most recently active live one. */
-  private async receiver(items: RecoveryItem[]): Promise<HostSession | undefined> {
-    const { store, host, validArchitect } = this.deps
-    for (const id of this.candidateSessions(items)) {
-      const session = await host.session(id)
-      if (validArchitect(session)) return session
-    }
-    // No live Architect is known: the existing continuation path creates one.
-    const anchor = store.plan(items[0]!.planID)!
-    try {
-      return await this.deps.ensureArchitectOwner(anchor, null, false)
-    } catch {
-      return undefined
     }
   }
 
@@ -955,11 +896,60 @@ export class RecoveryBundles {
    * insert the same row once.
    */
   async reconcile(fence: number): Promise<RecoveryBundle | undefined> {
+    const { store, host, validArchitect, ensureArchitectOwner } = this.deps
+    if (store.architectContactPaused()) return
+    const groups = new Map<string, RecoveryItem[]>()
+    const recipients = new Map<string, string | null>()
+    const failures: unknown[] = []
+    for (const item of await this.collect()) {
+      const plan = store.plan(item.planID)
+      if (
+        !plan ||
+        (item.kind === "worker-concern"
+          ? !legacyConcernWorkerActive(store, plan, item.taskID, item.attemptID)
+          : phaseOwnsNextAction(store, plan, item.taskID ?? undefined))
+      )
+        continue
+      let recipient = recipients.get(plan.id)
+      if (recipient === null) continue
+      if (!recipient) {
+        if (store.architectContactPaused()) return
+        try {
+          const bound = await host.session(plan.owner)
+          if (!validArchitect(bound)) {
+            const prior = this.latestBundle(plan.owner)
+            if (
+              prior &&
+              this.deps.now() - prior.raisedAt < RECOVERY_RETRY_MS &&
+              store.outboxRowByID(prior.outboxID)?.state === "superseded"
+            )
+              continue
+          }
+          const target = validArchitect(bound) ? bound : await ensureArchitectOwner(plan, bound)
+          recipient = target.id
+          recipients.set(plan.id, recipient)
+        } catch (error) {
+          failures.push(error)
+          recipients.set(plan.id, null)
+          continue
+        }
+      }
+      const group = groups.get(recipient) ?? []
+      group.push(item)
+      groups.set(recipient, group)
+    }
+    let raised: RecoveryBundle | undefined
+    for (const [recipient, items] of groups) {
+      const bundle = await this.raiseForRecipient(fence, recipient, items)
+      raised ??= bundle
+    }
+    if (failures.length) throw failures[0]
+    return raised
+  }
+
+  private async raiseForRecipient(fence: number, recipient: string, collected: RecoveryItem[]) {
     const { store, now, owner } = this.deps
-    if (store.architectContactPaused()) return undefined
-    const collected = await this.collect()
-    if (!collected.length) return undefined
-    const latest = this.latestBundle()
+    const latest = this.latestBundle(recipient)
     const row = latest ? store.outboxRowByID(latest.outboxID) : undefined
     const unread = row?.state === "delivered" && (await this.unread(row))
     // An answer to a decided concern is told once; an open concern returns until it is decided.
@@ -988,10 +978,8 @@ export class RecoveryBundles {
     if (latest && row?.state === "superseded" && at - latest.raisedAt < RECOVERY_RETRY_MS)
       return undefined
 
-    const target = await this.receiver(items)
-    if (!target) return undefined
     const anchor = store.plan(items[0]!.planID)!
-    const generation = (latest?.generation ?? 0) + 1
+    const generation = (this.latestBundle()?.generation ?? 0) + 1
     const replaces = covering && row ? row.id : null
     // Read in full already, unless that notice is unread and about to be replaced.
     const read = covering && row.state === "delivered" && !unread
@@ -1026,13 +1014,27 @@ export class RecoveryBundles {
       lazersPlanID: anchor.id,
       lazersOutboxID: id,
       lazersMessageID: nativeMessageID,
-      lazersSessionID: target.id,
+      lazersSessionID: recipient,
       lazersStatus: RECOVERY_BUNDLE_STATUS,
       lazersVersion: anchor.version,
     }
     return store.fenced(owner, fence, () =>
       store.atomic((db) => {
         // Re-read inside the write: a second reconciler may have raised this generation.
+        if (
+          store.architectContactPaused() ||
+          items.some((item) => {
+            const current = store.plan(item.planID)
+            return (
+              !current ||
+              current.owner !== recipient ||
+              (item.kind === "worker-concern"
+                ? !legacyConcernWorkerActive(store, current, item.taskID, item.attemptID)
+                : phaseOwnsNextAction(store, current, item.taskID ?? undefined))
+            )
+          })
+        )
+          return
         const taken = this.latestBundle()
         if ((taken?.generation ?? 0) >= generation) return undefined
         if (replaces) {
@@ -1057,7 +1059,7 @@ export class RecoveryBundles {
           .run(
             id,
             anchor.id,
-            target.id,
+            recipient,
             nativeMessageID,
             JSON.stringify(bundle),
             JSON.stringify(metadata),
@@ -1070,7 +1072,7 @@ export class RecoveryBundles {
           count: items.length,
           keys: items.map((item) => item.key),
           planIDs: bundle.planIDs,
-          sessionID: target.id,
+          sessionID: recipient,
           replaces,
         })
         store.repository.changed()

@@ -1,7 +1,9 @@
 import { $ } from "bun"
 import { test, expect } from "bun:test"
 import { Database } from "bun:sqlite"
+import { existsSync, rmSync } from "node:fs"
 import { ArchitectContact } from "../../src/runner/architect-contact-rpc.ts"
+import { GLOBAL_SCOPE } from "../../src/projects/setting-schemas.ts"
 import { RECOVERY_STALE_MS } from "../../src/runner/recovery-bundle.ts"
 import { sharedScheduler, schedulerProjectKey } from "../../src/runner/scheduler-coordinator.ts"
 import { withNativeServer } from "./native-server.fixture.ts"
@@ -14,6 +16,8 @@ import {
   nativeTaskProposal,
   nativePlanInput,
   codeModeCall,
+  implementationResult,
+  readTaskCode,
   resultOf,
   waitFor,
 } from "./native-scheduler-support.ts"
@@ -26,7 +30,14 @@ const call = (tool: string, input: unknown, id: string): ScriptedReply => ({
   input: codeModeCall(tool, input),
 })
 
-test("only the bound Architect wakes for a settled review across a native restart", async () => {
+const selfEvaluationPacket = {
+  worked: "The audit report covers the reviewed candidate.",
+  wentWrong: "The initial coverage declaration was incomplete.",
+  struggled: "The first check omitted a required coverage entry.",
+  recommendations: "Keep the recorded coverage and report the settled verdict.",
+}
+
+test("only the owning Architect wakes for a settled review across a native restart", async () => {
   await withNativeServer(async (client, fixture, lifecycle) => {
     const location = { directory: fixture.root }
     const architect = () =>
@@ -45,30 +56,78 @@ test("only the bound Architect wakes for a settled review across a native restar
         .get()
     const review = () =>
       database
-        .query<{ id: string; session_id: string; state: string; architect_session_id: string }, []>(
-          `SELECT id,session_id,state,architect_session_id FROM runner_integration_reviews LIMIT 1`,
+        .query<
+          {
+            id: string
+            session_id: string
+            state: string
+            architect_session_id: string
+            final_commit: string | null
+            report_json: string | null
+            completion_json: string | null
+          },
+          []
+        >(
+          `SELECT id,session_id,state,architect_session_id,final_commit,report_json,completion_json FROM runner_integration_reviews LIMIT 1`,
         )
         .get()
     const startBranch = (await $`git -C ${fixture.root} branch --show-current`.text()).trim()
     const prompts = new Map<string, (() => ScriptedReply | Promise<ScriptedReply>)[]>()
     const auditorReport = fixture.provider.deferReply()
-    const endTurn = fixture.provider.deferReply()
+    const correctedReport = fixture.provider.deferReply()
+    const packetRequest = fixture.provider.deferReply()
     let auditorCalls = 0
     let workerCalls = 0
+    let workerSessionID: string | undefined
     const realNow = Date.now
     let offset = 0
     Date.now = () => realNow() + offset
     try {
       fixture.provider.respondWith((request) => {
         if (request.kind !== "primary") return finished
+        if (request.agent === "auditor" && !review()) {
+          workerSessionID = request.sessionID
+          if (++workerCalls === 1)
+            return {
+              kind: "tool",
+              name: EXECUTE_TOOL,
+              id: "write-audit-evidence",
+              input: {
+                code: `await tools[${JSON.stringify(WRITE_TOOL)}]({content:"reviewed"});return await tools["lz-complete-audit"](${JSON.stringify({ summary: implementationResult.summary, evidence: implementationResult.evidence, findings: [], commitMessage: implementationResult.commitMessage, commitPaths: [RECEIPT_PATH], leaveUncommittedPaths: [] })});`,
+              },
+            }
+          if (workerCalls === 2)
+            return {
+              kind: "tool",
+              name: EXECUTE_TOOL,
+              id: "audit-worker-self-evaluation",
+              input: codeModeCall("lz-complete-audit", {
+                selfEvaluation: selfEvaluationPacket,
+              }),
+            }
+          return finished
+        }
         if (request.agent === "auditor") {
           auditorCalls++
           if (auditorCalls === 1) return auditorReport.promise
-          if (auditorCalls === 2) return endTurn.promise
+          if (auditorCalls === 2) return correctedReport.promise
+          if (auditorCalls === 3) return packetRequest.promise
+          if (auditorCalls === 4)
+            return call(
+              "lz-report-integration-review",
+              {
+                findings: [],
+                fixes: [],
+                coverage: { selected: [], omitted: [], uncertain: [] },
+                checks: [],
+                finalCommit: readPlan()!.artifact,
+                concerns: [],
+                selfEvaluation: selfEvaluationPacket,
+              },
+              "audit-self-evaluation-after-restart",
+            )
           return finished
         }
-        if (request.agent === "implementor" && ++workerCalls === 1)
-          return call(WRITE_TOOL, { content: "reviewed" }, "write")
         return prompts.get(request.sessionID)?.shift()?.() ?? finished
       })
       prompts.set(planner.id, [
@@ -87,19 +146,53 @@ test("only the bound Architect wakes for a settled review across a native restar
         () =>
           call(
             PLAN_TOOL,
-            nativePlanInput({
-              requestID: "review-plan",
-              title: "Candidate review",
-              objective: "Review the native receipt",
-              taskIDs: [resultOf(fixture.provider, TASK_TOOL).taskID!],
-              verificationID: "combined",
-            }),
+            {
+              ...nativePlanInput({
+                requestID: "review-plan",
+                title: "Candidate review",
+                objective: "Review the native receipt",
+                taskIDs: [resultOf(fixture.provider, TASK_TOOL).taskID!],
+                verificationID: "combined",
+              }),
+              workerAgent: "auditor",
+            },
             "plan",
           ),
       ])
       await client.session.prompt({ sessionID: planner.id, text: "Submit the task and its plan." })
+      await waitFor(() => workerCalls >= 2 || undefined, "Auditor worker self-evaluation")
       const plan = await waitFor(() => readPlan() ?? undefined, "accepted native candidate")
       await client.experimental.session.wait({ sessionID: planner.id })
+      prompts.get(planner.id)!.push(
+        () =>
+          ({
+            kind: "tool",
+            name: EXECUTE_TOOL,
+            id: "architect-read-handoff",
+            input: readTaskCode(
+              resultOf(fixture.provider, TASK_TOOL).taskID!,
+              `return task.execution?.handoff ?? task.handoff ?? task;`,
+            ),
+          }) as ScriptedReply,
+        () => ({ kind: "text", text: "The Architect read the durable review handoff." }),
+      )
+      database
+        .query(
+          `INSERT INTO lazers_settings(scope,name,value,updated_at)
+           VALUES(?,?,?,?)
+           ON CONFLICT(scope,name) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
+        )
+        .run(
+          GLOBAL_SCOPE,
+          "decisionModel",
+          JSON.stringify({
+            kind: "external",
+            providerID: "lazers-native-decision",
+            modelID: "fixture",
+          }),
+          Date.now(),
+        )
+      fixture.provider.decisionRepliesEnabled = true
       prompts.set(bound.id, [
         () =>
           call(
@@ -120,6 +213,7 @@ test("only the bound Architect wakes for a settled review across a native restar
             { requestID: "start", action: "start", reviewID: review()!.id },
             "start",
           ),
+        () => ({ kind: "text", text: "The Architect read the durable review handoff." }),
       ])
       await client.session.prompt({
         sessionID: bound.id,
@@ -128,7 +222,7 @@ test("only the bound Architect wakes for a settled review across a native restar
       await client.experimental.session.wait({ sessionID: bound.id })
       await waitFor(() => auditorCalls === 1 || undefined, "Auditor's active native request")
       const round = review()!
-      expect(round.architect_session_id).toBe(bound.id)
+      expect(round.architect_session_id).toBe(planner.id)
       const phase = () =>
         database
           .query<{ phase: string; session_id: string }, [string]>(
@@ -199,6 +293,38 @@ test("only the bound Architect wakes for a settled review across a native restar
           {
             findings: [],
             fixes: [],
+            coverage: { selected: ["undeclared"], omitted: [], uncertain: [] },
+            checks: [],
+            finalCommit: plan.artifact,
+            concerns: [],
+          },
+          "incomplete-audit",
+        ),
+      )
+      await waitFor(() => auditorCalls === 2 || undefined, "Auditor reading its check failure")
+      const auditorPrompt = fixture.provider.requests
+        .filter(
+          (r) => r.agent === "auditor" && r.sessionID === round.session_id && r.kind === "primary",
+        )
+        .at(-1)
+      const initialAuditorPrompt = fixture.provider.requests.find(
+        (r) => r.agent === "auditor" && r.sessionID === workerSessionID && r.kind === "primary",
+      )
+      const auditorTaskID = resultOf(fixture.provider, TASK_TOOL).taskID!
+      expect(JSON.stringify(initialAuditorPrompt?.prompt)).toContain("Audit")
+      expect(JSON.stringify(initialAuditorPrompt?.prompt)).not.toContain("Implement task")
+      expect(JSON.stringify(auditorPrompt?.prompt)).toContain("Checks were not declared")
+      expect(JSON.stringify(auditorPrompt?.prompt)).not.toContain("Merge the final commit")
+      expect(review()?.state).toBe("running")
+      expect(phase()).toEqual({ phase: "audit", session_id: round.session_id })
+      await reconcile()
+      expect(wakes()).toEqual([])
+      correctedReport.settle(
+        call(
+          "lz-report-integration-review",
+          {
+            findings: [],
+            fixes: [],
             coverage: { selected: [], omitted: [], uncertain: [] },
             checks: [],
             finalCommit: plan.artifact,
@@ -207,14 +333,31 @@ test("only the bound Architect wakes for a settled review across a native restar
           "report",
         ),
       )
-      await waitFor(
-        () => auditorCalls === 2 || undefined,
-        "reported Auditor still in its native turn",
-      )
-      expect(review()?.state).toBe("reported")
+      await waitFor(() => auditorCalls === 3 || undefined, "Auditor self-evaluation packet request")
+      const packetReply = fixture.provider.toolExecutions
+        .filter((execution) => execution.tool === "lz-report-integration-review")
+        .at(-1)
+      expect(packetReply?.content).toContain("need-self-eval-packet")
+      expect(review()?.state).toBe("running")
       await reconcile()
       expect(wakes()).toEqual([])
-      expect(phase()).toEqual({ phase: "settling", session_id: round.session_id })
+      expect(phase()).toEqual({ phase: "audit", session_id: round.session_id })
+      // Restart while the Auditor owes its self-evaluation packet. The durable
+      // completion state must reissue that request to the same native session.
+      database
+        .query(
+          `INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume)
+        VALUES('legacy-health',?,?,'msg_legacy_health',?,'pending',1)`,
+        )
+        .run(
+          plan.id,
+          planner.id,
+          JSON.stringify({
+            status: "worker-health-check",
+            taskID: resultOf(fixture.provider, TASK_TOOL).taskID,
+            version: 1,
+          }),
+        )
       await lifecycle.restart()
       await waitFor(async () => {
         await client.agent.list({ location })
@@ -222,15 +365,67 @@ test("only the bound Architect wakes for a settled review across a native restar
       }, "restarted plugin registration")
       await reconcile()
       expect(wakes()).toEqual([])
+      await waitFor(() => auditorCalls === 4 || undefined, "Auditor packet after restart")
+      expect(wakes()).toEqual([])
+      const packetExecution = await waitFor(
+        () =>
+          fixture.provider.toolExecutions.find(
+            (execution) => execution.callID === "audit-self-evaluation-after-restart",
+          ) || undefined,
+        "Auditor packet tool execution",
+      )
+      expect(packetExecution.status, packetExecution.error).toBe("completed")
+      expect(packetExecution.content).toContain("passed")
+      await waitFor(
+        () => (fixture.provider.decisionRequests.length > 0 ? true : undefined),
+        "typed Jev decision request",
+      )
+      expect(fixture.provider.decisionRequests.length).toBeGreaterThan(0)
+      const settledReview = await waitFor(() => {
+        const current = review()
+        if (current?.state !== "reported" || !current.report_json || !current.completion_json)
+          return undefined
+        return current
+      }, "persisted settled Auditor review")
+      expect(settledReview.final_commit).toBe(plan.artifact)
+      expect(JSON.parse(settledReview.report_json!).finalCommit).toBe(plan.artifact)
+      expect(JSON.parse(settledReview.report_json!).findings).toEqual([])
+      expect(JSON.parse(settledReview.completion_json!)).toMatchObject({
+        routeState: "passed",
+        packet: selfEvaluationPacket,
+      })
       expect(phase()).toEqual({ phase: "settling", session_id: round.session_id })
-      endTurn.settle(finished)
+      expect(
+        database.query("SELECT state FROM runner_outbox WHERE id='legacy-health'").get(),
+      ).toEqual({ state: "superseded" })
       await client.experimental.session.wait({ sessionID: round.session_id })
       await reconcile()
       await waitFor(() => wakes().length || undefined, "bound Architect decision")
-      await client.experimental.session.wait({ sessionID: bound.id })
+      await client.experimental.session.wait({ sessionID: planner.id })
       await reconcile()
-      expect(wakes()).toEqual([bound.id])
-      expect(phase()).toEqual({ phase: "decision", session_id: bound.id })
+      expect([...new Set(wakes())]).toEqual([planner.id])
+      expect(wakes()).not.toContain(bound.id)
+      expect(phase()).toEqual({ phase: "decision", session_id: planner.id })
+      const handoffRead = fixture.provider.toolExecutions.find(
+        (execution) => execution.callID === "architect-read-handoff",
+      )
+      expect(handoffRead?.sessionID).toBe(planner.id)
+      expect(handoffRead?.status, handoffRead?.error).toBe("completed")
+      expect(handoffRead?.content).toContain(auditorTaskID)
+      expect(handoffRead?.content).toContain("binding")
+      expect(handoffRead?.content).toContain("nextDuty")
+      expect(handoffRead?.content).toContain("acceptedResult")
+      const architectDecisionRequest = fixture.provider.requests
+        .filter((request) => request.sessionID === planner.id && request.kind === "primary")
+        .at(-1)
+      const architectDecisionPrompt = JSON.stringify(architectDecisionRequest?.prompt)
+      expect(architectDecisionPrompt).toContain(auditorTaskID)
+      expect(architectDecisionPrompt).toContain("integration-review")
+      expect(architectDecisionPrompt).toContain("Auditor")
+      expect(architectDecisionPrompt).toContain(round.id)
+      expect(architectDecisionPrompt).toContain(plan.artifact)
+      expect(architectDecisionPrompt).toContain(selfEvaluationPacket.recommendations)
+      expect(architectDecisionPrompt).toContain(`Architect for decisions: ${planner.id}`)
       const nativeSessions = await client.session.list({ limit: 100 })
       expect(
         nativeSessions.data
@@ -239,13 +434,19 @@ test("only the bound Architect wakes for a settled review across a native restar
           .sort(),
       ).toEqual([planner.id, bound.id].sort())
       expect(
-        (await client.message.list({ sessionID: bound.id, limit: 40 })).data.filter(
+        (await client.message.list({ sessionID: planner.id, limit: 40 })).data.filter(
           (m) => m.type === "synthetic" && m.metadata?.lazersStatus === "integration-review",
         ),
       ).toHaveLength(1)
+      if (!workerSessionID) throw new Error("The native Auditor session was not recorded")
+      const workerSession = await client.session.get({ sessionID: workerSessionID })
+      const workerReceipt = `${workerSession.location.directory}/${RECEIPT_PATH}`
+      expect(existsSync(workerReceipt)).toBe(true)
+      rmSync(workerReceipt)
     } finally {
+      correctedReport.settle(finished)
       auditorReport.settle(finished)
-      endTurn.settle(finished)
+      packetRequest.settle(finished)
       Date.now = realNow
       database.close()
     }

@@ -4,11 +4,13 @@ import { retireOutboxLifecycle } from "./retire-gates.ts"
 import {
   architectBacklog,
   countArchitectContact,
+  deliverPendingOutcomes,
   drive,
   fixture,
   handOverPlan,
   outboxStates,
   prepareIdleArchitect,
+  reopenRuntime,
   runPlan,
   transitions,
   withoutDraft,
@@ -54,15 +56,36 @@ test("a draft that was never explicitly drafted is admitted by the scheduler", a
   expect(f.store.plan(planID)!.state).not.toBe("draft")
 })
 
-test("any live Architect of the project may command a plan and is adopted as owner", async () => {
+test("any live Architect of the project may command a plan without changing its owner", async () => {
   const f = fixture()
   const planID = f.receipt.planID
   f.sessions.set("successor", { ...structuredClone(f.sessions.get("owner")!), id: "successor" })
   await f.runtime.command({ requestID: "run-by-successor", planID, action: "run" }, "successor")
   const plan = f.store.plan(planID)!
-  expect(plan.owner).toBe("successor")
+  expect(plan.owner).toBe("owner")
   expect(plan.state).toBe("running")
-  expect(f.store.latestTransition(planID, null, "OWNER_ADOPTED")).toBeDefined()
+  expect(f.store.latestTransition(planID, null, "OWNER_ADOPTED")).toBeUndefined()
+  await expect(
+    f.runtime.command(
+      { requestID: "rejected-by-successor", planID, action: "schedule" },
+      "successor",
+    ),
+  ).rejects.toThrow("Scheduling changes require a reason")
+  expect(f.store.plan(planID)!.owner).toBe("owner")
+  expect(f.store.latestTransition(planID, null, "OWNER_ADOPTED")).toBeUndefined()
+  await f.runtime.command(
+    {
+      requestID: "pause-by-successor",
+      planID,
+      action: "pause",
+      reason: "A live Architect may pause another Architect's plan",
+    },
+    "successor",
+  )
+  expect(f.store.dispatchPause(planID)).toMatchObject({
+    reason: "A live Architect may pause another Architect's plan",
+  })
+  expect(f.store.plan(planID)!.owner).toBe("owner")
   await expect(
     f.runtime.command(
       {
@@ -74,6 +97,8 @@ test("any live Architect of the project may command a plan and is adopted as own
       "not-a-session",
     ),
   ).rejects.toThrow("live Architect session")
+  expect(f.store.plan(planID)!.owner).toBe("owner")
+  expect(f.store.latestTransition(planID, null, "OWNER_ADOPTED")).toBeUndefined()
 })
 
 test("a missing owner is replaced by a fresh Architect and the routing reason is recorded", async () => {
@@ -151,7 +176,7 @@ test("an adopted session that disappears gets a new binding and first ask withou
   expect(f.notifications).toHaveLength(sentBeforeCoalescing)
   control!.compaction = "completed"
   await f.runtime.tick()
-  expect(f.notifications.at(-1)?.text).toContain("LAZERS fresh Architect stream")
+  expect(f.notifications.at(-1)?.text).toContain("LAZERS Architect context reset")
   expect(f.notifications.at(-1)?.text).toContain(taskID)
   expect(compacted).toEqual([retained])
   queue("return", retained, "takeover-continued")
@@ -255,7 +280,7 @@ test("while Architect contact is paused a missing owner is not replaced, and wor
   expect(spy.created.length).toBe(1)
 })
 
-test("while Architect contact is paused a cold large Architect is not renewed", async () => {
+test("while Architect contact is paused a cold large Architect is not renewed without new work", async () => {
   const now = 1_700_000_000_000
   const f = fixture({
     delayed: true,
@@ -272,8 +297,8 @@ test("while Architect contact is paused a cold large Architect is not renewed", 
   expect(spy.created).toEqual([])
   f.store.setArchitectContact("enabled", "")
   await f.runtime.tick()
-  expect(f.store.architectRenewalForPlan(f.receipt.planID)?.state).toBe("committed")
-  expect(spy.created.length).toBe(1)
+  expect(f.store.architectRenewalForPlan(f.receipt.planID)).toBeNull()
+  expect(spy.created).toEqual([])
 })
 
 test("while Architect contact is paused notices stay queued and deliver after unpause", async () => {
@@ -489,99 +514,6 @@ test("queued outcomes follow an archived Architect to its replacement as one not
   expect(rows.every((row) => row.session_id === owner)).toBe(true)
 })
 
-test("independent task outcomes in one plan use distinct Architect streams", async () => {
-  const now = 2_000_000_500_000
-  const f = fixture({
-    independent: true,
-    delayed: true,
-    now: () => now,
-    taskFiles: [
-      { name: "a", path: "a.txt" },
-      { name: "b", path: "b.txt" },
-    ],
-  })
-  const plan = f.store.plan(f.receipt.planID)!
-  f.sessions.get("owner")!.activityAt = now - 10 * 60_000
-  for (const [suffix, task, artifact] of [
-    ["a", f.tasks[0]!, "artifact-a"],
-    ["b", f.tasks[1]!, "artifact-b"],
-  ] as const)
-    f.store.atomic((db) =>
-      db
-        .query(
-          "INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume,metadata,receipt) VALUES(?,?,?,?,?,'pending',1,?,NULL)",
-        )
-        .run(
-          `task-outcome-${suffix}`,
-          plan.id,
-          "owner",
-          `task-outcome-${suffix}-message`,
-          JSON.stringify({
-            planID: plan.id,
-            version: plan.version,
-            status: "task-accepted",
-            taskID: task.id,
-            artifact,
-          }),
-          JSON.stringify({ lazersKind: "runner-outcome" }),
-        ),
-    )
-  await f.runtime.tick()
-  const fresh = f.notifications.filter((notice) =>
-    notice.text.startsWith("LAZERS fresh Architect stream"),
-  )
-  expect(new Set(fresh.map((notice) => notice.sessionID)).size).toBe(2)
-  expect(fresh.some((notice) => notice.text.includes("Write a.txt"))).toBe(true)
-  expect(fresh.some((notice) => notice.text.includes("Write b.txt"))).toBe(true)
-})
-
-test("dependent task outcomes reuse the same Architect stream", async () => {
-  const now = 2_000_000_510_000
-  const f = fixture({
-    delayed: true,
-    now: () => now,
-    taskFiles: [
-      { name: "a", path: "a.txt" },
-      { name: "b", path: "b.txt" },
-    ],
-  })
-  const plan = f.store.plan(f.receipt.planID)!
-  f.sessions.get("owner")!.activityAt = now - 10 * 60_000
-  const addOutcome = (suffix: string, task: (typeof f.tasks)[number], artifact: string) =>
-    f.store.atomic((db) =>
-      db
-        .query(
-          "INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume,metadata,receipt) VALUES(?,?,?,?,?,'pending',1,?,NULL)",
-        )
-        .run(
-          `dependent-outcome-${suffix}`,
-          plan.id,
-          "owner",
-          `dependent-outcome-${suffix}-message`,
-          JSON.stringify({
-            planID: plan.id,
-            version: plan.version,
-            status: "task-accepted",
-            taskID: task.id,
-            artifact,
-          }),
-          JSON.stringify({ lazersKind: "runner-outcome" }),
-        ),
-    )
-  addOutcome("a", f.tasks[0]!, "artifact-a")
-  await f.runtime.tick()
-  const first = f.notifications.find((notice) =>
-    notice.text.startsWith("LAZERS fresh Architect stream"),
-  )!
-  addOutcome("b", f.tasks[1]!, "artifact-b")
-  await f.runtime.tick()
-  const fresh = f.notifications.filter((notice) =>
-    notice.text.startsWith("LAZERS fresh Architect stream"),
-  )
-  expect(fresh).toHaveLength(2)
-  expect(fresh[1]!.sessionID).toBe(first.sessionID)
-})
-
 test("an interrupted worker resumes without an Architect command", async () => {
   const f = fixture({
     autoResume: true,
@@ -610,6 +542,47 @@ test("an interrupted worker resumes without an Architect command", async () => {
   })
   await f.runtime.tick()
   expect(f.store.attempts(planID)[0]!.state).toBe("running")
+})
+
+test("a completed turn that races an interruption marker settles without a duplicate prompt", async () => {
+  const f = fixture({
+    autoResume: true,
+    delayed: true,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  await runPlan(f)
+  await f.runtime.tick()
+  const planID = f.receipt.planID
+  const attempt = f.store.attempts(planID)[0]!
+  const worker = f.sessions.get(attempt.session_id)!
+  worker.busy = false
+  worker.outcome = "interrupted"
+  worker.turn = { inputID: attempt.message_id, state: "interrupted" }
+
+  const originalSession = f.host.session
+  let reads = 0
+  f.host.session = async (sessionID, options) => {
+    const current = await originalSession(sessionID, options)
+    if (sessionID !== attempt.session_id || !current) return current
+    reads++
+    if (reads <= 2) return current
+    return {
+      ...current,
+      outcome: "succeeded",
+      turn: { inputID: attempt.message_id, state: "completed" },
+    }
+  }
+  await f.runtime.tick()
+
+  expect(f.store.plan(planID)?.state).toBe("running")
+  expect(transitions(f, planID, "WORKER_AUTO_RESUME_ATTEMPTED")).toHaveLength(0)
+  expect(f.store.latestTransition(planID, attempt.task_id, "WORKER_AUTO_RESUMED")).toMatchObject({
+    attemptID: attempt.id,
+    status: "already-settled",
+  })
+  expect(
+    f.store.latestTransition(planID, attempt.task_id, "WORKER_AUTO_RESUME_REFUSED"),
+  ).toBeUndefined()
 })
 
 // Live LZ-216: three "resumed" rows were recorded while every resume command was refused and the
@@ -700,6 +673,47 @@ test("a send that fails stays pending, is recorded once, and asks to be retried"
   expect(await deliver()).toBe(true)
   expect(outboxStates(f).find((row) => row.state === "pending")!.n).toBe(1)
   expect(transitions(f, ids[0]!, "OUTCOME_DELIVERY_FAILED")).toHaveLength(1)
+})
+
+test("a consumed batch covers exactly its original notices after restart and reassignment", async () => {
+  const f = fixture()
+  const { ids, emit, deliver } = architectBacklog(f, 3)
+  const [first, second, third] = ids as [string, string, string]
+  handOverPlan(f, first)
+  for (const id of ids) emit(id, { status: "blocked", reason: id })
+  const notify = f.host.notify
+  const inbox = f.host.outcomeInbox!
+  let admitted = false
+  f.host.notify = async (input) => {
+    if (input.sessionID === "owner") {
+      await notify(input)
+      admitted = true
+    }
+    throw new Error("Transport disconnected")
+  }
+  f.host.outcomeInbox = async (id) => {
+    if (admitted && id === "owner") throw new Error("Offline")
+    return inbox(id)
+  }
+  expect(await deliver()).toBe(true)
+  const batch = f.inbox.get("owner")![0]!
+  f.sessions
+    .get("owner")!
+    .messages.push({ id: batch.id, type: "synthetic", metadata: batch.metadata, text: "" })
+  f.inbox.delete("owner")
+  f.store.updatePlanOwner(first, "owner-2", "owner")
+  const reopened = reopenRuntime(f)
+  f.host.notify = notify
+  f.host.outcomeInbox = inbox
+  expect(await deliverPendingOutcomes(reopened)).toBe(true)
+  expect(reopened.store.outboxForDelivery().map((row) => row.plan_id)).toEqual([first])
+  await deliverPendingOutcomes(reopened)
+  expect(f.notifications.map((row) => row.sessionID)).toEqual(["owner", "owner"])
+  expect(f.notifications[0]!.text).toContain(second)
+  expect(f.notifications[0]!.text).toContain(third)
+  expect(f.notifications[0]!.text).not.toContain(first)
+  expect(f.notifications[1]!.text).toContain(first)
+  expect(reopened.store.outboxForDelivery()).toHaveLength(0)
 })
 
 test("a transient failure before delivery asks for a retry and preserves the notice", async () => {

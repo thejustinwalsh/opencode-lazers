@@ -23,11 +23,14 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { validProposal } from "../../test/proposal.ts"
 import { TaskRepository } from "../storage.ts"
+import { fingerprintStrings } from "../identity.ts"
 import { git } from "./artifacts.ts"
 import { sameNativeModel } from "./model-route.ts"
+import { agentRouteReader, architectSessionModel } from "../models/agent-route-apply.ts"
 import type { HostSession, RunnerHost } from "./host.ts"
 import { UNCERTAIN_EFFECT_RECEIPT_SCHEMA } from "./startup-recovery.ts"
 import { TaskRuntime as ProductionTaskRuntime } from "./runtime.ts"
+import type { PublicationHost } from "./publication/service.ts"
 import type { FallowReview } from "./fallow-check.ts"
 import type { AuditorReport } from "./auditor-report.ts"
 import type { FallowReviewResult } from "../audit/review.ts"
@@ -159,7 +162,7 @@ export function fixture(
     missingEvidence?: boolean
     outside?: boolean
     /** Extra files the worker writes (null deletes); `attempt` limits one attempt number. */
-    writes?: { path: string; content: string | null; attempt?: number }[]
+    writes?: { path: string; content: string | null; attempt?: number; turn?: number }[]
     createScope?: { path: string; purpose: string }[]
     protectedScope?: string[]
     shared?: boolean
@@ -175,6 +178,7 @@ export function fixture(
     delayed?: boolean
     wrongFirstA?: boolean
     allowScopeOverlap?: boolean
+    reviewedParents?: [number, number][]
     taskFiles?: { name: string; path: string; scope?: string[] }[]
     requireVerifierPreparation?: boolean
     loseWorktreeResponse?: boolean | "empty-error"
@@ -183,6 +187,7 @@ export function fixture(
     compactionHost?: Pick<RunnerHost, "requestCompaction" | "message">
     architectPromptHook?: boolean
     wakeScheduler?: () => void
+    publicationHost?: PublicationHost
     now?: () => number
     workerNoProgressWindowMs?: number
     cancelIdleWaitMs?: number
@@ -453,8 +458,9 @@ export function fixture(
       const path = info.path
       if (path === "b.txt" && !options.independent && !options.taskFiles)
         expect(readFileSync(join(session.directory, "a.txt"), "utf8")).toBe("a")
-      const wrongFirstB = options.wrongFirstB && path === "b.txt" && assigned.number === 1
-      const wrongFirstA = options.wrongFirstA && info.name === "a" && assigned.number === 1
+      const firstTurn = assigned.number === 1 && session.messages.length === 1
+      const wrongFirstB = options.wrongFirstB && path === "b.txt" && firstTurn
+      const wrongFirstA = options.wrongFirstA && info.name === "a" && firstTurn
       if (wrongFirstB) {
         session.tokens = 65941
         session.tools = 17
@@ -465,6 +471,11 @@ export function fixture(
       if (options.outside) writeFileSync(join(session.directory, "escape.txt"), "bad")
       for (const write of options.writes ?? []) {
         if (write.attempt !== undefined && write.attempt !== assigned.number) continue
+        if (
+          write.turn !== undefined &&
+          write.turn !== session.messages.filter((m) => m.id.startsWith("msg_")).length
+        )
+          continue
         const target = join(session.directory, write.path)
         if (write.content === null) rmSync(target, { force: true })
         else {
@@ -676,6 +687,7 @@ export function fixture(
     ...(options.auditorReportRun ? { auditorReportRun: options.auditorReportRun } : {}),
     architectPromptHook: options.architectPromptHook,
     wakeScheduler: options.wakeScheduler,
+    publicationHost: options.publicationHost,
     ...(options.verificationTimeoutDefaults === undefined
       ? {}
       : { verificationTimeoutDefaults: options.verificationTimeoutDefaults }),
@@ -706,6 +718,7 @@ export function fixture(
     config: {
       requestID?: string
       dependencies?: [number, number][]
+      reviewedParents?: [number, number][]
       allowScopeOverlap?: boolean
     } = {},
   ) => {
@@ -730,6 +743,11 @@ export function fixture(
       dependencies: dependencies.map(([prerequisite, successor]) => ({
         prerequisite: selected[prerequisite]!.id,
         successor: selected[successor]!.id,
+        ...((config.reviewedParents ?? options.reviewedParents ?? []).some(
+          ([parent, child]) => parent === prerequisite && child === successor,
+        )
+          ? { reviewedParent: true }
+          : {}),
       })),
       integrationOrder: selected.map((task) => task.id),
       verification: [
@@ -777,7 +795,10 @@ export function fixture(
         : {}),
     }
   }
-  const input = inputFor(tasks, { allowScopeOverlap: options.allowScopeOverlap })
+  const input = inputFor(tasks, {
+    allowScopeOverlap: options.allowScopeOverlap,
+    reviewedParents: options.reviewedParents,
+  })
   const receipt = options.startOnly ? undefined : store.submit(input, "owner")
   cleanup.push(async () => {
     await runtime.stop()
@@ -810,6 +831,8 @@ export function fixture(
     notifications,
     instructions,
     host,
+    publicationHost: options.publicationHost,
+    now: options.now,
     inbox,
     runtime,
     auditor,
@@ -1114,6 +1137,8 @@ export function reopenRuntime(
     autoResumeInterrupted: false,
     verificationTimeoutDefaults,
     wakeScheduler,
+    publicationHost: f.publicationHost,
+    now: f.now,
   })
   cleanup.unshift(async () => {
     await runtime.stop()
@@ -2141,6 +2166,88 @@ export async function prepareIdleArchitect(
   return f.store.attempts(f.receipt.planID)[0]!
 }
 
+/**
+ * Seed an already-started pre-single-owner renewal for recovery tests. Ordinary cold routing must
+ * not create this operation; tests that exercise its durable recovery call this helper explicitly.
+ */
+export async function seedLegacyArchitectRenewal(
+  f: ReturnType<typeof fixture>,
+  now: number,
+  idleFor: number,
+) {
+  const attempt = await prepareIdleArchitect(f, now, idleFor, false)
+  const plan = f.store.plan(f.receipt.planID)!
+  const owner = f.sessions.get(plan.owner)!
+  const continuity = f.store.architectContinuity(owner.id)
+  if (!continuity) throw new Error("Could not seed legacy Architect renewal without continuity")
+  const coverage = f.store.architectContinuityCoverage(owner.id)
+  const coverageSummary = fingerprintStrings(coverage)
+  const renewalID = crypto.randomUUID()
+  const successorSessionID = `ses_${crypto.randomUUID().replaceAll("-", "")}`
+  const model = JSON.stringify(
+    architectSessionModel(agentRouteReader(f.repository)("architect"), owner.model),
+  )
+  f.store.atomic((db) => {
+    const plans = db
+      .query<{ id: string }, [string, string]>(
+        "SELECT id FROM runner_plans WHERE project_directory=? AND owner=? ORDER BY rowid",
+      )
+      .all(f.root, owner.id)
+    db.query(
+      `INSERT INTO runner_architect_renewals(
+        id,anchor_plan_id,previous_session_id,successor_session_id,directory,model,idle_at,
+        generation,state,handoff_message_id,handoff_outbox_id,input_message_id,error,continuity_json,
+        started_at,coverage_count,coverage_fingerprint
+      ) VALUES(?,?,?,?,?,?,?,?,'creating',?,NULL,NULL,NULL,?,?,?,?)`,
+    ).run(
+      renewalID,
+      plan.id,
+      owner.id,
+      successorSessionID,
+      owner.directory,
+      model,
+      owner.idleAt ?? now - idleFor,
+      1,
+      `legacy-renewal-${plan.id}`,
+      JSON.stringify({
+        revision: continuity.revision,
+        decisions: JSON.parse(continuity.decisions) as string[],
+        unresolvedQuestions: JSON.parse(continuity.unresolved_questions) as string[],
+      }),
+      now,
+      coverageSummary.count,
+      coverageSummary.fingerprint,
+    )
+    db.query(
+      `INSERT INTO runner_architect_sources(
+        session_id,renewal_id,anchor_plan_id,scan_cursor,scan_sweep,revision,state,updated_at
+      ) VALUES(?,?,?,NULL,0,0,'preparing',?)`,
+    ).run(owner.id, renewalID, plan.id, now)
+    db.query(
+      "UPDATE runner_architect_inputs SET renewal_id=COALESCE(renewal_id,?) WHERE session_id=?",
+    ).run(renewalID, owner.id)
+    const copyCoverage = db.query(
+      `INSERT INTO runner_architect_renewal_coverage(renewal_id,session_id,message_id)
+       SELECT ?,session_id,message_id FROM runner_architect_continuity_inputs
+       WHERE project_directory=? AND session_id=? AND continuity_revision=?`,
+    )
+    copyCoverage.run(renewalID, f.root, owner.id, continuity.revision)
+    for (const item of plans) {
+      const continuation = db
+        .query<Record<string, unknown>, [string]>(
+          "SELECT * FROM runner_continuations WHERE plan_id=?",
+        )
+        .get(item.id)
+      db.query(
+        "INSERT INTO runner_architect_renewal_plans(renewal_id,plan_id,prior_continuation,transferred) VALUES(?,?,?,0)",
+      ).run(renewalID, item.id, continuation ? JSON.stringify(continuation) : null)
+    }
+  })
+  const renewal = f.store.architectRenewal(renewalID)
+  if (!renewal) throw new Error("Could not seed legacy Architect renewal")
+  return { attempt, renewal }
+}
+
 let architectNotices = 0
 /** A new pending notice for the fixture plan's Architect, as a fresh hold would queue. */
 export function queueArchitectNotice(f: ReturnType<typeof fixture>, planID = f.receipt.planID) {
@@ -2187,13 +2294,15 @@ export function architectBacklog(f: ReturnType<typeof fixture>, size: number) {
         outcome(id: string, payload: unknown, resume: boolean): void
       }
     ).outcome(planID, payload, true)
-  const deliver = async () => {
-    const fence = f.store.claim(f.runtime.owner)!
-    return (
-      f.runtime as unknown as { outcomeDelivery: { deliver(fence: number): Promise<boolean> } }
-    ).outcomeDelivery.deliver(fence)
-  }
-  return { ids, emit, deliver }
+  return { ids, emit, deliver: () => deliverPendingOutcomes(f) }
+}
+
+export async function deliverPendingOutcomes(f: { store: RunnerStore; runtime: TaskRuntime }) {
+  const fence = f.store.claim(f.runtime.owner)
+  if (fence === null) throw new Error("Another scheduler owns the fixture lease")
+  return (
+    f.runtime as unknown as { outcomeDelivery: { deliver(fence: number): Promise<boolean> } }
+  ).outcomeDelivery.deliver(fence)
 }
 
 export function handOverPlan(f: ReturnType<typeof fixture>, planID: string) {

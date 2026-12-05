@@ -3,6 +3,7 @@ import fallowSuppressions from "./fallow-suppressions.md" with { type: "text" }
 import integrationReview from "./integration-review.md" with { type: "text" }
 import planningBrainstorm from "./planning-brainstorm.md" with { type: "text" }
 import planningDraft from "./planning-draft.md" with { type: "text" }
+import planningGithub from "./planning-github.md" with { type: "text" }
 import planningResolve from "./planning-resolve.md" with { type: "text" }
 import planningShow from "./planning-show.md" with { type: "text" }
 import projectSetup from "./project-setup.md" with { type: "text" }
@@ -27,6 +28,7 @@ export const runbooks = {
   "integration-review": integrationReview,
   "planning-brainstorm": planningBrainstorm,
   "planning-draft": planningDraft,
+  "planning-github": planningGithub,
   "planning-resolve": planningResolve,
   "planning-show": planningShow,
   "project-setup": projectSetup,

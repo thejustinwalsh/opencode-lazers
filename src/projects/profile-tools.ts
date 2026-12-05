@@ -19,6 +19,7 @@ import { profileViewOf } from "./rpc.ts"
 import { projectForDirectory } from "./registry.ts"
 import { projectKeyOfDirectory } from "./settings.ts"
 import { toolchainFacts } from "./toolchains.ts"
+import { inspectHostCapabilities, type HostCapabilities } from "./host-capability.ts"
 import {
   readProjectAgentSupplement,
   writeProjectAgentSupplement,
@@ -77,7 +78,11 @@ const runningByProject = new WeakMap<TaskRepository, Set<RunningProof>>()
 export function registerProfileTools(
   ctx: Pick<Plugin.Context, "tool" | "permission" | "location">,
   repository: TaskRepository,
-  deps: { workspace: ProofWorkspace; dataDirectory: string },
+  deps: {
+    workspace: ProofWorkspace
+    dataDirectory: string
+    hostCapabilities?: (directory: string, remote?: string) => Promise<HostCapabilities>
+  },
 ) {
   const running = runningByProject.get(repository) ?? new Set<RunningProof>()
   runningByProject.set(repository, running)
@@ -85,9 +90,16 @@ export function registerProfileTools(
     editor.add({
       name: "lz-project-profile",
       description:
-        "Show or set this project's verification profile. Mode show returns the active profile and any running proof's current step and latest output. Mode set validates the profile, proves its commands in a separate worktree and saves their results. Use proofTargets to prove a test command with a small sample. Mode guide returns the setup runbook. For set or agent-instructions, agentInstructions supplies project-specific defaults for unset agent supplements.",
+        "Show, diagnose or set this project's verification profile. Mode show returns the active profile and any running proof's current step and latest output. Mode doctor probes Git, gh, authentication and the selected repository in the OpenCode service environment, reporting local-only and retryable outcomes. Mode set validates the profile, proves its commands in a separate worktree and saves their results. Use proofTargets to prove a test command with a small sample. Mode guide returns the setup runbook. For set or agent-instructions, agentInstructions supplies project-specific defaults for unset agent supplements.",
       input: z.strictObject({
-        mode: z.enum(["show", "guide", "set", "propose", "agent-instructions"]).default("show"),
+        mode: z
+          .enum(["show", "guide", "doctor", "set", "propose", "agent-instructions"])
+          .default("show"),
+        remote: z
+          .string()
+          .regex(/^[\w][\w./-]*$/)
+          .optional()
+          .describe("The Git remote to inspect in doctor mode, such as github or upstream."),
         profile: z.unknown().optional().describe("the profile JSON, for set"),
         reason: z.string().min(1).max(2000).optional().describe("why, for set"),
         agentInstructions: setupAgentInstructions
@@ -120,6 +132,13 @@ export function registerProfileTools(
                   })
                   if (input.mode === "guide") return reply({ guidance: runbook("project-setup") })
                   const directory = repository.projectDirectory
+                  if (input.mode === "doctor")
+                    return reply({
+                      host: await (
+                        deps.hostCapabilities ??
+                        ((path, remote) => inspectHostCapabilities(path, { remote }))
+                      )(directory, input.remote),
+                    })
                   const key = projectKeyOfDirectory(repository, directory)
                   if (!key) return reply({ refused: "PROJECT_NOT_REGISTERED" })
                   if (input.mode === "agent-instructions")

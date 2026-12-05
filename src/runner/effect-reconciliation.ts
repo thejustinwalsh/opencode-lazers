@@ -1,3 +1,4 @@
+import { rebindCompletionRoute, stagedCompletion } from "./task-completion.ts"
 import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { finishWorktreeBranch } from "./plan-workspace/worktree-branch.ts"
 import { gitAsync, worktreeListPorcelain } from "./artifacts.ts"
@@ -14,6 +15,9 @@ import type { WorkerInstruction } from "./host.ts"
 import { hostMessageByID } from "./host-reads.ts"
 import { nativeWorktreeFailureFromReceipt } from "./startup-recovery.ts"
 import { forgetVerificationActivity, verificationActivityKey } from "./verification-activities.ts"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
+import { sameNativeModel } from "./model-route.ts"
+import { attemptModel } from "./attempt-model.ts"
 import type { CheckActivities } from "./check-activities.ts"
 import type { EffectRow } from "./store.ts"
 import type { VerificationReview } from "./verification-review.ts"
@@ -345,7 +349,7 @@ export class EffectReconciliation {
         "Worker prompt target is not the exact assigned session and route",
       ].includes(JSON.parse(effect.receipt ?? "{}").error)
     ) {
-      this.store.fenced(this.owner, fence, (db) => {
+      this.store.fencedAtomic(this.owner, fence, (db) => {
         const replacementMessageID = messageID()
         db.query(
           "UPDATE runner_effects SET state=lz_runner_transition('effect',state,'failed'),receipt=? WHERE id=?",
@@ -356,10 +360,21 @@ export class EffectReconciliation {
           }),
           effect.id,
         )
+        const attempt = this.store.attempt(effect.attempt_id!)
+        if (!attempt || attempt.message_id !== payload.messageID) return
         db.query("UPDATE runner_attempts SET message_id=? WHERE id=?").run(
           replacementMessageID,
-          effect.attempt_id!,
+          attempt.id,
         )
+        if (stagedCompletion(attempt))
+          rebindCompletionRoute(
+            db,
+            attempt.id,
+            attempt.message_id,
+            replacementMessageID,
+            attempt.message_id,
+            replacementMessageID,
+          )
         this.store.record(effect.plan_id, effect.task_id, "PROMPT_NOT_DISPATCHED", {
           effectID: effect.id,
           attemptID: effect.attempt_id,
@@ -404,6 +419,13 @@ export class EffectReconciliation {
       (session.pendingPermissions ?? 0) > 0 ||
       (session.pendingForms ?? 0) > 0 ||
       session.projectID !== this.projectID ||
+      session.directory !== attempt.workspace ||
+      !matchesAttemptWorkerAgent(
+        session.agent,
+        attempt.policy,
+        this.store.plan(effect.plan_id)?.body,
+      ) ||
+      !sameNativeModel(session.model, attemptModel(this.store, attempt)) ||
       session.metadata?.lazersAttemptID !== attempt.id
     )
       return false

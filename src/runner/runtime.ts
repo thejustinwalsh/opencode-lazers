@@ -1,3 +1,39 @@
+import type { Database } from "bun:sqlite"
+import { lifecycleTransition } from "./lifecycle-machines.ts"
+import {
+  finishedSubmissionInput,
+  assignedSubmissionInput,
+  awaitSubmissionChecks,
+  rebindCompletionRoute,
+  outstandingResult,
+  alreadyReminded,
+  missingResultReason,
+  remindMissingResult,
+  checkingInput,
+  completionRow,
+  completionAssignment,
+  completionContracts,
+  observeCompletion,
+  submissionReply,
+  stagedCompletion,
+  completionRole,
+  type CompletionTool,
+} from "./task-completion.ts"
+import { finalizeCommit } from "./commit-handoff-finalize.ts"
+import {
+  type CommitHandoffRecord,
+  readCommitHandoff,
+  updateCommitHandoff,
+} from "./commit-handoff-store.ts"
+import { selectionStillCurrent } from "./commit-selection.ts"
+import { SelfEvaluationPacket } from "./completion-packet.ts"
+import { completionCallReply, recordCompletionReply } from "./completion-replay.ts"
+import {
+  completionActorID,
+  recordCompletionTransition,
+  type CompletionTransitionState,
+} from "./completion-transition.ts"
+import { advanceRoutedCompletion, type RoutedCompletionEvent } from "./routed-completion.ts"
 import { section, sectionAsync } from "../diagnostics/stall-probe.ts"
 import { ArchivedSessionError } from "../session-archived.ts"
 import { terminalPlanStates as terminal } from "./plan-control.ts"
@@ -77,9 +113,9 @@ import {
   planWorkspaceDirectory,
   physicalWorkspaceKey,
 } from "./plan-workspace/binding.ts"
-import { gitAsync } from "./artifacts.ts"
+import { artifactUnchanged, gitAsync } from "./artifacts.ts"
 
-import type { PlanRow } from "./store.ts"
+import type { PlanRow, PlanSubmitCommit } from "./store.ts"
 import { RunnerStore } from "./store.ts"
 
 import {
@@ -100,6 +136,7 @@ import { sharedScheduler } from "./scheduler-coordinator.ts"
 
 import { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import { IntegrationReviewExecution } from "./integration-review/execution.ts"
+import type { CompletionJevJudge } from "./completion-jev.ts"
 
 import { activeRetainedVerifications } from "./retained-verification/store.ts"
 import {
@@ -112,10 +149,13 @@ import type { VerificationActivity } from "./verification-activities.ts"
 
 import type { RetainedDependencyInstaller } from "./retained-verification/isolation.ts"
 import { RuntimeOperations } from "./runtime-operations.ts"
+import { PublicationService, type PublicationHost } from "./publication/service.ts"
+import { installPublication } from "./publication/store.ts"
 
 // Recheck external/native facts periodically, but don't repeat full safety
 // observations on every ordinary scheduler tick when durable facts are stable.
 export type TaskRuntimeOptions = {
+  completionFailureLimit?: RuntimeCore["completionFailureLimit"]
   gambitRepairGuidance?: RuntimeCore["gambitRepairGuidance"]
   delegatedAgentProjectKey?: string | Promise<string>
   /** Deprecated alias of `architectCacheWindowMs`. */
@@ -156,6 +196,7 @@ export type TaskRuntimeOptions = {
     phase: "task"
     checkID: string
   }) => Promise<void>
+  publicationHost?: PublicationHost
 }
 
 /** A plan reconcile longer than this leaves a PLAN_STEP_SLOW record naming where the time went. */
@@ -185,6 +226,7 @@ export class TaskRuntime {
   private readonly worktreeCleanup: WorktreeCleanup
   private readonly adoptionExecution: AdoptionExecution
   private readonly retainedVerificationExecution: RetainedVerificationExecution
+  private readonly publication?: PublicationService
   readonly owner = crypto.randomUUID()
   readonly progress: ProgressRecorder
   private readonly core: RuntimeCore
@@ -218,6 +260,8 @@ export class TaskRuntime {
   private readonly repairRecords: RetainedRepairRecords
   private running = false
   private stopped = false
+  private readonly pendingCompletionJudgments = new Map<string, Promise<unknown>>()
+  private completionJevJudge: CompletionJevJudge | undefined
   /** Start and plan submission cross awaits; `stop()` waits for them before the store closes. */
   private readonly operations = new RuntimeOperations(() => this.stopped)
   private tickRequested = false
@@ -295,6 +339,15 @@ export class TaskRuntime {
     this.architectPromptHook = options.architectPromptHook ?? false
     this.requestTick = options.requestTick ?? (() => this.tick())
     this.wakeScheduler = options.wakeScheduler
+    installPublication(store.repository)
+    if (options.publicationHost) {
+      this.publication = new PublicationService({
+        repository: store.repository,
+        host: options.publicationHost,
+        now: this.now,
+        wake: (at) => this.wakeScheduler?.(Math.max(0, at - this.now())),
+      })
+    }
     this.retainedDependencyInstaller = options.retainedDependencyInstaller
     this.beforeRetainedCheckBegin = options.beforeRetainedCheckBegin
     this.modelMappingResolver = new ModelMappingResolver(new ModelMappingStore(store.repository))
@@ -307,6 +360,7 @@ export class TaskRuntime {
       dataDirectory: this.dataDirectory,
       now: this.now,
       progress: this.progress,
+      completionFailureLimit: options.completionFailureLimit,
       gambitRepairGuidance: options.gambitRepairGuidance,
       ...this.planWorkspaceCoreDependencies(),
     }
@@ -347,6 +401,7 @@ export class TaskRuntime {
       startAuditorReport: (...args) => this.verificationReview.startAuditorReport(...args),
       verificationTimeoutDefaults: this.verificationTimeoutDefaults,
       activeProfile: () => activeProfile(this.store.repository, this.directory),
+      retainedDependencyInstaller: this.retainedDependencyInstaller,
     })
     this.effectReconciliation = new EffectReconciliation(this.core, {
       supersedeEffect: (...args) => this.journal.supersedeEffect(...args),
@@ -452,6 +507,7 @@ export class TaskRuntime {
     this.workerPreparation = new WorkerPreparation(this.core, {
       wakeScheduler: this.wakeScheduler,
       effect: (...args) => this.journal.effect(...args),
+      supersedeEffect: (...args) => this.journal.supersedeEffect(...args),
       hold: (...args) => this.journal.hold(...args),
       receipt: (...args) => this.journal.receipt(...args),
       uncertain: (...args) => this.journal.uncertain(...args),
@@ -472,11 +528,6 @@ export class TaskRuntime {
       directory: this.directory,
       ensureArchitectOwner: (...args) => this.ownership.ensureArchitectOwner(...args),
       architectRoute: (...args) => this.ownership.architectRoute(...args),
-      architectRouteForPlan: (...args) => this.ownership.architectRouteForPlan(...args),
-      createArchitectStream: (...args) => this.ownership.createArchitectStream(...args),
-      adoptArchitectOwner: (...args) => this.ownership.adoptArchitectOwner(...args),
-      recordArchitectRoute: (...args) => this.ownership.recordArchitectRoute(...args),
-      considerArchitectRenewal: (...args) => this.renewal.considerArchitectRenewal(...args),
       host: this.host,
       owner: this.owner,
       projectID: this.projectID,
@@ -559,7 +610,8 @@ export class TaskRuntime {
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
     this.commandsScope = new CommandsScope(this.core, {
-      repairAvailable: (...args) => this.verificationReview.repairAvailable(...args),
+      feedbackAvailable: (...args) => this.verificationReview.feedbackAvailable(...args),
+      continueWithFeedback: (...args) => this.verificationReview.continueWithFeedback(...args),
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
     this.commandsRetained = new CommandsRetained(this.core, {
@@ -624,6 +676,7 @@ export class TaskRuntime {
       commandAdoptDescendant: (...args) => this.commandsRetained.commandAdoptDescendant(...args),
       commandVerifyRetained: (...args) => this.commandsRetained.commandVerifyRetained(...args),
       commandSettleStartup: (...args) => this.commandsRetained.commandSettleStartup(...args),
+      commandRequestChanges: (...args) => this.commandsRetained.commandRequestChanges(...args),
       commandRetainedRepair: (...args) => this.commandsRetained.commandRetainedRepair(...args),
       commandReconcile: (...args) => this.commandsRecovery.commandReconcile(...args),
       commandResumeOrRetry: (...args) => this.commandsRecovery.commandResumeOrRetry(...args),
@@ -776,7 +829,7 @@ export class TaskRuntime {
       modelMappingResolver: this.modelMappingResolver,
       fallowReviewEnabled: this.fallowReviewEnabled,
       fallowGate: () => this.fallowGate(),
-      prepareWorker: (...args) => this.workerPreparation.prepareWorker(...args),
+      advanceAttempt: (...args) => this.attemptAdvance.advanceAttempt(...args),
       startupRecoveryAuthorization: (...args) =>
         this.startupSettlement.startupRecoveryAuthorization(...args),
       startupRecoveryAuthorityCurrent: (...args) =>
@@ -789,12 +842,15 @@ export class TaskRuntime {
     })
     this.cleanupAudit = new CleanupAudit(this.core)
     this.attemptAdvance = new AttemptAdvance(this.core, {
+      capacity: this.delegatedAgentCapacity,
       releaseWorkerSlot: (attemptID, sessionID) =>
         this.delegatedAgentCapacity.releaseRunnerSlot(attemptID, sessionID),
       autoResumeInterrupted: this.autoResumeInterrupted,
       workerNoProgressWindowMs: this.workerNoProgressWindowMs,
       command: (...args) => this.command(...args),
       prepareWorker: (...args) => this.workerPreparation.prepareWorker(...args),
+      publishSettledSubmission: (...args) =>
+        this.verificationCandidate.publishSettledSubmission(...args),
       verify: (...args) => this.verificationReview.verify(...args),
       failAttempt: (...args) => this.verificationReview.failAttempt(...args),
       validArchitect: this.validArchitect.bind(this),
@@ -814,6 +870,445 @@ export class TaskRuntime {
       renewalEvent: (...args) => this.renewal.renewalEvent(...args),
     })
   }
+  async checkIdleSubmission(sessionID: string) {
+    const bound = completionAssignment(this.store, sessionID)
+    if (!bound) return this.integrationReviews.checkIdleSubmission(sessionID)
+    if (!JSON.parse(bound.policy).inlineChecks || bound.state !== "running") return
+    const worker = await this.host.session(sessionID, { messages: true })
+    const inputID = finishedSubmissionInput(worker, bound.message_id, (id) =>
+      this.workerObservation.matchesWorkerInput(bound, id),
+    )
+    if (!inputID) return
+    this.store.atomic((db) => {
+      const current = completionAssignment(this.store, sessionID)
+      if (
+        current?.id !== bound.id ||
+        current.state !== "running" ||
+        current.message_id !== bound.message_id ||
+        this.store.plan(current.plan_id)?.state !== "running"
+      )
+        return
+      const policy = JSON.parse(current.policy)
+      const pending = outstandingResult(db, current, inputID, worker?.turn?.restartInputs)
+      if (policy.completionFailureLimit) {
+        if (pending && ["checking", "passed", "failed"].includes(pending.row.route_state)) return
+      } else if (pending && pending.row.state !== "rejected") return
+      if (alreadyReminded(this.store, current)) return
+      remindMissingResult(
+        this.store,
+        this.delegatedAgentCapacity,
+        current,
+        missingResultReason(
+          policy.completionTool,
+          policy.completionFailureLimit ? (pending?.row.route_state ?? "awaiting_work") : undefined,
+        ),
+        policy.completionFailureLimit ? pending?.input : undefined,
+      )
+    })
+  }
+
+  async submitTaskResult(
+    tool: CompletionTool,
+    input: unknown,
+    sessionID: string,
+    agent: string,
+    assistantID: string,
+    signal?: AbortSignal,
+    nativeCallID = assistantID,
+  ) {
+    const result = completionContracts[tool].parse(input)
+    const bound = completionAssignment(this.store, sessionID)
+    if (!bound)
+      throw new Error("This result requires the current assigned agent, task and native turn")
+    const policy = JSON.parse(bound.policy)
+    if (policy.agent !== agent || policy.completionTool !== tool)
+      throw new Error("Use the tool registered for the current assigned role")
+    const staged = stagedCompletion(bound)
+    const commitHandoff = policy.commitHandoff === true
+    const workSubmission = "summary" in result
+    if (
+      !commitHandoff &&
+      workSubmission &&
+      (result.commitMessage !== undefined ||
+        result.commitPaths !== undefined ||
+        result.leaveUncommittedPaths !== undefined ||
+        result.stagingPolicy !== undefined)
+    )
+      throw new Error(
+        "This existing assignment uses its original completion contract. Commit intended changes before calling its completion tool.",
+      )
+    let editedWork =
+      Boolean(staged && !commitHandoff && workSubmission && bound.artifact) &&
+      !(await artifactUnchanged(bound.workspace, bound.artifact!))
+    // The worktree read can cross a native restart on the same assignment. Bind the call after it.
+    const native = await this.host.completionInput?.(sessionID, assistantID)
+    if (
+      !native ||
+      !assignedSubmissionInput(native, bound.message_id, (id) =>
+        this.workerObservation.matchesWorkerInput(bound, id),
+      )
+    )
+      throw new Error("This result requires the current assigned agent, task and native turn")
+    const key = {
+      operationID: bound.id,
+      inputID: native.inputID,
+      assistantID,
+      callID: nativeCallID,
+    }
+    const handoffKey = {
+      attemptID: bound.id,
+      assignmentID: bound.message_id,
+      inputID: native.inputID,
+    }
+    const sameSelection = (selection: CommitHandoffRecord) =>
+      selectionStillCurrent(bound.workspace, {
+        parent: selection.sourceHead,
+        commit: selection.selectedCommit,
+        commitPaths: selection.selectedPaths,
+        leaveUncommittedPaths: selection.excludedPaths,
+      })
+    // A worker may submit a correction directly after checks. Recover the selected
+    // input from the task, and never re-open a terminal judgment.
+    let editedHandoffID: string | undefined
+    if (commitHandoff && workSubmission) {
+      const prior = this.store.read((db) => {
+        const receipt = outstandingResult(db, bound, native.inputID, native.restartInputs)
+        return receipt?.row.route_state === "awaiting_packet"
+          ? readCommitHandoff(db, { ...handoffKey, inputID: receipt.input })
+          : undefined
+      })
+      if (prior && !prior.terminalEvent) {
+        editedHandoffID = prior.handoffID
+        editedWork = !(await sameSelection(prior))
+      }
+    }
+    const trace = (event: RoutedCompletionEvent["type"], state: CompletionTransitionState) =>
+      recordCompletionTransition(
+        this.store,
+        bound.plan_id,
+        [bound.task_id],
+        completionActorID(bound.id, native.inputID),
+        event,
+        state,
+      )
+    const admitted = this.store.atomic((db) => {
+      const current = completionAssignment(this.store, sessionID)
+      if (current?.id !== bound.id || current.message_id !== bound.message_id)
+        throw new Error("The task assignment changed")
+      const replay = completionCallReply(db, key)
+      if (replay) return { kind: "reply", reply: replay } as const
+      if (!staged && (!("summary" in result) || typeof result.selfEvaluation !== "string"))
+        throw new Error("This assignment requires a summary, selfEvaluation and evidence")
+      const receipt = staged
+        ? outstandingResult(db, bound, native.inputID, native.restartInputs)
+        : undefined
+      let row = staged ? receipt?.row : completionRow(db, bound, native.inputID)
+      if (receipt && row && ["failed", "passed"].includes(row.route_state)) {
+        const reply = submissionReply(
+          row.route_state === "failed" && row.verdict
+            ? JSON.parse(row.verdict)
+            : (row.jev_feedback ?? undefined),
+          row,
+        )
+        const sha =
+          commitHandoff &&
+          row.route_state === "passed" &&
+          readCommitHandoff(db, { ...handoffKey, inputID: receipt.input })?.finalCommit
+        return { kind: "reply", reply: sha ? { ...reply, approvedCommit: sha } : reply } as const
+      }
+      if (receipt && receipt.input !== native.inputID) {
+        rebindCompletionRoute(
+          db,
+          bound.id,
+          bound.message_id,
+          bound.message_id,
+          receipt.input,
+          native.inputID,
+        )
+        row = completionRow(db, bound, native.inputID)
+      }
+      const canReopen = commitHandoff
+        ? row?.route_state === "awaiting_packet" &&
+          readCommitHandoff(db, handoffKey)?.handoffID === editedHandoffID
+        : row && ["awaiting_packet", "judging"].includes(row.route_state)
+      if (staged && editedWork && row && canReopen) {
+        const next = advanceRoutedCompletion(row, { type: "WORK_EDITED" })
+        trace("WORK_EDITED", next)
+        db.query(
+          "UPDATE runner_task_results SET state=lz_runner_transition('completion',state,'FAIL'),route_state=?,packet=NULL,jev_feedback=NULL,jev_score=NULL WHERE attempt_id=? AND assignment_id=? AND input_id=?",
+        ).run(next.routeState, bound.id, bound.message_id, native.inputID)
+        row = completionRow(db, bound, native.inputID)
+      }
+      if (staged && row && ["awaiting_packet", "judging"].includes(row.route_state)) {
+        const selection = commitHandoff ? readCommitHandoff(db, handoffKey) : undefined
+        if (commitHandoff && !selection?.checkedCommit)
+          throw new Error("The task has no checked commit for self-evaluation")
+        // Recover a previously accepted packet across a lost Git acknowledgment.
+        const packet = SelfEvaluationPacket.parse(
+          selection?.terminalEvent && row.packet ? JSON.parse(row.packet) : result.selfEvaluation,
+        )
+        if (
+          row.route_state === "judging" &&
+          row.call_id &&
+          !selection?.terminalEvent &&
+          (row.call_id !== nativeCallID || row.assistant_id !== assistantID)
+        )
+          throw new Error("Another self-evaluation is being judged for this input")
+        const transition =
+          row.route_state === "judging"
+            ? undefined
+            : advanceRoutedCompletion(row, { type: "SUBMIT_PACKET" })
+        if (transition) trace("SUBMIT_PACKET", transition)
+        const state = transition?.routeState ?? row.route_state
+        db.query(
+          "UPDATE runner_task_results SET route_state=?,packet=?,assistant_id=?,call_id=? WHERE attempt_id=? AND assignment_id=? AND input_id=?",
+        ).run(
+          state,
+          JSON.stringify(packet),
+          assistantID,
+          nativeCallID,
+          bound.id,
+          bound.message_id,
+          native.inputID,
+        )
+        return {
+          kind: "packet",
+          selection,
+          packet,
+          work: JSON.parse(row.result ?? "{}"),
+          checked: JSON.parse(row.verdict ?? "{}"),
+          previousScore: row.jev_score ?? undefined,
+        } as const
+      }
+      if (!("summary" in result))
+        throw new Error(
+          "Submit the work and its evidence before supplying a self-evaluation packet",
+        )
+      if (
+        row?.state === "checking" &&
+        row.call_id === nativeCallID &&
+        row.assistant_id === assistantID
+      )
+        return { kind: "checks" } as const
+      if (policy.inlineChecks && checkingInput(db, bound))
+        throw new Error("Another submission is checking this assignment")
+      observeCompletion(this.store, db, bound, native.inputID, {
+        type: policy.inlineChecks ? "CHECK" : "SUBMIT",
+        result: JSON.stringify(result),
+        assistantID,
+        callID: nativeCallID,
+      })
+      if (policy.inlineChecks) {
+        this.store.record(bound.plan_id, bound.task_id, "SUBMISSION_CHECKS_STARTED", {
+          attemptID: bound.id,
+          messageID: bound.message_id,
+          inputID: native.inputID,
+          assistantID,
+        })
+        return { kind: "checks" } as const
+      }
+      return {
+        kind: "reply",
+        reply: {
+          status: "submitted",
+          next: "End the turn. Runtime will observe settlement and run acceptance checks.",
+        },
+      } as const
+    })
+    if (admitted.kind === "reply") return admitted.reply
+    this.wakeScheduler?.()
+    if (admitted.kind === "checks")
+      return awaitSubmissionChecks(
+        this.store,
+        bound,
+        native.inputID,
+        assistantID,
+        () => this.stopped,
+        key,
+        signal,
+      )
+    const judge = async () => {
+      const selection = admitted.selection
+      const changed = async () => {
+        if (selection) return !(await sameSelection(selection))
+        return !bound.artifact || !(await artifactUnchanged(bound.workspace, bound.artifact))
+      }
+      const finish = async (
+        event: "WORK_EDITED" | "JEV_INTERRUPTED" | "JEV_ACCEPTED" | "JEV_REQUESTED_REVISION",
+        feedback?: string,
+        score?: number,
+      ) => {
+        const validate = (db: Database, liveInput: string | undefined) => {
+          const current = completionAssignment(this.store, sessionID)
+          const row = completionRow(db, bound, native.inputID)
+          if (
+            liveInput !== key.inputID ||
+            current?.id !== bound.id ||
+            current.message_id !== bound.message_id ||
+            row?.route_state !== "judging" ||
+            row.call_id !== key.callID ||
+            row.assistant_id !== assistantID
+          )
+            throw new Error("The judged packet no longer belongs to the active input")
+          return row
+        }
+        const observed = await this.host.completionInput?.(sessionID, assistantID)
+        let approvedCommit: string | undefined
+        if (selection) {
+          const intent = this.store.atomic((db) => {
+            const replay = completionCallReply(db, key)
+            if (replay) return { replay }
+            const row = validate(db, observed?.inputID)
+            const handoff = readCommitHandoff(db, handoffKey)
+            if (!handoff?.checkedCommit || handoff.handoffID !== selection.handoffID)
+              throw new Error("The checked candidate has changed")
+            if (handoff.terminalEvent) return { handoff }
+            if (event !== "JEV_ACCEPTED" && event !== "JEV_REQUESTED_REVISION") return
+            if (advanceRoutedCompletion(row, { type: event }).routeState !== "passed") return
+            // Commit the judgment before Git. Competing retries adopt the recorded decision.
+            return {
+              handoff: updateCommitHandoff(db, handoffKey, {
+                terminalEvent: event,
+                terminalFeedback: feedback ?? null,
+                terminalScore: score ?? null,
+              })!,
+            }
+          })
+          if (intent?.replay) return intent.replay
+          if (intent?.handoff) {
+            const decision = intent.handoff
+            event = decision.terminalEvent!
+            feedback = decision.terminalFeedback ?? undefined
+            score = decision.terminalScore ?? undefined
+            try {
+              const final = await finalizeCommit({
+                directory: bound.workspace,
+                handoffID: decision.handoffID,
+                sourceParent: decision.sourceHead,
+                checkedCommit: decision.checkedCommit!,
+                message: decision.commitMessage ?? "chore: apply scoped automatic fixes",
+              })
+              approvedCommit = final.commit
+            } catch (error) {
+              return {
+                status: "commit-pending",
+                feedback: errorText(error),
+                next: "The checked candidate and judgment are saved. Resolve the Git error and retry the completion tool.",
+              }
+            }
+          }
+        }
+        const live = approvedCommit
+          ? await this.host.completionInput?.(sessionID, assistantID)
+          : observed
+        return this.store.atomic((db) => {
+          const replay = completionCallReply(db, key)
+          if (replay) return replay
+          const row = validate(db, live?.inputID)
+          const next = advanceRoutedCompletion(row, { type: event })
+          trace(event, next)
+          const edited = event === "WORK_EDITED"
+          const state = edited ? lifecycleTransition("completion", row.state, "FAIL") : row.state
+          db.query(
+            `UPDATE runner_task_results SET state=?,route_state=?,failure_count=?,jev_feedback=?,jev_score=?,
+            packet=CASE WHEN ? THEN NULL ELSE packet END, verdict=CASE WHEN ? THEN ? ELSE verdict END,
+            result=CASE WHEN ? THEN ? ELSE result END WHERE attempt_id=? AND assignment_id=? AND input_id=?`,
+          ).run(
+            state,
+            next.routeState,
+            next.failureCount,
+            feedback ?? null,
+            event === "JEV_INTERRUPTED" ? row.jev_score : (score ?? null),
+            edited ? 1 : 0,
+            edited ? 1 : 0,
+            JSON.stringify(feedback),
+            next.routeState === "passed" ? 1 : 0,
+            JSON.stringify({ ...admitted.work, selfEvaluation: admitted.packet }),
+            bound.id,
+            bound.message_id,
+            native.inputID,
+          )
+          if (approvedCommit) {
+            const checked = admitted.checked
+            const verdict = {
+              ...checked,
+              checkedCommit: checked.artifact.commit,
+              artifact: { ...checked.artifact, commit: approvedCommit, identity: approvedCommit },
+              outcome: { ...checked.outcome, artifact: approvedCommit },
+            }
+            updateCommitHandoff(db, handoffKey, { finalCommit: approvedCommit })
+            db.query(
+              "UPDATE runner_task_results SET verdict=? WHERE attempt_id=? AND assignment_id=? AND input_id=?",
+            ).run(JSON.stringify(verdict), bound.id, bound.message_id, native.inputID)
+            db.query("UPDATE runner_attempts SET artifact=? WHERE id=?").run(
+              approvedCommit,
+              bound.id,
+            )
+            db.query("UPDATE runner_nodes SET artifact=? WHERE plan_id=? AND task_id=?").run(
+              approvedCommit,
+              bound.plan_id,
+              bound.task_id,
+            )
+          }
+          const reply = submissionReply(feedback, {
+            route_state: next.routeState,
+            failure_count: next.failureCount,
+            failure_limit: next.failureLimit,
+          })
+          return recordCompletionReply(
+            db,
+            key,
+            approvedCommit ? { ...reply, approvedCommit } : reply,
+          )
+        })
+      }
+      if (selection?.terminalEvent)
+        return finish(
+          selection.terminalEvent,
+          selection.terminalFeedback ?? undefined,
+          selection.terminalScore ?? undefined,
+        )
+      if (await changed())
+        return finish(
+          "WORK_EDITED",
+          "The work changed after checks passed. Submit the work again to run its mechanical checks.",
+        )
+      let judgment: Awaited<ReturnType<CompletionJevJudge>>
+      try {
+        judgment = this.completionJevJudge
+          ? await this.completionJevJudge({
+              role: completionRole(agent).drill,
+              packet: admitted.packet,
+              evidence: { work: admitted.work, checks: admitted.checked },
+              previousScore: admitted.previousScore,
+              signal,
+            })
+          : { accepted: true, feedback: "Architect decides. The packet is available for handoff." }
+      } catch (error) {
+        return finish(
+          "JEV_INTERRUPTED",
+          `Jev could not complete this review: ${errorText(error)}. Submit the packet again.`,
+        )
+      }
+      if (await changed())
+        return finish(
+          "WORK_EDITED",
+          "The work changed during Jev review. Submit the work again to run its mechanical checks.",
+        )
+      return finish(
+        judgment.accepted ? "JEV_ACCEPTED" : "JEV_REQUESTED_REVISION",
+        judgment.feedback,
+        judgment.score,
+      )
+    }
+    const pendingKey = JSON.stringify(key)
+    const pending = this.pendingCompletionJudgments.get(pendingKey)
+    if (pending) return pending
+    const operation = judge().finally(() => this.pendingCompletionJudgments.delete(pendingKey))
+    this.pendingCompletionJudgments.set(pendingKey, operation)
+    return operation
+  }
+
   get directory() {
     return this.store.repository.projectDirectory
   }
@@ -873,9 +1368,27 @@ export class TaskRuntime {
     return result
   }
 
+  /** Install the project's configured Jev transport after plugin settings are available. */
+  setCompletionJevJudge(judge: CompletionJevJudge | undefined) {
+    this.completionJevJudge = judge
+    this.integrationReviews.setJevJudge(judge)
+  }
+
   /** `lz-report-integration-review`: the typed report of a managed review session. */
-  async integrationReviewReport(input: unknown, sessionID: string): Promise<unknown> {
-    const result = await this.integrationReviews.report(input, sessionID)
+  async integrationReviewReport(
+    input: unknown,
+    sessionID: string,
+    assistantID?: string,
+    callID?: string,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const result = await this.integrationReviews.report(
+      input,
+      sessionID,
+      assistantID,
+      callID,
+      signal,
+    )
     this.wakeScheduler?.()
     return result
   }
@@ -995,11 +1508,11 @@ export class TaskRuntime {
     return { plan: this.store.plan(receipt.planID)! }
   }
 
-  submitPlan(input: unknown, owner: string) {
-    return this.operations.run(() => this.submitPlanNow(input, owner))
+  submitPlan(input: unknown, owner: string, beforeCommit?: PlanSubmitCommit) {
+    return this.operations.run(() => this.submitPlanNow(input, owner, beforeCommit))
   }
 
-  private async submitPlanNow(input: unknown, owner: string) {
+  private async submitPlanNow(input: unknown, owner: string, beforeCommit?: PlanSubmitCommit) {
     const refused = await this.fallowGate()
     if (refused) return refused
     const submission = PlanSubmissionInput.parse(input)
@@ -1018,6 +1531,8 @@ export class TaskRuntime {
         ...binding,
         sourceMode: baseCommit === observation.head ? "home-head" : "explicit-baseline",
       },
+      {},
+      beforeCommit,
     )
     const plan = this.store.plan(receipt.planID)
     if (!plan || plan.state !== "draft" || explicitDraft(plan)) return receipt
@@ -1365,6 +1880,9 @@ export class TaskRuntime {
       }
       // Before plans are stepped, so a step never meets a review's unsettled worktree effect.
       await sectionAsync("tick:integrationReviews", () => this.integrationReviews.advanceAll(fence))
+      void sectionAsync("tick:publication", async () => {
+        await this.publication?.tick()
+      }).catch(() => this.wakeScheduler?.(15_000))
       await sectionAsync("tick:reconcileTerminalRetained", () =>
         this.retainedVerificationExecution.reconcileTerminalRetainedVerifications(fence),
       )
@@ -1492,6 +2010,7 @@ export class TaskRuntime {
   }
   async stop() {
     this.stopped = true
+    await this.publication?.stop()
     for (const controller of this.retainedVerificationAborts.values()) controller.abort()
     const activities = new Map<string, VerificationActivity>()
     const abortOwnedActivities = async () => {

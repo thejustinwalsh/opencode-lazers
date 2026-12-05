@@ -1,3 +1,4 @@
+import { requireTaskResult } from "./task-completion.ts"
 import { sameModelSnapshot } from "./model-route.ts"
 import { attemptModel } from "./attempt-model.ts"
 import { existsSync, realpathSync } from "node:fs"
@@ -233,6 +234,7 @@ export class RetainedVerificationPreparation {
       throw new Error(
         "Retained verification must name the current task revision and latest original attempt",
       )
+    requireTaskResult(this.store, attempt)
     const stoppedPlan = ["blocked", "accepted", "cleanup-blocked"].includes(plan.state)
     if (!stoppedPlan && !command.externalPredecessor)
       throw new Error("Retained verification requires a stopped or accepted plan")

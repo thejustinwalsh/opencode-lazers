@@ -54,15 +54,28 @@ export const schemaModules = {
     source: "src/projects/profile-store.ts",
     tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
   },
+  "role-completion": {
+    generation: 2,
+    source: "src/runner/role-completion.ts",
+    tables: ["runner_role_completions"],
+  },
+  "runner-publication": {
+    generation: 1,
+    source: "src/runner/publication/store.ts",
+    tables: ["runner_publications"],
+  },
   runner: {
-    // 29: resume the previous task assignment after scoped runtime checks.
-    generation: 29,
+    // 33: keep the selected candidate and Git publication intent across native restarts.
+    generation: 33,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",
       "runner_plans",
       "cleanup_revisions",
       "runner_task_phases",
+      "runner_task_results",
+      "runner_completion_replies",
+      "runner_commit_handoffs",
       "runner_task_phase_returns",
       "runner_phase_upgrade_reviews",
       "runner_dispatch_resets",
@@ -144,7 +157,7 @@ export const schemaModules = {
     ],
   },
   gambits: {
-    generation: 5,
+    generation: 6,
     source: "src/gambits/store.ts",
     tables: [
       "gambit_project_settings",
@@ -228,12 +241,12 @@ export const schemaModules = {
     ],
   },
   "integration-review": {
-    generation: 2,
+    generation: 3,
     source: "src/runner/integration-review/schema.ts",
     tables: ["runner_integration_reviews"],
   },
   "code-review": {
-    generation: 4,
+    generation: 6,
     source: "src/code-review/comparisons/store.ts",
     tables: [
       "code_review_comparisons",

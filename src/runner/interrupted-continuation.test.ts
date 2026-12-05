@@ -65,7 +65,6 @@ function facts(): TerminalWorkerContinuationFacts {
     latestAttemptID: attemptID,
     commandTaskID: taskID,
     commandAttemptID: attemptID,
-    caller: owner.id,
     owner,
     worker,
     projectID: "project-current",
@@ -206,9 +205,9 @@ test.each([
 
 test.each([
   [
-    "another caller",
+    "a different bound session",
     (value: TerminalWorkerContinuationFacts) => {
-      value.caller = "other"
+      value.owner!.id = "other"
     },
   ],
   [

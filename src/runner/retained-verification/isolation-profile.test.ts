@@ -15,10 +15,11 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseProfile } from "../../projects/profile.ts"
 import { effectiveInstall } from "../../projects/toolchains.ts"
-import { git } from "../artifacts.ts"
+import { git, runDeclaredCheck } from "../artifacts.ts"
 import {
   createRetainedCheckContext,
   observeRetainedCheckContext,
+  prepareCandidateDependencies,
   retainedCheckIsolationWitness,
   retainedVerificationEnvironmentIdentity,
   type RetainedCheckProfile,
@@ -126,6 +127,127 @@ test("without a profile the environment identity is today's string", () => {
     }),
   )
   expect(withProfile.profile).toMatchObject({ revision: 4, env: ["CARGO_HOME"] })
+})
+
+test("a private candidate installs only its declared dependency and a check can use it", async () => {
+  const p = project({
+    "package.json": JSON.stringify({
+      name: "candidate",
+      version: "1.0.0",
+      private: true,
+      dependencies: { "candidate-package": "1.0.0" },
+    }),
+    "package-lock.json": '{"lockfileVersion":3,"packages":{}}\n',
+  })
+  const setup = await prepareCandidateDependencies({
+    candidateWorkspace: p.candidate,
+    candidateArtifact: p.artifact,
+    signal: new AbortController().signal,
+    dependencyInstaller: async ({ candidateWorkspace }) => {
+      const packageRoot = join(candidateWorkspace, "node_modules", "candidate-package")
+      mkdirSync(packageRoot, { recursive: true })
+      writeFileSync(
+        join(packageRoot, "package.json"),
+        '{"name":"candidate-package","version":"1.0.0","type":"module"}\n',
+      )
+      writeFileSync(join(packageRoot, "index.js"), 'export const value = "ok"\n')
+    },
+  })
+  const receipt = await runDeclaredCheck(
+    p.candidate,
+    p.artifact,
+    {
+      id: "dependency-check",
+      command: `bun -e 'import("candidate-package").then((module) => { if (module.value !== "ok") process.exit(1) })'`,
+    },
+    join(p.state, "dependency-receipt.json"),
+    { environment: setup.environment },
+  )
+  expect(receipt.exitCode).toBe(0)
+  await setup.cleanup()
+  expect(existsSync(join(p.candidate, "node_modules"))).toBe(false)
+})
+
+test("a cancelled or failed candidate installer cleans only its candidate-owned tree", async () => {
+  const p = project({
+    "package.json": JSON.stringify({
+      name: "candidate",
+      version: "1.0.0",
+      private: true,
+      dependencies: { "candidate-package": "1.0.0" },
+    }),
+    "package-lock.json": '{"lockfileVersion":3,"packages":{}}\n',
+  })
+  const failed = prepareCandidateDependencies({
+    candidateWorkspace: p.candidate,
+    candidateArtifact: p.artifact,
+    signal: new AbortController().signal,
+    dependencyInstaller: async ({ candidateWorkspace }) => {
+      mkdirSync(join(candidateWorkspace, "node_modules", "partial"), { recursive: true })
+      throw new Error("installer failed")
+    },
+  })
+  await expect(failed).rejects.toThrow("installer failed")
+  expect(existsSync(join(p.candidate, "node_modules"))).toBe(false)
+
+  const controller = new AbortController()
+  const waiting = prepareCandidateDependencies({
+    candidateWorkspace: p.candidate,
+    candidateArtifact: p.artifact,
+    signal: controller.signal,
+    dependencyInstaller: async ({ signal }) =>
+      new Promise<void>((_, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("installer cancelled")), {
+          once: true,
+        })
+      }),
+  })
+  await Bun.sleep(10)
+  controller.abort()
+  await expect(waiting).rejects.toThrow("installer cancelled")
+  expect(existsSync(join(p.candidate, "node_modules"))).toBe(false)
+})
+
+test("a candidate never adopts a shared dependency symlink", async () => {
+  const p = project({
+    "package.json": JSON.stringify({
+      name: "candidate",
+      version: "1.0.0",
+      private: true,
+      dependencies: { "candidate-package": "1.0.0" },
+    }),
+    "package-lock.json": '{"lockfileVersion":3,"packages":{}}\n',
+  })
+  symlinkSync(p.root, join(p.candidate, "node_modules"), "dir")
+  await expect(
+    prepareCandidateDependencies({
+      candidateWorkspace: p.candidate,
+      candidateArtifact: p.artifact,
+      signal: new AbortController().signal,
+    }),
+  ).rejects.toThrow("shared node_modules link")
+})
+
+test("a plain candidate check neither installs nor removes preexisting dependencies", async () => {
+  const p = project({
+    "package.json": '{"name":"candidate","version":"1.0.0","private":true}\n',
+  })
+  const marker = join(p.candidate, "node_modules", "preexisting", "marker.txt")
+  mkdirSync(join(marker, ".."), { recursive: true })
+  writeFileSync(marker, "keep\n")
+  let installed = false
+  const setup = await prepareCandidateDependencies({
+    candidateWorkspace: p.candidate,
+    candidateArtifact: p.artifact,
+    signal: new AbortController().signal,
+    required: false,
+    dependencyInstaller: async () => {
+      installed = true
+    },
+  })
+  await setup.cleanup()
+  expect(installed).toBe(false)
+  expect(readFileSync(marker, "utf8")).toBe("keep\n")
 })
 
 test("a cargo profile links no node_modules, owns its build output and keeps its variables", async () => {

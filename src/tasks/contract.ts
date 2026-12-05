@@ -16,6 +16,7 @@ import { AttemptModel, AttemptSummary } from "./attempt-summary.ts"
 import { ProjectRef } from "../projects/scope.ts"
 import { OperatorTargetSchema } from "../projects/operator-contract.ts"
 import { IntegrationReviewInspectionSchema } from "../runner/integration-review/inspection.ts"
+import { TaskHandoffSchema } from "./handoff-contract.ts"
 
 const QueryFields = {
   sort: z.enum(["recent", "schedule"]).default("recent"),
@@ -117,6 +118,8 @@ const Execution = z.strictObject({
   waitingOnPlans: z.array(ExecutionPlanWait).max(MAX_EXECUTION_PLAN_WAIT_REFERENCES).optional(),
   waitingOnPlansCount: z.int().nonnegative().optional(),
   waitingOnPlansComplete: z.boolean().optional(),
+  /** Durable binding, accepted result/check evidence and the exact next role duty. */
+  handoff: TaskHandoffSchema.optional(),
 })
 const TaskActivity = z.strictObject({
   id: z.int().positive(),

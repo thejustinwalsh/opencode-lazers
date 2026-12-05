@@ -36,14 +36,16 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   let contextHook: ((context: never) => Effect.Effect<void>) | undefined
   let executeHook: ((call: never) => Effect.Effect<void>) | undefined
   let activeAssignment = true
-  let recordedAssignment = false
   const store = {
     repository: {
       path: "/synthetic/roles.sqlite",
       projectDirectory: "/work",
       read: (run: (db: never) => unknown) =>
         run({
-          query: () => ({ get: () => (recordedAssignment ? { present: 1 } : null) }),
+          query: () => ({
+            get: (sessionID: string) =>
+              sessionID === "ses_integration_auditor" ? { present: 1 } : null,
+          }),
         } as never),
     },
     atomic: (run: (db: never) => unknown) =>
@@ -103,13 +105,13 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   expect(auditor).toMatchObject({
     model: { providerID: "opencode-go", id: "muse-spark-1.3-contributor" },
     name: "Auditor",
-    mode: "all",
-    hidden: false,
+    mode: "subagent",
+    hidden: true,
   })
   expect(verifier).toMatchObject({
     name: "Verifier",
-    mode: "all",
-    hidden: false,
+    mode: "subagent",
+    hidden: true,
     model: { providerID: "custom-provider", id: "fast-model", variant: "low" },
   })
   expect(legacy["lazers-verifier"]?.hidden).toBe(true)
@@ -186,12 +188,20 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
       "subagent.list": {},
       "lz-worker-catalog": {},
       "lz-plan-command": {},
+      "lz-plan-task": {},
+      "lz-integration-review": {},
     },
   }
   await Effect.runPromise(contextHook!(context as never))
   expect(delegationTool("subagent.list")).toBe(true)
   expect(delegationTool("lz-worker-catalog")).toBe(false)
-  expect(Object.keys(context.tools)).toEqual(["read", "edit", "bash", "lz-worker-catalog"])
+  expect(Object.keys(context.tools)).toEqual([
+    "read",
+    "edit",
+    "bash",
+    "lz-worker-catalog",
+    "lz-integration-review",
+  ])
   await Effect.runPromise(
     executeHook!({
       sessionID: "ses_worker",
@@ -218,6 +228,44 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   await expect(
     Effect.runPromise(
       executeHook!({
+        sessionID: "ses_worker",
+        agent: Agent.ID.make("architect"),
+        tool: "lz-plan-command",
+      } as never),
+    ),
+  ).rejects.toThrow("Only the LAZERS runtime may dispatch agents")
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_worker",
+        agent: Agent.ID.make("architect"),
+        tool: "lz-plan-task",
+      } as never),
+    ),
+  ).rejects.toThrow("Only the LAZERS runtime may dispatch agents")
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_worker",
+        agent: Agent.ID.make("architect"),
+        tool: "lz-integration-review",
+        input: { action: "start" },
+      } as never),
+    ),
+  ).rejects.toThrow("Only the LAZERS runtime may dispatch agents")
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_worker",
+        agent: Agent.ID.make("architect"),
+        tool: "lz-integration-review",
+        input: { action: "inspect" },
+      } as never),
+    ),
+  ).resolves.toBeUndefined()
+  await expect(
+    Effect.runPromise(
+      executeHook!({
         sessionID: "ses_auditor",
         agent: Agent.ID.make("auditor"),
         tool: "subagent.list",
@@ -235,10 +283,36 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
           tool,
         } as never),
       ),
-    ).rejects.toThrow("Implementor requires an admitted runtime assignment")
+    ).rejects.toThrow("This worker requires an admitted runtime assignment")
   }
-  // A direct Architect review uses the registered Auditor and native permissions, not a fake task.
-  for (const tool of ["read", "grep", "edit", "shell"])
+  for (const tool of ["lz-plan-task", "lz-integration-review"])
+    await expect(
+      Effect.runPromise(
+        executeHook!({
+          sessionID: "ses_standalone_architect",
+          agent: Agent.ID.make("architect"),
+          tool,
+        } as never),
+      ),
+    ).resolves.toBeUndefined()
+  for (const agent of [
+    "auditor",
+    "verifier",
+    "implementor",
+    "lazers-verifier",
+    "lazers-implementor",
+  ])
+    await expect(
+      Effect.runPromise(
+        executeHook!({
+          sessionID: "ses_standalone_architect",
+          agent: Agent.ID.make("architect"),
+          tool: "subagent",
+          input: { agent, description: "Review the task" },
+        } as never),
+      ),
+    ).rejects.toThrow("through the task runtime")
+  for (const tool of ["read", "grep", "edit", "shell", "lz-report-integration-review"])
     await expect(
       Effect.runPromise(
         executeHook!({
@@ -247,8 +321,30 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
           tool,
         } as never),
       ),
-    ).resolves.toBeUndefined()
-  recordedAssignment = true
+    ).rejects.toThrow("Auditor requires a runtime-assigned task or integration review")
+  // A managed integration Auditor is not a runner task assignment. Its report tool remains
+  // reachable through the integration-review authority instead of being mistaken for a stale
+  // task worker.
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_integration_auditor",
+        agent: Agent.ID.make("auditor"),
+        tool: "lz-report-integration-review",
+      } as never),
+    ),
+  ).resolves.toBeUndefined()
+  // A custom delegated worker keeps ordinary native tools; only an exact active assignment gets
+  // the runtime's delegation guard.
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_custom_worker",
+        agent: Agent.ID.make("project-reviewer"),
+        tool: "edit",
+      } as never),
+    ),
+  ).resolves.toBeUndefined()
   await expect(
     Effect.runPromise(
       executeHook!({
@@ -257,7 +353,7 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
         tool: "edit",
       } as never),
     ),
-  ).rejects.toThrow("Auditor runtime assignment is no longer active")
+  ).rejects.toThrow("Auditor requires a runtime-assigned task or integration review")
 })
 
 test("registered native helper hooks admit only LAZERS parents and bind failed children by identity", async () => {

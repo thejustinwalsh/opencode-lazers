@@ -69,3 +69,11 @@ test("a brief follows both the bound role and its repair phase", () => {
     expect(text).toContain("lz-get-task")
   }
 })
+
+test("a task-bound Architect receives an Architect turn brief", () => {
+  const text = workerTaskAssignment("architect", "LZ-9", "/task")
+  expect(text).toStartWith("Work on task LZ-9 in /task as the bound Architect.")
+  expect(text).toContain("lz-get-task")
+  expect(text).toContain("assigned completion tool")
+  expect(text).toContain("do not dispatch a separate worker")
+})

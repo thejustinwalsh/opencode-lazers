@@ -1,3 +1,4 @@
+import { TaskRepository } from "../../storage.ts"
 import { expect, test } from "bun:test"
 import { CodeReviewResolver } from "../../code-review/comparisons/resolver.ts"
 import { CodeReviewIntegrationStore } from "../../code-review/integrations/store.ts"
@@ -6,9 +7,12 @@ import {
   acceptIntegrationReview,
   drive,
   fixture,
+  reopenRuntime,
   runPlan,
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
+import { taskHandoff } from "../task-handoff.ts"
+import { renderCompactTaskHandoff, renderTaskHandoff } from "../task-handoff-view.ts"
 import { git } from "../artifacts.ts"
 
 useRuntimeFixtureCleanup()
@@ -154,6 +158,21 @@ test("a selected feature target records its exact range and retained integrated 
     "owner",
   )
 
+  const handoff = f.store.read((db) =>
+    taskHandoff(db, {
+      projectDirectory: f.repository.projectDirectory,
+      taskID: node.task_id,
+      planID,
+    }),
+  )!
+  expect(handoff.target).toMatchObject({
+    id: targetResult.target.id,
+    branch: "feature/review",
+    baseBranch: "main",
+    pullRequest: { number: 18, url: "https://example.invalid/pull/18" },
+  })
+  for (const render of [renderCompactTaskHandoff, renderTaskHandoff])
+    expect(render(handoff)).toContain("feature/review → main · https://example.invalid/pull/18")
   const integrationStore = new CodeReviewIntegrationStore(f.repository)
   const integration = integrationStore.integration(node.task_id, receipt.integrationIDs[0]!)!
   expect(integration).toMatchObject({
@@ -239,6 +258,293 @@ test("a selected feature target records its exact range and retained integrated 
     new AbortController().signal,
   )
   expect(integratedWindow.text).toBe("target resolution\n")
+})
+
+test("a GitHub delivery target survives reopen and rejects identity drift", async () => {
+  let wakes = 0
+  const f = fixture({
+    delayed: true,
+    wakeScheduler: () => {
+      wakes++
+    },
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  const planID = f.receipt.planID
+  await runPlan(f)
+  await drive(f.runtime, 2)
+  const attempt = f.store.attempts(planID)[0]!
+  f.completeWorker(attempt.session_id)
+  await drive(f.runtime, 3)
+  const node = f.store.nodes(planID)[0]!
+  const targetBranch = "feature/github-target"
+  git(f.root, ["branch", targetBranch, f.base])
+  git(f.root, ["remote", "add", "github", "git@github.com:Example/Repository.git"])
+  git(f.root, ["remote", "add", "origin", "git@github.com:Example/Repository.git"])
+
+  const target = {
+    requestID: "select-github-target",
+    planID,
+    action: "integration-target" as const,
+    targetBranch,
+    expectedTargetHead: f.base,
+    targetBaseBranch: "main",
+    targetBaseRevision: f.base,
+    targetTaskIDs: [node.task_id],
+    targetRemote: "github",
+    landingTaskID: node.task_id,
+    mergePolicy: "auto" as const,
+    stackPolicy: "together" as const,
+    targetPullRequest: {
+      id: "github:example/repository#18",
+      number: 18,
+      url: "https://github.com/example/repository/pull/18",
+      title: "GitHub delivery target",
+    },
+    reason: "Bind the accepted task to its GitHub PR target.",
+  }
+  await expect(
+    f.runtime.command(
+      {
+        ...target,
+        requestID: "reject-wrong-repository",
+        targetPullRequest: {
+          id: "github:other/repository#1",
+          number: 1,
+          url: "https://github.com/other/repository/pull/1",
+          title: "Wrong repository",
+        },
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("repository")
+  const beforeEnrollment = wakes
+  await f.runtime.command(target, "owner")
+  expect(wakes).toBeGreaterThan(beforeEnrollment)
+  expect(
+    new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(targetBranch),
+  ).toMatchObject({
+    target: {
+      remote: "github",
+      repository: "github.com/example/repository",
+      landingTaskID: node.task_id,
+      mergePolicy: "auto",
+      stackPolicy: "together",
+    },
+  })
+
+  await f.runtime.stop()
+  const reopened = reopenRuntime(f)
+  expect(
+    new CodeReviewIntegrationTargetStore(reopened.store.repository).targetByBranch(targetBranch),
+  ).toMatchObject({
+    target: {
+      remote: "github",
+      repository: "github.com/example/repository",
+      landingTaskID: node.task_id,
+      mergePolicy: "auto",
+      stackPolicy: "together",
+    },
+  })
+  await expect(
+    reopened.runtime.command(
+      { ...target, requestID: "change-github-target-identity", targetRemote: "origin" },
+      "owner",
+    ),
+  ).rejects.toThrow("different Git remote")
+  const reopenedTargetStore = new CodeReviewIntegrationTargetStore(reopened.store.repository)
+  const normalized = reopened.store.atomic((db) =>
+    reopenedTargetStore.bindPullRequestIn(
+      db,
+      reopenedTargetStore.targetByBranch(targetBranch)!.target.id,
+      {
+        id: "PR_kwDOExample18",
+        number: 18,
+        url: "https://github.com/example/repository/pull/18",
+        title: "GitHub delivery target",
+      },
+    ),
+  )
+  expect(normalized.pullRequest?.id).toBe("PR_kwDOExample18")
+  expect(() =>
+    reopened.store.atomic((db) =>
+      reopenedTargetStore.bindPullRequestIn(db, normalized.id, {
+        id: "PR_kwDOOther18",
+        number: 18,
+        url: "https://github.com/example/repository/pull/18",
+        title: "Conflicting GitHub node ID",
+      }),
+    ),
+  ).toThrow("different pull request")
+  await expect(
+    reopened.runtime.command(
+      {
+        ...target,
+        requestID: "change-github-target-number",
+        targetPullRequest: {
+          ...target.targetPullRequest,
+          number: 19,
+          url: "https://github.com/example/repository/pull/19",
+        },
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("different pull request")
+})
+
+test("a legacy local target remains usable when a checkout has remotes", async () => {
+  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  const planID = f.receipt.planID
+  await runPlan(f)
+  await drive(f.runtime, 2)
+  const attempt = f.store.attempts(planID)[0]!
+  f.completeWorker(attempt.session_id)
+  await drive(f.runtime, 3)
+  const node = f.store.nodes(planID)[0]!
+  const targetBranch = "feature/legacy-local-target"
+  git(f.root, ["branch", targetBranch, f.base])
+  git(f.root, ["remote", "add", "origin", "git@github.com:Example/Repository.git"])
+
+  await f.runtime.command(
+    {
+      requestID: "select-legacy-local-target",
+      planID,
+      action: "integration-target" as const,
+      targetBranch,
+      expectedTargetHead: f.base,
+      targetBaseBranch: "main",
+      targetBaseRevision: f.base,
+      targetTaskIDs: [node.task_id],
+      reason: "Keep the existing local target flow usable.",
+    },
+    "owner",
+  )
+  expect(
+    new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(targetBranch),
+  ).toMatchObject({
+    target: {
+      remote: null,
+      repository: null,
+      landingTaskID: null,
+      mergePolicy: null,
+      stackPolicy: null,
+    },
+  })
+
+  const enrolledHead = commitWithFile(
+    f.root,
+    f.base,
+    "delivery.txt",
+    "delivery\n",
+    "Enroll the legacy target for delivery",
+  )
+  git(f.root, ["update-ref", `refs/heads/${targetBranch}`, enrolledHead])
+  await f.runtime.command(
+    {
+      requestID: "enroll-legacy-local-target",
+      planID,
+      action: "integration-target" as const,
+      targetBranch,
+      expectedTargetHead: enrolledHead,
+      targetBaseBranch: "main",
+      targetBaseRevision: f.base,
+      targetTaskIDs: [node.task_id],
+      targetRemote: "origin",
+      reason: "Explicitly enroll the local target for GitHub delivery.",
+    },
+    "owner",
+  )
+  expect(
+    new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(targetBranch),
+  ).toMatchObject({
+    target: {
+      remote: "origin",
+      repository: "github.com/example/repository",
+      landingTaskID: node.task_id,
+      mergePolicy: "manual",
+      stackPolicy: "independent",
+    },
+  })
+})
+
+test("two checkouts sharing the service database cannot claim the same remote branch or PR", () => {
+  const f = fixture()
+  const first = new CodeReviewIntegrationTargetStore(f.repository)
+  const clone = new TaskRepository(f.repository.path, f.root + "-clone")
+  try {
+    const second = new CodeReviewIntegrationTargetStore(clone)
+    const task = f.tasks[0]!.id
+    const common = {
+      projectID: "project",
+      taskIDs: [task],
+      branch: "feat/shared",
+      baseBranch: "main",
+      baseRevision: f.base,
+      expectedHead: f.base,
+      currentHead: f.base,
+      remote: "github",
+      repository: "github.com/example/project",
+      landingTaskID: task,
+    }
+    const pr = {
+      id: "PR_first",
+      number: 12,
+      url: "https://github.com/example/project/pull/12",
+      title: "Shared work",
+    }
+    f.repository.atomic((db) => first.createOrExtendIn(db, { ...common, pullRequest: pr }))
+    expect(() => clone.atomic((db) => second.createOrExtendIn(db, common))).toThrow(
+      "owns this GitHub repository and head branch",
+    )
+    expect(() =>
+      clone.atomic((db) =>
+        second.createOrExtendIn(db, {
+          ...common,
+          branch: "feat/other",
+          pullRequest: { ...pr, id: "github:example/project#12" },
+        }),
+      ),
+    ).toThrow("already associated")
+  } finally {
+    clone.close()
+  }
+})
+
+test("a PR target cannot enroll multiple live task writers", async () => {
+  const f = fixture({
+    delayed: true,
+    independent: true,
+    taskFiles: [
+      { name: "first", path: "first.txt" },
+      { name: "second", path: "second.txt" },
+    ],
+  })
+  await runPlan(f)
+  await drive(f.runtime, 4)
+  const attempts = f.store.attempts(f.receipt.planID)
+  expect(attempts).toHaveLength(2)
+  expect(
+    attempts.every((attempt) => ["preparing", "running", "verifying"].includes(attempt.state)),
+  ).toBe(true)
+  git(f.root, ["branch", "feature/live-writers", f.base])
+  git(f.root, ["remote", "add", "github", "https://github.com/example/project.git"])
+  await expect(
+    f.runtime.command(
+      {
+        requestID: "reject-live-writer-group",
+        planID: f.receipt.planID,
+        action: "integration-target" as const,
+        targetBranch: "feature/live-writers",
+        expectedTargetHead: f.base,
+        targetBaseBranch: "main",
+        targetBaseRevision: f.base,
+        targetTaskIDs: [f.tasks[0]!.id, f.tasks[1]!.id],
+        targetRemote: "github",
+        landingTaskID: f.tasks[0]!.id,
+        reason: "Do not bind two active writers to one PR target.",
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("multiple live task writers")
 })
 
 test("a batch records one actual target range for each accepted task without claiming file authorship", async () => {

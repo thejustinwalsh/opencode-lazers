@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
 import { setPause } from "../../projects/pause.ts"
+import { planKey } from "../../runner/identity-keys.ts"
 import { RunnerStore } from "../../runner/store.ts"
 import { insertTask, openFixture, submitPlan, type Fixture } from "./fixture.ts"
 import { SCHEDULE_TRIGGERS, scheduleTriggersDiffer } from "./schema.ts"
@@ -31,8 +32,8 @@ function installPositionalTriggers(db: Database, offset: number) {
     const name = `task_schedule_q_${spec.table}_${spec.event.toLowerCase()}_${index + offset}`
     const body = spec.queues
       .map(
-        ([kind, ref, where]) =>
-          `INSERT OR IGNORE INTO task_schedule_dirty(kind,ref) SELECT '${kind}',${ref}${where ? ` WHERE ${where}` : ` WHERE ${ref} IS NOT NULL`};`,
+        ([kind, ref, where, from]) =>
+          `INSERT OR IGNORE INTO task_schedule_dirty(kind,ref) SELECT '${kind}',${ref}${from ? ` FROM ${from}` : ""}${where ? ` WHERE ${where}` : ` WHERE ${ref} IS NOT NULL`};`,
       )
       .join("\n")
     const of = spec.columns ? ` OF ${spec.columns.join(",")}` : ""
@@ -113,4 +114,32 @@ test("a load drops the triggers of older generations and leaves one per table, e
   const before = f.repository.read(triggers)
   new RunnerStore(f.repository)
   expect(f.repository.read(triggers)).toEqual(before)
+})
+
+test("target enrollment queues every listed task even when the reservation fingerprint is unchanged", () => {
+  const f = openFixture()
+  fixtures.push(f)
+  const owner = insertTask(f.repository, "owner")
+  const member = insertTask(f.repository, "member")
+  const unrelated = insertTask(f.repository, "unrelated")
+  const planID = submitPlan(f, "enrollment", [owner])
+  submitPlan(f, "other-plan", [member, unrelated])
+  f.repository.installationTransaction((db) => {
+    db.exec("DELETE FROM task_schedule_dirty")
+    db.query(
+      `INSERT INTO runner_transitions(plan_id,task_id,version,event,payload,created_at,plan_n)
+       SELECT id,NULL,version,'INTEGRATION_TARGET_RECORDED',?,?,? FROM runner_plans WHERE id=?`,
+    ).run(
+      JSON.stringify({ target: { taskIDs: [owner, member] } }),
+      Date.now(),
+      planKey(db, planID),
+      planID,
+    )
+    const dirty = db
+      .query<{ ref: string }, []>(
+        "SELECT ref FROM task_schedule_dirty WHERE kind='task' ORDER BY ref",
+      )
+      .all()
+    expect(dirty.map(({ ref }) => ref)).toEqual([owner, member].sort())
+  })
 })

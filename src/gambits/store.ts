@@ -55,6 +55,8 @@ export type GambitRun = {
   parentSessionID: string
   sessionID: string
   messageID: string
+  /** New runs use the shared role-completion chart; old rows stay on legacy reply recovery. */
+  completionEnabled: boolean
   capacityRequestID: string | null
   route: ModelPolicy | null
   inputHash: string
@@ -111,6 +113,7 @@ type RunRow = {
   parent_session_id: string
   session_id: string
   message_id: string
+  completion_enabled: number
   capacity_request_id: string | null
   route_json: string
   input_hash: string
@@ -238,6 +241,16 @@ function installGambitsSchema(db: Database) {
         SELECT RAISE(ABORT,'Gambit revision facts are immutable');
       END;
   `)
+  const columns = new Set(
+    db
+      .query<{ name: string }, []>("PRAGMA table_info(gambit_builder_runs)")
+      .all()
+      .map((column) => column.name),
+  )
+  if (!columns.has("completion_enabled"))
+    db.exec(
+      "ALTER TABLE gambit_builder_runs ADD COLUMN completion_enabled INTEGER NOT NULL DEFAULT 0",
+    )
   installDeliverySchema(db)
   installEvaluationSchema(db)
   void MODULE
@@ -288,6 +301,7 @@ const runOf = (row: RunRow): GambitRun => ({
   parentSessionID: row.parent_session_id,
   sessionID: row.session_id,
   messageID: row.message_id,
+  completionEnabled: row.completion_enabled === 1,
   capacityRequestID: row.capacity_request_id,
   route: JSON.parse(row.route_json) as ModelPolicy | null,
   inputHash: row.input_hash,
@@ -451,6 +465,7 @@ export class GambitStore {
     messageID: string
     route: ModelPolicy | null
     inputHash: string
+    completionEnabled?: boolean
     inventorySpan?: { startedAt: number; endedAt: number } | null
     at?: number
   }): GambitRun {
@@ -468,8 +483,8 @@ export class GambitStore {
       db.query(
         `INSERT INTO gambit_builder_runs
           (id,project_key,inventory_id,purpose,state,parent_session_id,session_id,message_id,
-           capacity_request_id,route_json,input_hash,started_at,updated_at)
-         VALUES(?,?,?,?, 'queued',?,?,?,?,?,?,?,?)`,
+           completion_enabled,capacity_request_id,route_json,input_hash,started_at,updated_at)
+         VALUES(?,?,?,?, 'queued',?,?,?,?,?,?,?,?,?)`,
       ).run(
         id,
         input.projectKey,
@@ -478,6 +493,7 @@ export class GambitStore {
         input.parentSessionID,
         input.sessionID,
         input.messageID,
+        input.completionEnabled === true ? 1 : 0,
         null,
         JSON.stringify(input.route),
         input.inputHash,
@@ -505,7 +521,7 @@ export class GambitStore {
       const row = db
         .query<RunRow, [string]>(
           `SELECT id,project_key,inventory_id,purpose,state,parent_session_id,session_id,message_id,
-                  capacity_request_id,route_json,input_hash,started_at,updated_at,finished_at,reply_text,
+                  completion_enabled,capacity_request_id,route_json,input_hash,started_at,updated_at,finished_at,reply_text,
                   error,input_tokens,output_tokens,cache_read_tokens
            FROM gambit_builder_runs WHERE id=? LIMIT 1`,
         )
@@ -519,7 +535,7 @@ export class GambitStore {
       const row = db
         .query<RunRow, [string]>(
           `SELECT id,project_key,inventory_id,purpose,state,parent_session_id,session_id,message_id,
-                  capacity_request_id,route_json,input_hash,started_at,updated_at,finished_at,reply_text,
+                  completion_enabled,capacity_request_id,route_json,input_hash,started_at,updated_at,finished_at,reply_text,
                   error,input_tokens,output_tokens,cache_read_tokens
            FROM gambit_builder_runs WHERE project_key=? ORDER BY started_at DESC,rowid DESC LIMIT 1`,
         )
@@ -533,7 +549,7 @@ export class GambitStore {
       const row = db
         .query<RunRow, [string]>(
           `SELECT id,project_key,inventory_id,purpose,state,parent_session_id,session_id,message_id,
-                  capacity_request_id,route_json,input_hash,started_at,updated_at,finished_at,reply_text,
+                  completion_enabled,capacity_request_id,route_json,input_hash,started_at,updated_at,finished_at,reply_text,
                   error,input_tokens,output_tokens,cache_read_tokens
            FROM gambit_builder_runs WHERE project_key=?
            AND state IN ('queued','waiting-capacity','creating','running','cancelling')
@@ -573,6 +589,7 @@ export class GambitStore {
         GambitRun,
         | "capacityRequestID"
         | "parentSessionID"
+        | "messageID"
         | "replyText"
         | "error"
         | "inputTokens"
@@ -586,7 +603,7 @@ export class GambitStore {
       const current = db
         .query<RunRow, [string]>(
           `SELECT id,project_key,inventory_id,purpose,state,parent_session_id,session_id,message_id,
-                  capacity_request_id,route_json,input_hash,started_at,updated_at,finished_at,reply_text,
+                  completion_enabled,capacity_request_id,route_json,input_hash,started_at,updated_at,finished_at,reply_text,
                   error,input_tokens,output_tokens,cache_read_tokens
            FROM gambit_builder_runs WHERE id=? LIMIT 1`,
         )
@@ -594,7 +611,7 @@ export class GambitStore {
       if (!current) throw new Error("Gambit Builder run is missing")
       db.query(
         `UPDATE gambit_builder_runs SET
-           capacity_request_id=?,parent_session_id=?,reply_text=?,error=?,input_tokens=?,
+           capacity_request_id=?,parent_session_id=?,message_id=?,reply_text=?,error=?,input_tokens=?,
            output_tokens=?,cache_read_tokens=?,updated_at=?
          WHERE id=?`,
       ).run(
@@ -602,6 +619,7 @@ export class GambitStore {
           ? current.capacity_request_id
           : patch.capacityRequestID,
         patch.parentSessionID ?? current.parent_session_id,
+        patch.messageID ?? current.message_id,
         patch.replyText === undefined ? current.reply_text : patch.replyText,
         patch.error === undefined ? current.error : patch.error,
         patch.inputTokens === undefined ? current.input_tokens : patch.inputTokens,

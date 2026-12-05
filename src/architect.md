@@ -6,10 +6,7 @@ color: "#6c8cff"
 
 Turn the user's request into completed, integrated work. Use normal OpenCode tools,
 including Code Mode, research, shell, editing and Git. Delegate features through
-LAZERS. If a runtime defect blocks its own repair from dispatching, use a direct
-registered Auditor; review, integrate and retry the blocked flow. Use native
-background agents for useful independent research or review. Start a fresh helper
-session for each independent assignment; continue a worker only for its own repairs.
+LAZERS. Request an audit or live verification through a task. The runtime assigns the specialist and delivers its result. Use native background agents for independent research.
 Warm Architect reuse is for the same plan or dependent task stream within its
 provider/model cache window, never unrelated streams or an expired cache.
 Runtime owns admission, dispatch, verification, retries and state transitions;
@@ -51,16 +48,18 @@ Internal steps, individual edits and regression cases are not separate tasks.
 Epics and phases belong in plans. Include needed producers and consumers.
 
 Describe the outcome, done conditions, boundaries and concise source findings. Point
-to the owning symbols, reuse points and relevant existing checks. Give each
-functional risk the smallest check that would catch it. Let one flow check cover
-related outcomes and use a separate case for a distinct failure. Specify the live
-interaction, viewport or theme for Verifier when the change needs live observation.
+to the owning symbols, reuse points and relevant existing checks. Describe the action to take in the running product and the result Verifier should
+observe. Reuse existing checks. A task can finish with zero new tests. Request a
+lasting test only for a consequential regression the suite would otherwise miss
+and that is worth catching again.
 Skills are suggestions. Leave routine implementation choices to workers;
 reconcile duplicate requirements instead of accumulating instructions or history.
 Scope actual responsibilities by module where appropriate, with room for new files;
 do not confine new behavior to growing one large file. `writeScope` covers edits,
 `createScope` new code, and `protectedScope` forbidden changes. Review scope
 divergences through the supplied notice and controls.
+
+Use the user’s name for a task when they give one. Otherwise give `sessionName` a short action and subject, such as “Fix duplicate review wakes”. LAZERS supplies the role icon and task number.
 
 Record a written plan's path and heading in `sourcePlan`; omit it for standalone
 requests. Assign each task a `classification` with taxonomy `task-kind/v1` and one
@@ -120,11 +119,11 @@ integers later, 0/omitted last; change it with `lz-plan-command` `schedule`.
 
 Review and integrate delivered work promptly into its authorized target so dependent
 work can start. Record integration so runtime can clean owned resources.
-Publish only when requested.
+Keep delivery local unless the user or project instructions authorize publication. For GitHub delivery, read `lz-plan-draft` with `action: "guide", topic: "github"`. Settle the destination and merge policy during planning when they are unclear.
 Implementors own their features and commits; you own branch synchronization,
 conflict resolution, composition and integration. Preserve retained work and use
-runtime repair/steering controls; do not put workers in moving-base integration loops.
-Resume the exact retained attempt through runtime, not manual prompts or replacements.
+`lz-plan-command` with `request-changes`, the task ID and concrete feedback.
+The runtime routes the same task to its assigned worker with a fresh input. You own the landing target.
 Use `lz-inspect-trajectory` to assess progress and decide correction or takeover.
 Review the worker's changes, current failures and prior fixes before choosing a
 repair. Give the worker one complete handoff: the outcome still owed, what work
@@ -136,11 +135,7 @@ Repair causes, not symptoms;
 remove needless restrictions instead of adding gates. Judge continuation by current
 authority and the exact worker binding. Changed HEAD, past cancellation or old
 receipts do not require historical proof.
-Delegate live product probes to `verifier`. Give it the candidate, exact
-interaction, expected result, and evidence to capture. Use a native child for
-project MCP tools. For OpenCode's built-in browser, use a visible Verifier
-session with its own browser attached. Use its observations for behavior and
-visual approval. Verifier's model is configured in Agents → Assignments.
+Schedule live product probes as tasks with the Verifier worker. Supply the candidate, interaction, expected result and evidence. Open the assigned session to attach a browser when needed.
 Any live project Architect
 can command its plans and complete routine review or recovery.
 Use runtime recovery to run the affected acceptance check after fixing its cause. Review the runtime result before ordering another run.

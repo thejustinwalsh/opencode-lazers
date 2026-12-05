@@ -28,7 +28,6 @@ src/planning/store.ts:619 | star | planning_runs | one row by primary key | SELE
 src/planning/store.ts:629 | star | planning_runs | one row by request or review key | SELECT * FROM planning_runs WHERE review_id=? ORDER BY started_at, attempt, id
 src/planning/store.ts:669 | star | planning_findings | children of one parent row (plan, adoption, planning, review or operation); size follows the parent | SELECT * FROM planning_findings WHERE planning_id=? ORDER BY rowid
 src/planning/store.ts:692 | star | planning_questions | children of one parent row (plan, adoption, planning, review or operation); size follows the parent | SELECT * FROM planning_questions WHERE planning_id=? ORDER BY rowid
-src/planning/store.ts:715 | star | planning_tasked | children of one parent row (plan, adoption, planning, review or operation); size follows the parent | SELECT * FROM planning_tasked WHERE planning_id=? ORDER BY rowid
 src/progress/recorder.ts:1844 | star+all | native_tool_calls | one row by identity key (LIMIT 2 or the key) | SELECT * FROM native_tool_calls WHERE project_directory=? AND session_id=? ORDER BY first_
 src/progress/recorder.ts:1863 | star | native_tool_calls | one row by identity key (LIMIT 2 or the key) | SELECT * FROM native_tool_calls WHERE project_directory=? AND session_id=? AND identity_ki
 src/progress/recorder.ts:1870 | star | native_tool_calls | one row by identity key (LIMIT 2 or the key) | SELECT * FROM native_tool_calls WHERE project_directory=? AND session_id=? AND local_invoc
@@ -50,7 +49,6 @@ src/recovery/handoff/store.ts:721 | all | recovery_handoff_rounds | rows of one 
 src/recovery/handoff/store.ts:962 | all | recovery_handoff_events | rows of one handoff request or review (small, request-keyed) | SELECT data FROM recovery_handoff_events WHERE project_directory=? AND request_id=? AND ki
 src/recovery/handoff/store.ts:2502 | all | recovery_handoff_events | rows of one handoff request or review (small, request-keyed) | SELECT data FROM recovery_handoff_events WHERE project_directory=? AND request_id=? AND ki
 src/recovery/handoff/store.ts:2550 | all | recovery_handoff_rounds | rows of one handoff request or review (small, request-keyed) | SELECT payload FROM recovery_handoff_rounds WHERE project_directory=? AND request_id=? AND
-src/recovery/trajectory-facts.ts:112 | all | runner_transitions | grouped by event, from-state and block reason: one row per distinct outcome of one task's transitions | SELECT event, CASE WHEN event IN ('REPAIR','RETAINED_REPAIR') THEN json_extract(payload,'$
 src/recovery/trajectory-facts.ts:123 | all | runner_transitions | worker start/stop events of one task: about two small rows per attempt, no payload | SELECT event, CASE WHEN event='WORKER_STOPPED' THEN json_extract(payload,'$.outcome') END
 src/recovery/trajectory-facts.ts:270 | all | runner_progress | one row per distinct edit target list of one attempt, failed edits dropped in SQL; content only for rows without fileTargets | SELECT max(seq) AS seq, json_extract(payload,'$.fileTargets.paths') AS paths, CASE WHEN js
 src/retention/audit-runs.ts:158 | all | audit_sections | children of one audit run (one row per analysis kind) | SELECT analysis FROM audit_sections WHERE run_id=?
@@ -120,7 +118,6 @@ src/runner/store.ts:1760 | all | runner_plans | ids of plans in cleanup states (
 src/runner/store.ts:1770 | all | runner_plans | ids of plans in cleanup states (open set) | SELECT id FROM runner_plans WHERE project_directory=? AND state IN ('cleanup-blocked','can
 src/runner/store.ts:1778 | star | runner_continuations | one row: plan_id is the key | SELECT * FROM runner_continuations WHERE plan_id=?
 src/runner/store.ts:2021 | star+all | runner_architect_renewal_plans | children of one parent row (plan, adoption, planning, review or operation); size follows the parent | SELECT rp.* FROM runner_architect_renewal_plans rp JOIN runner_architect_renewals r ON r.i
-src/runner/store.ts:2593 | all | runner_plans | ids of one Architect owner's plans | SELECT id FROM runner_plans WHERE project_directory=? AND owner=? ORDER BY rowid
 src/runner/store.ts:2755 | star | runner_continuations | one row: plan_id is the key | SELECT * FROM runner_continuations WHERE plan_id=?
 src/runner/store.ts:2810 | star | runner_continuations | one row: plan_id is the key | SELECT * FROM runner_continuations WHERE plan_id=?
 src/runner/store.ts:3061 | all | runner_plans | ids of one Architect owner's plans | SELECT id,version FROM runner_plans WHERE project_directory=? AND owner=? ORDER BY rowid
@@ -129,8 +126,6 @@ src/runner/store.ts:3072 | star+all | runner_architect_renewal_plans | children 
 src/runner/store.ts:3089 | star | runner_continuations | one row: plan_id is the key | SELECT * FROM runner_continuations WHERE plan_id=?
 src/runner/store.ts:3289 | star+all | runner_architect_renewal_plans | children of one parent row (plan, adoption, planning, review or operation); size follows the parent | SELECT * FROM runner_architect_renewal_plans WHERE renewal_id=? AND transferred=1 ORDER BY
 src/runner/store.ts:3376 | star | runner_continuations | one row: plan_id is the key | SELECT * FROM runner_continuations WHERE plan_id=?
-src/runner/store.ts:3387 | star | runner_continuations | one row: plan_id is the key | SELECT * FROM runner_continuations WHERE plan_id=?
-src/runner/store.ts:3402 | star | runner_continuations | one row: plan_id is the key | SELECT * FROM runner_continuations WHERE plan_id=?
 src/runner/store.ts:3520 | all | runner_outbox | receipt entries of one outbox row (child rows, append-only) | SELECT o.*,CAST(json_extract(o.payload,'$.version') AS INTEGER) AS version,o.rowid AS sequ
 src/runner/store.ts:3538 | all | runner_outbox_receipts | receipt entries of one outbox row (child rows, append-only) | SELECT body FROM runner_outbox_receipts WHERE outbox_id=? ORDER BY seq
 src/runner/store.ts:3550 | all | runner_outbox_receipts | receipt entries of one outbox row (child rows, append-only) | SELECT DISTINCT je.value AS value FROM runner_outbox_receipts r, json_each(r.body,'$.coale

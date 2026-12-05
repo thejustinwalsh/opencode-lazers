@@ -1,5 +1,5 @@
+import { prTargetIDForTask } from "./target-reservation.ts"
 import { settledPlanWorkStates } from "./plan-machine.ts"
-import { outcomeTaskIDs } from "./outcome-streams.ts"
 import { existsSync } from "node:fs"
 import { installProgressDisplayBackfill } from "../progress/display-backfill.ts"
 import { installProgressDisplaySchema } from "../progress/display-store.ts"
@@ -32,6 +32,8 @@ import { ensureCleanupRevisions } from "../observability/cleanup-revision.ts"
 import { ensureObservationRevision } from "../observability/source-revision.ts"
 import type { Database } from "bun:sqlite"
 import { installTaskPhases } from "./task-phase.ts"
+import { installCommitHandoffSchema } from "./commit-handoff-store.ts"
+import { ensureRoutedCompletionColumns } from "./routed-completion.ts"
 import { schemaModules } from "../database-schema.ts"
 import {
   retireHumanEvidenceGate,
@@ -942,6 +944,8 @@ export function installPlanWaitContext(db: Database) {
     BEGIN UPDATE runner_plans SET wait_context=NULL WHERE id=NEW.id; END`)
 }
 
+export type PlanSubmitCommit = (db: Database, planID: string) => void
+
 export class RunnerStore {
   /** Settles once the plan-scoped transition indexes exist (or the background build gave up). */
   readonly transitionIndexes: Promise<void>
@@ -1020,6 +1024,16 @@ export class RunnerStore {
       CREATE TABLE IF NOT EXISTS runner_dispatch_resets (
         project_directory TEXT NOT NULL, session_id TEXT NOT NULL, input_id TEXT NOT NULL, compact_id TEXT NOT NULL,
         PRIMARY KEY(project_directory,session_id)
+      );
+      CREATE TABLE IF NOT EXISTS runner_completion_replies (
+        operation_id TEXT NOT NULL, input_id TEXT NOT NULL, assistant_id TEXT NOT NULL,
+        call_id TEXT NOT NULL, reply TEXT NOT NULL,
+        PRIMARY KEY(operation_id,input_id,assistant_id,call_id)
+      );
+      CREATE TABLE IF NOT EXISTS runner_task_results (
+        attempt_id TEXT NOT NULL REFERENCES runner_attempts(id) ON DELETE CASCADE,
+        assignment_id TEXT NOT NULL, input_id TEXT NOT NULL, state TEXT NOT NULL,
+        result TEXT, assistant_id TEXT, PRIMARY KEY(attempt_id,assignment_id,input_id)
       );
       CREATE TABLE IF NOT EXISTS runner_dispatch_cache (
         project_directory TEXT NOT NULL, session_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
@@ -1190,6 +1204,8 @@ export class RunnerStore {
       );
     `)
         installPlanWaitContext(db)
+        ensureRoutedCompletionColumns(db)
+        installCommitHandoffSchema(db)
         const toolCallColumns = new Set(
           db
             .query<{ name: string }, []>("PRAGMA table_info(native_tool_calls)")
@@ -1684,19 +1700,6 @@ export class RunnerStore {
   /** Every plan of the project with its body, in display order, a page at a time. */
   eachPlan(): Generator<PlanRow> {
     return this.planPages<PlanRow>("*")
-  }
-  /** Current plan owners only; historical settled plans never participate in Architect routing. */
-  activePlanOwners(): string[] {
-    return this.read((db) =>
-      db
-        .query<{ owner: string }, [string]>(
-          `SELECT DISTINCT owner FROM runner_plans
-           WHERE project_directory=? AND state NOT IN ('integrated','incorporated','cancelled')
-           ORDER BY owner LIMIT 256`,
-        )
-        .all(this.repository.projectDirectory)
-        .map(({ owner }) => owner),
-    )
   }
   /**
    * One page of plans with their bodies in display order: at most `limit`, starting after the
@@ -2633,289 +2636,6 @@ export class RunnerStore {
       ["creating", "archiving", "recovering-input", "rolling-back"].includes(renewal.state),
     )
   }
-  /**
-   * One source row per session, kept across renewals: a later renewal of a session that already
-   * has a row (an earlier renewal committed, or a retry) re-prepares it and restarts its scan.
-   */
-  private prepareArchitectSource(
-    db: Database,
-    sessionID: string,
-    renewalID: string,
-    anchorPlanID: string,
-    now: number,
-  ) {
-    db.query(
-      `INSERT INTO runner_architect_sources(
-        session_id,renewal_id,anchor_plan_id,scan_cursor,scan_sweep,revision,state,updated_at
-      ) VALUES(?,?,?,NULL,0,0,?,?) ON CONFLICT(session_id) DO UPDATE SET
-        renewal_id=excluded.renewal_id,anchor_plan_id=excluded.anchor_plan_id,
-        scan_cursor=NULL,scan_sweep=0,state=excluded.state,
-        scan_complete_at=NULL,observation_json=NULL,updated_at=excluded.updated_at`,
-    ).run(
-      sessionID,
-      renewalID,
-      anchorPlanID,
-      architectSourceTransition(this.architectSource(sessionID)?.state ?? "preparing", "PREPARE"),
-      now,
-    )
-  }
-  beginArchitectRenewal(input: {
-    schedulerOwner: string
-    fence: number
-    anchorPlanID: string
-    previousSessionID: string
-    directory: string
-    model: string
-    idleAt: number
-    now: number
-    handoffMessageID: string
-  }) {
-    return this.fenced(input.schedulerOwner, input.fence, (db) => {
-      const plans = db
-        .query<{ id: string }, [string, string]>(
-          "SELECT id FROM runner_plans WHERE project_directory=? AND owner=? ORDER BY rowid",
-        )
-        .all(this.repository.projectDirectory, input.previousSessionID)
-      if (!plans.length || !plans.some((plan) => plan.id === input.anchorPlanID)) return null
-
-      const continuity = db
-        .query<
-          Pick<ArchitectContinuityRow, "revision" | "decisions" | "unresolved_questions">,
-          [string, string]
-        >(
-          `SELECT revision,decisions,unresolved_questions FROM runner_architect_continuity
-           WHERE project_directory=? AND session_id=?`,
-        )
-        .get(this.repository.projectDirectory, input.previousSessionID)
-      if (!continuity) return null
-      const continuityJSON = JSON.stringify({
-        revision: continuity.revision,
-        decisions: JSON.parse(continuity.decisions) as string[],
-        unresolvedQuestions: JSON.parse(continuity.unresolved_questions) as string[],
-      })
-      const stored = db
-        .query<{ input_count: number; input_fingerprint: string }, [string, string, number]>(
-          `SELECT input_count,input_fingerprint FROM runner_architect_continuity_coverage
-           WHERE project_directory=? AND session_id=? AND continuity_revision=?`,
-        )
-        .get(this.repository.projectDirectory, input.previousSessionID, continuity.revision)
-      if (!stored) return null
-      // The checkpoint's rows are the truth and its stored count and fingerprint summarize them.
-      // Only a renewal about to be written pays for the paged recompute; a mismatch rebuilds the
-      // summary from the rows, records the repair and the renewal carries the rebuilt summary.
-      const verifiedCoverage = () => {
-        const rebuilt = fingerprintStrings(
-          pagedMessageIDs(
-            db,
-            `SELECT message_id FROM runner_architect_continuity_inputs
-             WHERE project_directory=? AND session_id=? AND continuity_revision=?`,
-            [this.repository.projectDirectory, input.previousSessionID, continuity.revision],
-          ),
-        )
-        if (
-          rebuilt.count === stored.input_count &&
-          rebuilt.fingerprint === stored.input_fingerprint
-        )
-          return stored
-        db.query(
-          `UPDATE runner_architect_continuity_coverage SET input_count=?,input_fingerprint=?
-           WHERE project_directory=? AND session_id=? AND continuity_revision=?`,
-        ).run(
-          rebuilt.count,
-          rebuilt.fingerprint,
-          this.repository.projectDirectory,
-          input.previousSessionID,
-          continuity.revision,
-        )
-        this.record(input.anchorPlanID, null, "ARCHITECT_CONTINUITY_COVERAGE_REPAIRED", {
-          sessionID: input.previousSessionID,
-          continuityRevision: continuity.revision,
-          stored: { count: stored.input_count, fingerprint: stored.input_fingerprint },
-          rebuilt,
-        })
-        return { input_count: rebuilt.count, input_fingerprint: rebuilt.fingerprint }
-      }
-      // The renewal's coverage rows are the checkpoint's, copied in SQL.
-      const copyCoverage = (renewalID: string) =>
-        db
-          .query(
-            `INSERT INTO runner_architect_renewal_coverage(renewal_id,session_id,message_id)
-             SELECT ?,session_id,message_id FROM runner_architect_continuity_inputs
-             WHERE project_directory=? AND session_id=? AND continuity_revision=?`,
-          )
-          .run(
-            renewalID,
-            this.repository.projectDirectory,
-            input.previousSessionID,
-            continuity.revision,
-          )
-      // The first user input the checkpoint does not cover, found in SQL.
-      const uncoveredInput = db
-        .query<{ message_id: string }, [string, string, number]>(
-          `SELECT i.message_id FROM runner_architect_inputs i
-           WHERE i.session_id=? AND i.native_type='user'
-             AND NOT EXISTS (
-               SELECT 1 FROM runner_architect_continuity_inputs c
-               WHERE c.project_directory=? AND c.session_id=i.session_id
-                 AND c.continuity_revision=? AND c.message_id=i.message_id
-             )
-           ORDER BY i.observed_at,i.message_id LIMIT 1`,
-        )
-        .get(input.previousSessionID, this.repository.projectDirectory, continuity.revision)
-      if (uncoveredInput) {
-        this.recordOnce(input.anchorPlanID, null, "ARCHITECT_RENEWAL_BLOCKED_STALE_CHECKPOINT", {
-          sessionID: input.previousSessionID,
-          continuityRevision: continuity.revision,
-          uncoveredInputID: uncoveredInput.message_id,
-        })
-        return null
-      }
-
-      const recentInput = db
-        .query<{ message_id: string }, [string, number]>(
-          `SELECT message_id FROM runner_architect_inputs
-           WHERE session_id=? AND observed_at>=? AND disposition='prompt' LIMIT 1`,
-        )
-        .get(input.previousSessionID, input.idleAt)
-      if (recentInput) return null
-
-      const latest = db
-        .query<ArchitectRenewalRow, [string, string]>(
-          `SELECT ${columnList("r", RENEWAL_COLUMNS)} FROM runner_architect_renewals r
-           JOIN runner_plans anchor ON anchor.id=r.anchor_plan_id
-           WHERE r.previous_session_id=? AND anchor.project_directory=?
-           ORDER BY r.started_at DESC,r.generation DESC LIMIT 1`,
-        )
-        .get(input.previousSessionID, this.repository.projectDirectory)
-      if (
-        latest &&
-        ["creating", "archiving", "recovering-input", "rolling-back"].includes(latest.state)
-      )
-        return latest
-
-      if (latest && ["deferred", "archive-failed"].includes(latest.state)) {
-        const blocked =
-          latest.error === RENEWAL_SUCCESSOR_FOREIGN
-            ? RENEWAL_SUCCESSOR_FOREIGN
-            : latest.model !== input.model || latest.directory !== input.directory
-              ? "Selected route or directory changed after the prior successor was created"
-              : undefined
-        if (blocked) {
-          // Judged on every plan step: an unchanged refusal is one observation, not one per tick.
-          this.recordOnce(latest.anchor_plan_id, null, "ARCHITECT_RENEWAL_RETRY_BLOCKED", {
-            renewalID: latest.id,
-            reason: blocked,
-          })
-          return null
-        }
-        const coverage = verifiedCoverage()
-        db.query(
-          `UPDATE runner_architect_renewals SET idle_at=?,state=lz_runner_transition('renewal',state,'creating'),handoff_message_id=?,
-             handoff_outbox_id=NULL,input_message_id=NULL,error=NULL,continuity_json=?,started_at=?,
-             coverage_count=?,coverage_fingerprint=?
-           WHERE id=? AND state IN ('deferred','archive-failed')`,
-        ).run(
-          input.idleAt,
-          input.handoffMessageID,
-          continuityJSON,
-          input.now,
-          coverage.input_count,
-          coverage.input_fingerprint,
-          latest.id,
-        )
-        db.query("DELETE FROM runner_architect_renewal_coverage WHERE renewal_id=?").run(latest.id)
-        copyCoverage(latest.id)
-        this.prepareArchitectSource(
-          db,
-          input.previousSessionID,
-          latest.id,
-          input.anchorPlanID,
-          input.now,
-        )
-        db.query(
-          "UPDATE runner_architect_inputs SET renewal_id=COALESCE(renewal_id,?) WHERE session_id=?",
-        ).run(latest.id, input.previousSessionID)
-        for (const plan of plans) {
-          const continuation = db
-            .query<ContinuationRow, [string]>("SELECT * FROM runner_continuations WHERE plan_id=?")
-            .get(plan.id)
-          db.query(
-            `INSERT INTO runner_architect_renewal_plans(renewal_id,plan_id,prior_continuation,transferred)
-             VALUES(?,?,?,0) ON CONFLICT(renewal_id,plan_id) DO UPDATE SET
-             prior_continuation=excluded.prior_continuation,transferred=0`,
-          ).run(latest.id, plan.id, continuation ? JSON.stringify(continuation) : null)
-        }
-        return db
-          .query<ArchitectRenewalRow, [string]>(
-            `SELECT ${columnList("r", RENEWAL_COLUMNS)} FROM runner_architect_renewals r WHERE r.id=?`,
-          )
-          .get(latest.id)!
-      }
-
-      const continuations = plans.flatMap((plan) => {
-        const row = db
-          .query<{ generation: number }, [string]>(
-            "SELECT generation FROM runner_continuations WHERE plan_id=?",
-          )
-          .get(plan.id)
-        return row ? [row.generation] : []
-      })
-      const generation = Math.max(0, ...continuations) + 1
-      const coverage = verifiedCoverage()
-      const id = crypto.randomUUID()
-      const successorSessionID = `ses_${crypto.randomUUID().replaceAll("-", "")}`
-      db.query(
-        `INSERT INTO runner_architect_renewals(
-          id,anchor_plan_id,previous_session_id,successor_session_id,directory,model,idle_at,
-          generation,state,handoff_message_id,handoff_outbox_id,input_message_id,error,continuity_json,
-          started_at,coverage_count,coverage_fingerprint
-        ) VALUES(?,?,?,?,?,?,?,?,'creating',?,NULL,NULL,NULL,?,?,?,?)`,
-      ).run(
-        id,
-        input.anchorPlanID,
-        input.previousSessionID,
-        successorSessionID,
-        input.directory,
-        input.model,
-        input.idleAt,
-        generation,
-        input.handoffMessageID,
-        continuityJSON,
-        input.now,
-        coverage.input_count,
-        coverage.input_fingerprint,
-      )
-      this.prepareArchitectSource(db, input.previousSessionID, id, input.anchorPlanID, input.now)
-      db.query(
-        "UPDATE runner_architect_inputs SET renewal_id=COALESCE(renewal_id,?) WHERE session_id=?",
-      ).run(id, input.previousSessionID)
-      copyCoverage(id)
-      for (const plan of plans) {
-        const continuation = db
-          .query<ContinuationRow, [string]>("SELECT * FROM runner_continuations WHERE plan_id=?")
-          .get(plan.id)
-        db.query(
-          "INSERT INTO runner_architect_renewal_plans(renewal_id,plan_id,prior_continuation,transferred) VALUES(?,?,?,0)",
-        ).run(id, plan.id, continuation ? JSON.stringify(continuation) : null)
-      }
-      this.record(input.anchorPlanID, null, "ARCHITECT_RENEWAL_PREPARED", {
-        renewalID: id,
-        previousSessionID: input.previousSessionID,
-        successorSessionID,
-        generation,
-        planIDs: plans.map((plan) => plan.id),
-        idleAt: input.idleAt,
-        continuityRevision: continuity.revision,
-        continuityCoverageCount: coverage.input_count,
-        continuityCoverageFingerprint: coverage.input_fingerprint,
-      })
-      return db
-        .query<ArchitectRenewalRow, [string]>(
-          `SELECT ${columnList("r", RENEWAL_COLUMNS)} FROM runner_architect_renewals r WHERE r.id=?`,
-        )
-        .get(id)!
-    })
-  }
   observeArchitectInput(
     sessionID: string,
     messageID: string,
@@ -3574,35 +3294,28 @@ export class RunnerStore {
   outboxForDelivery(projectDirectory = this.repository.projectDirectory): OutboxRow[] {
     return [...this.pendingOutbox(projectDirectory)]
   }
-  /** Task IDs previously delivered to an Architect, including integrated work. */
-  architectStreamTaskIDs(sessionID: string): string[] {
-    const rows = this.read((db) =>
-      db
-        .query<{ payload: string }, [string, string]>(
-          `SELECT o.payload FROM runner_outbox o JOIN runner_plans p ON p.id=o.plan_id
-           WHERE p.project_directory=? AND o.session_id=?
-             AND o.state='delivered'
-             AND p.state NOT IN ('incorporated','cancelled')
-           ORDER BY o.rowid DESC LIMIT 100`,
-        )
-        .all(this.repository.projectDirectory, sessionID),
-    )
-    return [...new Set(rows.flatMap(outcomeTaskIDs))]
-  }
-  /** Architect recipients for plans containing the incoming stream or its prerequisites. */
-  architectStreamSessionIDs(taskIDs: readonly string[]): string[] {
+  /** Only a prior resumable delivery to this binding counts as a return. */
+  hasPriorArchitectDelivery(
+    planID: string,
+    sessionID: string,
+    taskIDs: readonly string[],
+  ): boolean {
     return this.read((db) =>
-      db
-        .query<{ session_id: string }, [string, string]>(
-          `SELECT o.session_id FROM runner_outbox o JOIN runner_plans p ON p.id=o.plan_id
-           WHERE p.project_directory=? AND o.state IN ('pending','delivered')
-             AND p.state NOT IN ('incorporated','cancelled')
-             AND EXISTS (SELECT 1 FROM runner_nodes n WHERE n.plan_id=p.id
-               AND n.task_id IN (SELECT value FROM json_each(?)))
-           GROUP BY o.session_id ORDER BY max(o.rowid) DESC LIMIT 256`,
-        )
-        .all(this.repository.projectDirectory, JSON.stringify(taskIDs))
-        .map(({ session_id }) => session_id),
+      Boolean(
+        db
+          .query<{ found: number }, [string, string, string]>(
+            `SELECT 1 AS found FROM runner_outbox o
+         WHERE o.plan_id=?1 AND o.session_id=?2 AND o.state='delivered' AND o.resume=1
+           AND (?3='[]' OR (json_valid(o.payload) AND EXISTS (
+             SELECT 1 FROM json_each(?3) wanted
+             WHERE wanted.value=json_extract(o.payload,'$.taskID')
+               OR EXISTS (SELECT 1 FROM json_each(o.payload,'$.taskIDs') t WHERE t.value=wanted.value)
+               OR EXISTS (SELECT 1 FROM json_each(o.payload,'$.reviewableTasks') r
+                          WHERE CASE WHEN r.type='object' THEN json_extract(r.value,'$.taskID') END=wanted.value)
+           ))) LIMIT 1`,
+          )
+          .get(planID, sessionID, JSON.stringify(taskIDs)),
+      ),
     )
   }
   outboxRowByMessage(sessionID: string, messageID: string): OutboxRow | undefined {
@@ -3831,6 +3544,9 @@ export class RunnerStore {
       () => this.read((db) => narrowingDelivered(db, taskID)),
     )
   }
+  prTargetID(taskID: string): string | undefined {
+    return this.read((db) => prTargetIDForTask(db, this.repository.projectDirectory, taskID))
+  }
   planWorkspaceDirectory(planID: string): string {
     const plan = this.plan(planID)
     if (!plan) return this.repository.projectDirectory
@@ -3866,12 +3582,14 @@ export class RunnerStore {
         shared: this.isPlanHomeWorkspace(attempt.plan_id, attempt.workspace),
         scopes: this.effectiveReservationScope(attempt.task_id),
         workspaceKey: this.planWorkspaceKey(attempt.plan_id),
+        prTargetID: this.prTargetID(attempt.task_id),
       })),
       ...this.activeAdoptions().map((adoption) => ({
         taskID: adoption.task_id,
         shared: false,
         scopes: this.effectiveReservationScope(adoption.task_id),
         workspaceKey: this.planWorkspaceKey(adoption.plan_id),
+        prTargetID: this.prTargetID(adoption.task_id),
       })),
     ]
   }
@@ -4005,7 +3723,12 @@ export class RunnerStore {
         : {}),
     }
   }
-  command<T>(requestID: string, input: unknown, run: (db: Database) => T): T {
+  command<T>(
+    requestID: string,
+    input: unknown,
+    run: (db: Database) => T,
+    replay?: (db: Database, result: T) => void,
+  ): T {
     return this.atomic((db) => {
       const hash = fingerprint(input)
       const previous = db
@@ -4016,7 +3739,9 @@ export class RunnerStore {
       if (previous) {
         if (!this.sameRequest(previous.fingerprint, hash, input))
           throw new Error("Request identity conflict")
-        return JSON.parse(previous.receipt) as T
+        const result = JSON.parse(previous.receipt) as T
+        replay?.(db, result)
+        return result
       }
       const result = run(db)
       db.query("INSERT INTO runner_commands VALUES(?,?,?,?)").run(
@@ -4078,6 +3803,7 @@ export class RunnerStore {
     timeoutDefaults: VerificationTimeoutDefaults = verificationTimeoutDefaults(),
     home?: PlanWorkspaceBinding,
     startOptions: { startBranch?: string } = {},
+    beforeCommit?: PlanSubmitCommit,
   ) {
     const submission = PlanSubmissionInput.parse(input)
     if (!submission.baseCommit)
@@ -4087,70 +3813,83 @@ export class RunnerStore {
       ...(home ? { home } : {}),
       ...startOptions,
     })
-    return this.command(plan.requestID, { plan, owner }, (db) => {
-      this.validatePlanDependencies(plan.afterPlans ?? [])
-      const invalidCombinedTimings = invalidVerificationTimings(plan.verification, timeoutDefaults)
-      if (invalidCombinedTimings.length)
-        throw new Error(
-          `Combined verification check ${invalidCombinedTimings[0]!.checkID} inactivity allowance exceeds the configured hard backstop`,
-        )
-      for (const node of plan.nodes) {
-        if (this.repository.taskDisposition(node.taskID))
-          throw new Error("Task has been retired; inspect its disposition")
-        const task = this.repository.get(node.taskID)
-        if (!task || task.revision !== node.revision)
-          throw new Error(`Missing, foreign, or stale task ${node.taskID}`)
-        const invalidTaskTimings = invalidVerificationTimings(
-          task.proposal.verification,
+    return this.command(
+      plan.requestID,
+      { plan, owner },
+      (db) => {
+        this.validatePlanDependencies(plan.afterPlans ?? [])
+        const invalidCombinedTimings = invalidVerificationTimings(
+          plan.verification,
           timeoutDefaults,
         )
-        if (invalidTaskTimings.length)
+        if (invalidCombinedTimings.length)
           throw new Error(
-            `Task verification check ${invalidTaskTimings[0]!.checkID} inactivity allowance exceeds the configured hard backstop`,
+            `Combined verification check ${invalidCombinedTimings[0]!.checkID} inactivity allowance exceeds the configured hard backstop`,
           )
-      }
-      for (const relation of plan.dispositions)
-        if (!this.repository.get(relation.otherTaskID)) throw new Error("Foreign relation target")
-      const id = crypto.randomUUID()
-      db.query(
-        "INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact) VALUES(?,?,?,1,1,'draft',?,NULL,NULL,NULL)",
-      ).run(id, this.repository.projectDirectory, owner, JSON.stringify(plan))
-      db.query("INSERT INTO runner_plan_revisions VALUES(?,1,?,?,?)").run(
-        id,
-        JSON.stringify(plan),
-        owner,
-        Date.now(),
-      )
-      for (const taskID of plan.integrationOrder)
+        for (const node of plan.nodes) {
+          if (this.repository.taskDisposition(node.taskID))
+            throw new Error("Task has been retired; inspect its disposition")
+          const task = this.repository.get(node.taskID)
+          if (!task || task.revision !== node.revision)
+            throw new Error(`Missing, foreign, or stale task ${node.taskID}`)
+          const invalidTaskTimings = invalidVerificationTimings(
+            task.proposal.verification,
+            timeoutDefaults,
+          )
+          if (invalidTaskTimings.length)
+            throw new Error(
+              `Task verification check ${invalidTaskTimings[0]!.checkID} inactivity allowance exceeds the configured hard backstop`,
+            )
+        }
+        for (const relation of plan.dispositions)
+          if (!this.repository.get(relation.otherTaskID)) throw new Error("Foreign relation target")
+        const id = crypto.randomUUID()
         db.query(
-          "INSERT INTO runner_nodes(plan_id,task_id,spec_revision,ordinal,state,version,reason,artifact,snapshot,machine_version) VALUES(?,?,1,?,'queued',1,NULL,NULL,?,?)",
-        ).run(
+          "INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact) VALUES(?,?,?,1,1,'draft',?,NULL,NULL,NULL)",
+        ).run(id, this.repository.projectDirectory, owner, JSON.stringify(plan))
+        db.query("INSERT INTO runner_plan_revisions VALUES(?,1,?,?,?)").run(
           id,
-          taskID,
-          plan.integrationOrder.indexOf(taskID),
-          JSON.stringify(initialSnapshot()),
-          machineVersion,
-        )
-      for (const edge of plan.dependencies)
-        db.query("INSERT INTO runner_dependencies VALUES(?,?,?)").run(
-          id,
-          edge.prerequisite,
-          edge.successor,
-        )
-      for (const relation of plan.dispositions) {
-        db.query("INSERT INTO runner_relations VALUES(?,?,?,?,?,?,?)").run(
-          this.repository.projectDirectory,
-          relation.taskID,
-          relation.otherTaskID,
-          relation.relation,
-          relation.rationale,
+          JSON.stringify(plan),
           owner,
           Date.now(),
         )
-      }
-      this.record(id, null, "PLAN_SUBMITTED", { owner, revision: 1 })
-      return { status: "submitted", planID: id, version: 1 }
-    })
+        for (const taskID of plan.integrationOrder)
+          db.query(
+            "INSERT INTO runner_nodes(plan_id,task_id,spec_revision,ordinal,state,version,reason,artifact,snapshot,machine_version) VALUES(?,?,1,?,'queued',1,NULL,NULL,?,?)",
+          ).run(
+            id,
+            taskID,
+            plan.integrationOrder.indexOf(taskID),
+            JSON.stringify(initialSnapshot()),
+            machineVersion,
+          )
+        for (const edge of plan.dependencies)
+          db.query("INSERT INTO runner_dependencies VALUES(?,?,?)").run(
+            id,
+            edge.prerequisite,
+            edge.successor,
+          )
+        for (const relation of plan.dispositions) {
+          db.query("INSERT INTO runner_relations VALUES(?,?,?,?,?,?,?)").run(
+            this.repository.projectDirectory,
+            relation.taskID,
+            relation.otherTaskID,
+            relation.relation,
+            relation.rationale,
+            owner,
+            Date.now(),
+          )
+        }
+        beforeCommit?.(db, id)
+        this.record(id, null, "PLAN_SUBMITTED", { owner, revision: 1 })
+        return { status: "submitted", planID: id, version: 1 }
+      },
+      beforeCommit
+        ? (db, result) => {
+            if (typeof result?.planID === "string") beforeCommit(db, result.planID)
+          }
+        : undefined,
+    )
   }
   validatePlanDependencies(dependencies: string[], sourceID?: string) {
     if (new Set(dependencies).size !== dependencies.length)
@@ -4296,12 +4035,12 @@ export class RunnerStore {
             )
             .get(planID)
         : db
-            .query<{ payload: string }, [string, string]>(
-              `SELECT payload FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id=? AND event='RETAINED_REPAIR_REQUESTED' ORDER BY id DESC LIMIT 1`,
+            .query<{ payload: string | null }, [string, string]>(
+              `SELECT CASE WHEN event='RETAINED_REPAIR_REQUESTED' THEN payload END AS payload FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id=? AND event IN ('RETAINED_REPAIR_REQUESTED','REQUEST_CHANGES') ORDER BY id DESC LIMIT 1`,
             )
             .get(planID, taskID),
     )
-    return row ? (JSON.parse(row.payload) as T) : undefined
+    return row?.payload ? (JSON.parse(row.payload) as T) : undefined
   }
   move(planID: string, taskID: string, event: string, reason: string | null = null) {
     return this.atomic((db) => {
@@ -4933,10 +4672,12 @@ export class RunnerStore {
       assertAdoptionReservationAvailable({
         db,
         projectDirectory: this.repository.projectDirectory,
+        taskID: input.taskID,
         workspaceKey: this.planWorkspaceKey(input.planID),
         writeScope: input.writeScope,
         activeAdoptions: this.activeAdoptions(),
         reservationScope: (taskID) => this.effectiveReservationScope(taskID),
+        prTargetID: (taskID) => this.prTargetID(taskID),
         workspaceKeyForPlan: (planID) => this.planWorkspaceKey(planID),
       })
       const now = Date.now()

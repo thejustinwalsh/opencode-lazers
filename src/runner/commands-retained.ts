@@ -1,3 +1,6 @@
+import { messageID, sessionID } from "./runtime-helpers.ts"
+import { taskPhase } from "./task-phase.ts"
+import { reviseReview } from "./integration-review/store.ts"
 import type { Database } from "bun:sqlite"
 import type { CommandContext } from "./runtime-helpers.ts"
 import { sameModelSnapshot } from "./model-route.ts"
@@ -80,6 +83,105 @@ export class CommandsRetained {
 
   private get directory() {
     return this.core.directory
+  }
+
+  commandRequestChanges(db: Database, ctx: CommandContext, plan: PlanRow) {
+    const { command, caller, returnWorker } = ctx
+    const taskID = command.taskID
+    if (!ctx.callerIsArchitect || !returnWorker || !taskID || !command.reason?.trim())
+      throw new Error("Request changes requires a project Architect, task and concrete feedback")
+    const node = this.store.node(plan.id, taskID)
+    const latest = this.store.latestAttemptID(plan.id, taskID)
+    const attempt = latest && this.store.attempt(latest)
+    const phase = taskPhase(db, taskID)
+    const expectedState = returnWorker.scopePaths ? "verifying" : "accepted"
+    if (
+      node?.state !== expectedState ||
+      !attempt ||
+      attempt.state !== expectedState ||
+      attempt.id !== returnWorker.attemptID ||
+      attempt.session_id !== returnWorker.sessionID ||
+      attempt.message_id !== returnWorker.inputID ||
+      !phase ||
+      phase.plan_id !== plan.id ||
+      (returnWorker.scopePaths
+        ? phase.phase !== "checks" || phase.operation_id !== attempt.id
+        : !["available", "decision"].includes(phase.phase))
+    )
+      throw new Error("Wait for the task's current assignment to finish before requesting changes")
+    if (
+      this.store.latestTransition(plan.id, taskID, "TASK_INTEGRATION_RECORDED") ||
+      this.store.repository.taskDisposition(taskID)
+    )
+      throw new Error("This task has already landed or been retired")
+    if (JSON.parse(attempt.policy).takeover)
+      throw new Error("The Architect owns this takeover; use takeover-submit")
+    this.assertNoDispatchedDependents(plan, taskID, PlanInput.parse(JSON.parse(plan.body)))
+    if (
+      !existsSync(attempt.workspace) ||
+      this.store
+        .activeProjectAttempts()
+        .some(
+          (other) =>
+            other.id !== attempt.id && samePhysicalWorkspace(other.workspace, attempt.workspace),
+        )
+    )
+      throw new Error(
+        "The assigned workspace is missing or occupied; inspect the task before requesting changes",
+      )
+    const pendingReviews = db.query<{ id: string }, [string, string]>(
+      "SELECT id FROM runner_integration_reviews WHERE plan_id=? AND state IN ('staged','reported','stopped') AND EXISTS (SELECT 1 FROM json_each(task_ids_json) WHERE value=?) LIMIT 1",
+    )
+    for (
+      let row = pendingReviews.get(plan.id, taskID);
+      row;
+      row = pendingReviews.get(plan.id, taskID)
+    ) {
+      reviseReview(
+        this.store,
+        row.id,
+        { actor: caller, event: "superseded", now: this.now() },
+        () => ({ state: "superseded", detail: command.reason }),
+      )
+    }
+    const nextInput = messageID()
+    const worker = returnWorker.replaceSession ? sessionID() : attempt.session_id
+    this.delegatedAgentCapacity.requeueRunnerInTransaction(
+      db,
+      { planID: plan.id, taskID, attemptNumber: attempt.number },
+      attempt.id,
+    )
+    this.store.move(plan.id, taskID, "REQUEST_CHANGES", command.reason)
+    db.query("UPDATE runner_nodes SET artifact=NULL WHERE plan_id=? AND task_id=?").run(
+      plan.id,
+      taskID,
+    )
+    db.query(
+      "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'preparing'),message_id=?,session_id=? WHERE id=?",
+    ).run(nextInput, worker, attempt.id)
+    db.query(
+      "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),artifact=NULL,reason=NULL,wait_context=NULL,version=version+1 WHERE id=?",
+    ).run(plan.id)
+    this.store.record(plan.id, taskID, "ATTEMPT_RESUMED", {
+      kind: "review-feedback",
+      source: "architect",
+      reason: returnWorker.scopePaths?.length
+        ? `${command.reason}\nChanged paths outside task scope: ${returnWorker.scopePaths.join(", ")}`
+        : command.reason,
+      caller,
+      attemptID: attempt.id,
+      previousMessageID: attempt.message_id,
+      messageID: nextInput,
+      sessionID: worker,
+      usageRetained: true,
+    })
+    return {
+      status: "changes-requested",
+      taskID,
+      attemptID: attempt.id,
+      sessionID: worker,
+      messageID: nextInput,
+    }
   }
 
   commandRetainedRepair(db: Database, ctx: CommandContext, plan: PlanRow) {
