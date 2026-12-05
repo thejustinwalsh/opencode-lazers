@@ -757,3 +757,9 @@ their command proofs in `lazers_profile_proofs` (`src/projects/profile-store.ts`
 revision stays readable by id, which is how a run that started with it keeps it
 (`lazers_profile_pins`). Dismissing the setup notice is the project setting `setupDismissedAt`, not a
 state.
+
+## GitHub stack delivery
+
+Each project watches a GitHub stack once, keyed by repository and remote stack number. Its ordered snapshot supplies the top PR and the current state of each bound task's PR. An open stack schedules its next poll. A failed read schedules a retry. A stopped process leaves a recoverable polling lease. When all members have merged or closed, the watch stops polling. Re-enrollment schedules a fresh observation.
+
+An Architect's merge selection pins the ordered PRs through the chosen upper member. The merge machine records the request before invoking the host CLI. An acknowledged request waits for observation, and a lost reply leaves the same request pending across restart. Observing all selected members merged clears that request. A changed head or an unresolved GitHub request is visible for disposition. A newly appended suffix stays outside the selected scope. See the [packaged stack procedure](../src/guidance/planning-github.md) and [XState definitions](../src/runner/stack-watch/machine.ts).

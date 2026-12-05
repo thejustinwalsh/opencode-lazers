@@ -18,6 +18,8 @@ Describe the requested behavior and any important limits, or provide a plan. Ope
 
 Local integration is the default. To publish, ask for a GitHub PR or a stack, or set that expectation in the project instructions. An independent task gets a standalone PR against the remote default branch. Convert that PR to a stack when another task needs its unmerged changes. For a stack, say whether the ready bottom PR can land separately or the stack must land together. Opening a PR leaves the merge decision with you unless you authorize automatic landing. The plugin provides the [GitHub delivery guide](../../src/guidance/planning-github.md) as the native OpenCode skill `lz-gh-stack`. The Architect can also retrieve it with `lz-plan-draft` using `action: "guide", topic: "github"`.
 
+A new task can build on the reviewed top of an existing stack, including a task from an earlier plan. Other tasks with no code dependency can run in parallel even when they touch the same files. Each stacked task carries its own PR identity. Ask the Architect to inspect the stack, change the proposed landing to a specific PR, or hold it. Selecting the third PR in a five-PR chain lands the first three when the merge is submitted and accepted. The watcher reads the ordered stack once per poll and tracks which members GitHub actually merged.
+
 ## Architect plans the work
 
 Architect checks the request or supplied plan against repository context, resolves material questions, and defines task acceptance before dispatch. It offers brainstorming when direction remains open and preserves decisions you already made. One task can cover a coherent change. A plan can split independent work and record dependencies.
@@ -28,7 +30,7 @@ Architect reviews returned work and chooses repair, retry, or replanning when ne
 
 The runtime admits plans, resolves workers and resources, dispatches eligible tasks, runs required checks, and records evidence. It preserves task and attempt history across retries.
 
-Independent tasks can use OpenCode-managed worktrees. Conflicting write scopes serialize. The runtime applies configured verification timeouts and does not treat a worker report as acceptance.
+Independent tasks on distinct PR targets can edit overlapping files in their own OpenCode-managed worktrees. Tasks writing to the same target or shared checkout serialize. The runtime applies configured verification timeouts and does not treat a worker report as acceptance.
 
 ## Workers implement and report
 

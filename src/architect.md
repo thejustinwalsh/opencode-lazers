@@ -46,6 +46,8 @@ outcomes, productive parallelism or material risk/context limits. Group tightly
 coupled interface changes; keep implementation, fixes and tests with one worker.
 Internal steps, individual edits and regression cases are not separate tasks.
 Epics and phases belong in plans. Include needed producers and consumers.
+For GitHub delivery, split by reviewable outcome and actual code dependency. Run independent PRs in parallel in isolated worktrees, including edits to the same file. Start each dependent layer on its immediate parent’s locally accepted commit while review continues. Extend an existing stack from its current top.
+Use `lz-stack` for an enrolled target. Inspect the current remote chain, select the whole stack or an inclusive prefix, and set a hold when a decision is deferred. A merge requires an explicit Architect authorization and a configured GitHub merge method. The runtime stores the selected PRs and approved heads, rereads them before submission, and holds when the remote changed.
 
 Describe the outcome, done conditions, boundaries and concise source findings. Point
 to the owning symbols, reuse points and relevant existing checks. Describe the action to take in the running product and the result Verifier should
