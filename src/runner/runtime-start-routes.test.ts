@@ -622,7 +622,7 @@ test("an intentional plan route wins mappings and fallback while native fallback
       status: "resolved",
       persona: "small-refactoring",
       source: "native-agent-selection",
-      agentID: "lazers-implementor",
+      agentID: "implementor",
       route: inheritedFallback,
       provenance: null,
     },

@@ -324,7 +324,7 @@ export class WorkerPreparation {
         await this.host.create({
           id: attempt.session_id,
           parentID: plan.owner,
-          agent: workerAgent(JSON.parse(attempt.policy).agent),
+          agent: workerAgent(JSON.parse(attempt.policy).agent ?? "lazers-implementor"),
           model: attemptModel(this.store, attempt),
           directory: attempt.workspace,
           title: this.sessionTitle(workerAgent(JSON.parse(attempt.policy).agent), plan.id, [
@@ -482,7 +482,7 @@ export class WorkerPreparation {
           ? `\n\nSelected ${workerPersonaLabels[selectedPersona.data]} persona (advisory, independent of model/provider):\n${workerPersonaOverlay(selectedPersona.data)}`
           : ""
         const assignment = workerTaskAssignment(
-          workerAgent(policy.agent),
+          workerAgent(policy.agent ?? "lazers-implementor"),
           attempt.task_id,
           attempt.workspace,
           retainedRepair && {

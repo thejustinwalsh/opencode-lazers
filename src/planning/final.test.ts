@@ -123,7 +123,7 @@ test("from questions-open the final pass runs exactly one Readiness child", asyn
     f.call,
   )
   if (!("agents" in result)) throw new Error("not a review")
-  expect(f.created).toEqual(["lazers-planning-readiness"])
+  expect(f.created).toEqual(["readiness"])
   expect(result.agents.map((a) => a.agent)).toEqual(["readiness"])
   expect(result.note).toContain("ignored")
   expect(f.store.planning(PID)!.state).toBe("final-review")
