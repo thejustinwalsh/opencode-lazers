@@ -42,10 +42,10 @@ test("settings carry the packaged agents beside the personas, with their own lay
     "systems",
     "small-refactoring",
     "architect",
-    "lazers-implementor",
+    "implementor",
     "auditor",
-    "lazers-verifier",
-    "lazers-planning",
+    "verifier",
+    "planning",
     "gambit-builder",
   ])
   const architectEntry = settings.personas.find((entry) => entry.persona === "architect")!
@@ -159,17 +159,17 @@ test("the Architect transform sets the configured model and effort, else leaves 
 test("Implementor and Auditor: LAZERS route, then native configuration, then the plugin default", () => {
   const native = { providerID: "openai", id: "native-model" }
   const routes = (id: string) =>
-    id === "lazers-implementor" || id === "auditor"
+    id === "implementor" || id === "auditor"
       ? { route: route(id, "low"), scope: "shared" as const, revision: 3 }
       : null
   // A route wins over native configuration.
-  for (const id of ["lazers-implementor", "auditor"]) {
+  for (const id of ["implementor", "auditor"]) {
     const agent: Editable = { model: native }
     applyWorkerModel(id, agent, routes)
     expect(agent.model).toMatchObject({ id: `model-${id}`, variant: "low" })
   }
   // No route: native configuration stands.
-  for (const id of ["lazers-implementor", "auditor"]) {
+  for (const id of ["implementor", "auditor"]) {
     const agent: Editable = { model: native }
     applyWorkerModel(id, agent, () => null)
     expect(agent.model).toEqual(native)
@@ -179,7 +179,7 @@ test("Implementor and Auditor: LAZERS route, then native configuration, then the
   applyWorkerModel("auditor", auditor, () => null)
   expect(auditor.model).toMatchObject(AUDITOR_DEFAULT_MODEL)
   const implementor: Editable = {}
-  applyWorkerModel("lazers-implementor", implementor, () => null)
+  applyWorkerModel("implementor", implementor, () => null)
   expect(implementor.model).toBeUndefined()
   // Removing the route (a re-applied transform) puts the default back.
   const reapplied: Editable = {}
@@ -196,11 +196,11 @@ test("a persona route still beats the Implementor agent route at dispatch", () =
   const service = new ModelSettingsService(open())
   service.configure({
     target: { scope: "project" },
-    persona: "lazers-implementor",
+    persona: "implementor",
     expectedRevision: 0,
     route: route("implementor-agent"),
   })
-  const effectiveImplementor = agentRouteReader(service.repository)("lazers-implementor")!.route
+  const effectiveImplementor = agentRouteReader(service.repository)("implementor")!.route
   const resolver = new ModelMappingResolver(service.mappings)
   const dispatch = (persona: "ui" | "systems") =>
     resolveDispatchRoute({
@@ -215,7 +215,7 @@ test("a persona route still beats the Implementor agent route at dispatch", () =
       // The native Implementor selection is the transformed agent: it carries the agent route.
       configuredAgent: {
         source: "native-agent-selection",
-        agentID: "lazers-implementor",
+        agentID: "implementor",
         route: effectiveImplementor,
       },
     })

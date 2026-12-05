@@ -24,7 +24,7 @@ export async function assertNativeWorkerBinding(
   expect(session).toMatchObject({
     id: attempt.session_id,
     projectID,
-    agent: "lazers-implementor",
+    agent: "implementor",
     model: NATIVE_MODEL,
     location: { directory: attempt.workspace },
     metadata: { lazersAttemptID: attempt.id },
