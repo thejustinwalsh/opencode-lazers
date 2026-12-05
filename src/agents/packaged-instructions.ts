@@ -9,9 +9,9 @@ if (!sections) throw new Error("Architect definition requires YAML frontmatter a
 /** Packaged role bases. Native instructions and project supplements are separate compositions. */
 export const PACKAGED_AGENT_INSTRUCTIONS = {
   architect: sections[2]!.trim(),
-  "lazers-implementor": implementorSource.trim(),
+  implementor: implementorSource.trim(),
   auditor: [implementorSource.trim(), auditorSource.trim()].join("\n\n"),
-  "lazers-verifier": verifierSource.trim(),
+  verifier: verifierSource.trim(),
 } as const
 
 export type PackagedAgentID = keyof typeof PACKAGED_AGENT_INSTRUCTIONS

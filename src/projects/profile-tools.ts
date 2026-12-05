@@ -30,9 +30,9 @@ const REPO_FALLOW_CONFIGS = [".fallowrc.json", ".fallowrc.jsonc", "fallow.toml",
 const KNOWN_TOOLCHAINS = ["bun", "npm", "pnpm", "yarn", "cargo"]
 
 const setupAgents = [
-  "lazers-verifier",
+  "verifier",
   "architect",
-  "lazers-implementor",
+  "implementor",
   "auditor",
 ] as const satisfies readonly PackagedAgentID[]
 const setupAgentInstructions = z.partialRecord(
