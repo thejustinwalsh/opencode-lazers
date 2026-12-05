@@ -43,7 +43,7 @@ const embedded = await Effect.runPromise(
         model: "fixture/m",
         agents: {
           architect: { mode: "all", model: "fixture/m" },
-          "lazers-implementor": { mode: "subagent", model: "fixture/m" },
+          implementor: { mode: "subagent", model: "fixture/m" },
         },
         providers: {
           fixture: {

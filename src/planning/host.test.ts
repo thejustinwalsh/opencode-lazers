@@ -59,7 +59,7 @@ test("create passes the exact id, parent, agent, route and title", async () => {
   const result = await host.create({
     id: CHILD,
     parentID: PARENT,
-    agent: "lazers-planning-grounding",
+    agent: "grounding",
     model: { providerID: "openrouter", id: "m", variant: "high" },
     directory: "/repo",
     title: "Planning: grounding",
@@ -68,7 +68,7 @@ test("create passes the exact id, parent, agent, route and title", async () => {
   expect(calls[0]!.input).toMatchObject({
     id: CHILD,
     parentID: PARENT,
-    agent: "lazers-planning-grounding",
+    agent: "grounding",
     model: { providerID: "openrouter", id: "m", variant: "high" },
     location: { directory: "/repo" },
     title: "Planning: grounding",
@@ -423,10 +423,11 @@ test("the planning model is the shared route, else the Implementor's, else none"
     scope: "shared" as const,
     revision: 1,
   })
-  expect(planningModel((agent) => (agent === "lazers-planning" ? route("a") : route("b")))).toEqual(
-    { providerID: "a", id: "m" },
-  )
-  expect(planningModel((agent) => (agent === "lazers-implementor" ? route("b") : null))).toEqual({
+  expect(planningModel((agent) => (agent === "planning" ? route("a") : route("b")))).toEqual({
+    providerID: "a",
+    id: "m",
+  })
+  expect(planningModel((agent) => (agent === "implementor" ? route("b") : null))).toEqual({
     providerID: "b",
     id: "m",
   })
