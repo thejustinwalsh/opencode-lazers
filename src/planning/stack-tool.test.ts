@@ -63,7 +63,11 @@ test("stack controls accept inspection, prefix and explicitly authorized merge i
     }),
   ).toThrow()
   expect(
-    StackControlInput.parse({ action: "hold", taskID: crypto.randomUUID(), reason: "Wait for review" }),
+    StackControlInput.parse({
+      action: "hold",
+      taskID: crypto.randomUUID(),
+      reason: "Wait for review",
+    }),
   ).toMatchObject({ action: "hold", reason: "Wait for review" })
   expect(
     StackControlInput.parse({ action: "heal", taskID: crypto.randomUUID(), authorized: true }),

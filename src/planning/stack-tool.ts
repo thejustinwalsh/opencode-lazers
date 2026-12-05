@@ -29,7 +29,17 @@ const targetSelection = z.discriminatedUnion("kind", [
 export const StackControlInput = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("inspect"), taskID: z.uuid() }),
   z.strictObject({ action: z.literal("select"), taskID: z.uuid(), selection: targetSelection }),
-  z.strictObject({ action: z.literal("hold"), taskID: z.uuid(), reason: z.string().trim().min(1).max(500) }),
+  z.strictObject({
+    action: z.literal("hold"),
+    taskID: z.uuid(),
+    reason: z.string().trim().min(1).max(500),
+    confirmedMergeFailed: z
+      .literal(true)
+      .optional()
+      .describe(
+        "Only after the operator confirms the prior request has failed or was cancelled on GitHub and is no longer queued.",
+      ),
+  }),
   z.strictObject({
     action: z.literal("merge"),
     taskID: z.uuid(),
@@ -60,12 +70,16 @@ export type StackMergeResult = {
 
 /** Resolve the exact inclusive set a prefix merge is allowed to request. */
 export function selectedStackMembers(snapshot: StackSnapshot, selection: StackSelection): number[] {
-  if (selection.kind === "whole") return snapshot.members.map((member) => member.number)
-  const index = snapshot.members.findIndex((member) => member.number === selection.through)
-  if (index < 0) throw new Error(`Pull request #${selection.through} is not in the observed stack`)
+  const index =
+    selection.kind === "whole"
+      ? snapshot.members.length - 1
+      : snapshot.members.findIndex((member) => member.number === selection.through)
+  if (index < 0) throw new Error("Choose an open upper PR in this stack")
   const members = snapshot.members.slice(0, index + 1)
-  if (members.some((member) => member.state !== "OPEN"))
-    throw new Error("The requested merge prefix contains a non-open pull request")
+  if (members.at(-1)?.state !== "OPEN" || members.some((member) => member.state === "CLOSED"))
+    throw new Error(
+      "The selected upper PR must be open and the prefix cannot contain a closed unmerged PR",
+    )
   return members.map((member) => member.number)
 }
 
@@ -94,7 +108,7 @@ export class StackControls {
     this.watches = new StackWatchStore(repository)
   }
 
-  async call(input: StackControlInput, caller: Caller): Promise<StackControlResult> {
+  async call(input: StackControlInput, _caller: Caller): Promise<StackControlResult> {
     const storedTarget = this.targets.targetForTask(input.taskID)
     const target = storedTarget?.target
     if (!target || target.projectID !== this.projectID)
@@ -135,9 +149,15 @@ export class StackControls {
         stackNumber: adopted.snapshot.stackNumber,
       })
     }
+    const claimID = crypto.randomUUID()
+    let submitted = false
     try {
       if (input.action === "hold") {
-        this.watches.clearSelection(this.repository.projectDirectory, target.id)
+        this.watches.clearSelection(
+          this.repository.projectDirectory,
+          target.id,
+          input.confirmedMergeFailed,
+        )
         return { status: "held", taskID: input.taskID, reason: input.reason }
       }
       const inspect = async () => {
@@ -153,8 +173,7 @@ export class StackControls {
         if (observation.status !== "observed") throw new Error(observation.reason)
         return this.view(target.id, watch, observation.snapshot)
       }
-      const stack = await inspect()
-      if (input.action === "inspect") return { status: "inspected", stack }
+      if (input.action === "inspect") return { status: "inspected", stack: await inspect() }
       if (input.action === "heal") {
         const healed = await healStackSurvivor(
           {
@@ -167,9 +186,15 @@ export class StackControls {
           },
           this.command ?? stackHostCommand,
         )
-        return { status: "healed", taskID: input.taskID, targetID: target.id, snapshot: healed.snapshot }
+        return {
+          status: "healed",
+          taskID: input.taskID,
+          targetID: target.id,
+          snapshot: healed.snapshot,
+        }
       }
       if (input.action === "select") {
+        const stack = await inspect()
         const selected = selectedStackMembers(stack.snapshot, input.selection)
         const members = stack.snapshot.members
           .filter((member) => selected.includes(member.number))
@@ -190,45 +215,26 @@ export class StackControls {
           status: "unavailable",
           reason: "The selected prefix has no approved member heads.",
         }
-      const current = await inspect()
-      const currentPrefix = current.snapshot.members.slice(0, approved.length)
-      if (
-        currentPrefix.length !== approved.length ||
-        currentPrefix.some(
-          (member, index) =>
-            member.number !== approved[index]!.number ||
-            member.branch !== approved[index]!.branch ||
-            member.head !== approved[index]!.head,
-        )
-      )
-        return {
-          status: "unavailable",
-          reason: "The selected stack changed; inspect and select it again.",
-        }
-      const claim = this.watches.claimMerge(
-        this.repository.projectDirectory,
-        target.id,
-        {
-          mode: selection.kind === "whole" ? "top" : "through",
-          through: selection.kind === "whole" ? null : selection.through,
-          members: approved,
-        },
-        caller.sessionID,
-      )
-      if (claim === "busy")
-        return { status: "unavailable", reason: "A merge request for this stack is already in progress." }
-      if (claim === "pending")
-        return {
-          status: "unavailable",
-          reason: "A previous merge request has an unresolved remote outcome. Inspect GitHub before retrying.",
-        }
       const merged = await mergeStack(
         {
           directory: this.directory,
           remote: target.remote,
           repository: target.repository,
           stackNumber: watch.stackNumber,
-          targetPullRequest: selection.kind === "prefix" ? selection.through : undefined,
+          targetPullRequest: approved.at(-1)!.number,
+          beforeSubmit: () => {
+            this.watches.claimMerge(
+              this.repository.projectDirectory,
+              target.id,
+              {
+                mode: watch.mode,
+                through: watch.selectedThrough,
+                members: approved,
+              },
+              claimID,
+            )
+            submitted = true
+          },
           mergeMethod: input.mergeMethod,
           expectedMembers: approved,
         },
@@ -237,9 +243,8 @@ export class StackControls {
       this.watches.finishMerge(
         this.repository.projectDirectory,
         target.id,
-        caller.sessionID,
+        claimID,
         "submitted",
-        merged ?? null,
         null,
       )
       return {
@@ -252,13 +257,12 @@ export class StackControls {
         },
       }
     } catch (error) {
-      if (input.action === "merge")
+      if (submitted)
         this.watches.finishMerge(
           this.repository.projectDirectory,
           target.id,
-          caller.sessionID,
+          claimID,
           "pending",
-          null,
           error instanceof Error ? error.message : String(error),
         )
       return {
@@ -274,8 +278,9 @@ export class StackControls {
 }
 
 function selectionForWatch(
-  watch: Pick<StackWatchRow, "mode" | "selectedThrough">,
+  watch: Pick<StackWatchRow, "mode" | "selectedThrough" | "selectedMembers">,
 ): StackSelection | null {
+  if (!watch.selectedMembers) return null
   return watch.mode === "through" && watch.selectedThrough !== null
     ? { kind: "prefix", through: watch.selectedThrough }
     : watch.mode === "top"

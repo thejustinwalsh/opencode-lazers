@@ -100,9 +100,10 @@ export function reconcileStackWatchIn(input: {
           `SELECT target_id,branch,base_branch,base_revision,observed_head,pull_request_json
            FROM code_review_integration_targets
            WHERE project_directory=? AND lower(repository)=lower(?)
-             AND CAST(json_extract(pull_request_json,'$.number') AS INTEGER) IN (${targetPlaceholders})`,
+             AND CAST(json_extract(pull_request_json,'$.number') AS INTEGER) IN (${targetPlaceholders})
+           LIMIT ?`,
         )
-        .all(input.projectDirectory, input.repository, ...numbers)
+        .all(input.projectDirectory, input.repository, ...numbers, numbers.length + 1)
     : []
   const byNumber = new Map<number, TargetRow>()
   for (const target of targets) {
@@ -173,11 +174,8 @@ export function reconcileStackWatchIn(input: {
     }
     const retargetedBottom = index === mergedPrefix && mergedPrefix > 0
     const expectedBase = retargetedBottom ? input.trunk : target.base_branch
-    if (
-      member.baseRefName !== expectedBase ||
-      (retargetedBottom && target.base_branch !== input.trunk)
-    ) {
-      if (!retargetedBottom)
+    if (retargetedBottom) {
+      if (member.baseRefName !== input.trunk)
         return {
           status: "hold",
           stackID: "database",
@@ -185,8 +183,9 @@ export function reconcileStackWatchIn(input: {
           topPullRequestNumber: input.members.at(-1)?.number,
           actions: [],
           updatedTargetIDs: [],
-          reason: `Pull request #${member.number} targets ${member.baseRefName}; expected ${expectedBase}`,
+          reason: `Pull request #${member.number} still targets ${member.baseRefName}; wait for GitHub to retarget it to ${input.trunk} or use the explicit heal control`,
         }
+      if (target.base_branch === input.trunk) continue
       if (!survivingBaseHead)
         return {
           status: "hold",
@@ -206,6 +205,18 @@ export function reconcileStackWatchIn(input: {
         toBase: input.trunk,
         toBaseHead: survivingBaseHead,
       })
+      continue
+    }
+    if (member.baseRefName !== expectedBase) {
+      return {
+        status: "hold",
+        stackID: "database",
+        mergedPrefix,
+        topPullRequestNumber: input.members.at(-1)?.number,
+        actions: [],
+        updatedTargetIDs: [],
+        reason: `Pull request #${member.number} targets ${member.baseRefName}; expected ${expectedBase}`,
+      }
     }
   }
   const now = input.now ?? Date.now()
