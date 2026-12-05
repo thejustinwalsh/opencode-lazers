@@ -7,6 +7,7 @@ import {
   type IntegrationDecision,
 } from "../prerequisite-proof.ts"
 import type { RunnerStore } from "../store.ts"
+import { projectTaskPrerequisiteIntegrationRows } from "./task-prerequisite-rows.ts"
 import { isAncestorAsync, isObjectID } from "./git.ts"
 import { resolveLocalTargetHead } from "./target-ref.ts"
 
@@ -52,7 +53,7 @@ export async function reviewedParentBaseline(input: {
         : "Bind the child PR to its immediate parent's branch in the same repository.",
     }
   }
-  const rows = input.store.taskPrerequisiteIntegrationRows(input.planID, input.prerequisites)
+  const rows = projectTaskPrerequisiteIntegrationRows(input.store, input.prerequisites)
   const parentRow = rows.find((row) => row.task_id === input.parentID)
   let receipt: {
     integrationReviewID?: string

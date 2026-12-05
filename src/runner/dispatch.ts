@@ -147,6 +147,8 @@ export class Dispatch {
       }
     }
     visit(node.task_id)
+    const plannedNode = input.nodes.find((candidate) => candidate.taskID === node.task_id)
+    if (plannedNode?.reviewedParentTaskID) ancestors.add(plannedNode.reviewedParentTaskID)
     const order = new Map(input.integrationOrder.map((taskID, index) => [taskID, index]))
     return [...ancestors].toSorted(
       (left, right) =>
@@ -230,9 +232,15 @@ export class Dispatch {
         baseline: candidateBaseline ?? input.baseCommit,
       }
     const directory = this.store.planWorkspaceDirectory(plan.id)
-    const reviewed = input.dependencies.find(
+    const plannedNode = input.nodes.find((candidate) => candidate.taskID === node.task_id)
+    const localReviewed = input.dependencies.find(
       (edge) => edge.successor === node.task_id && edge.reviewedParent,
     )
+    const reviewed = localReviewed
+      ? { parentID: localReviewed.prerequisite }
+      : plannedNode?.reviewedParentTaskID
+        ? { parentID: plannedNode.reviewedParentTaskID }
+        : undefined
     if (reviewed) {
       const decision = await reviewedParentBaseline({
         store: this.store,
@@ -240,7 +248,7 @@ export class Dispatch {
         projectID: this.core.projectID,
         planID: plan.id,
         childID: node.task_id,
-        parentID: reviewed.prerequisite,
+        parentID: reviewed.parentID,
         prerequisites,
         candidateBaseline,
         evidence: this.artifactEvidence,

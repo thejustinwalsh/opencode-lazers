@@ -226,6 +226,7 @@ export class PlanTasker {
       nodes: body.tasks.map((draft) => ({
         taskID: taskID(draft.draftID),
         revision: 1 as const,
+        ...(draft.reviewedParentTaskID ? { reviewedParentTaskID: draft.reviewedParentTaskID } : {}),
         ...(draft.workerAgent ? { workerAgent: draft.workerAgent } : {}),
         ...(draft.persona ? { persona: draft.persona } : {}),
       })),

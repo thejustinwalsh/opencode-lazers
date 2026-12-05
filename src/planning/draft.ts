@@ -15,6 +15,11 @@ const TaskDraft = z.strictObject({
   draftID: DraftID,
   dependsOn: z.array(DraftID).max(100).default([]),
   reviewedParent: DraftID.optional(),
+  reviewedParentTaskID: z
+    .string()
+    .uuid()
+    .optional()
+    .describe("Task ID from another plan whose accepted reviewed commit is this task's base."),
   workerAgent: PlanSubmissionInput.shape.workerAgent,
   persona: WorkerPersona.optional(),
   proposal: z.unknown().optional(),
@@ -172,12 +177,15 @@ export function fieldHashes(body: PlanningBody): Hashes {
       if (value !== undefined) entry[key] = hash(value)
     entry.dependsOn = hash([...task.dependsOn].sort())
     if (task.reviewedParent !== undefined) entry.reviewedParent = hash(task.reviewedParent)
+    if (task.reviewedParentTaskID !== undefined)
+      entry.reviewedParentTaskID = hash(task.reviewedParentTaskID)
     if (task.workerAgent !== undefined) entry.workerAgent = hash(task.workerAgent)
     if (task.persona !== undefined) entry.persona = hash(task.persona)
     entry["*"] = hash({
       proposal: task.proposal,
       dependsOn: [...task.dependsOn].sort(),
       reviewedParent: task.reviewedParent,
+      reviewedParentTaskID: task.reviewedParentTaskID,
       persona: task.persona,
       ...(task.workerAgent ? { workerAgent: task.workerAgent } : {}),
     })

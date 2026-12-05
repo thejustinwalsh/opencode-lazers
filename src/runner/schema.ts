@@ -113,6 +113,12 @@ const StrictPlanInput = z
         z.strictObject({
           taskID: z.uuid(),
           revision: z.literal(1),
+          reviewedParentTaskID: z
+            .uuid()
+            .optional()
+            .describe(
+              "Task ID from another plan whose accepted reviewed commit is the base for this isolated task. The parent must be in the same project and its PR target must be the immediate branch below this task.",
+            ),
           workerAgent: WorkerAgent.optional().describe(
             "Native agent for this task. Overrides the plan workerAgent.",
           ),
@@ -181,6 +187,15 @@ const StrictPlanInput = z
         plan.integrationOrder.indexOf(edge.successor)
       )
         fail("dependencies", "Cycle or integration order violates dependency")
+    }
+    for (const node of plan.nodes) {
+      if (node.reviewedParentTaskID && node.reviewedParentTaskID === node.taskID)
+        fail("nodes", "A task cannot use itself as its reviewed parent")
+      if (node.reviewedParentTaskID && plan.workspaceMode !== "isolated")
+        fail(
+          "workspaceMode",
+          "Use isolated worktrees when starting from a reviewed task in another plan",
+        )
     }
     const verificationIDs = new Set(plan.verification.map((v) => v.id))
     if (verificationIDs.size !== plan.verification.length)

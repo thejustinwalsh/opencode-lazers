@@ -63,6 +63,13 @@ test("a reviewed parent is a direct dependency and participates in validation", 
   })
 })
 
+test("a task can name an accepted parent task from another plan", () => {
+  const parentTaskID = "11111111-1111-4111-8111-111111111111"
+  const parsed = body([{ ...draft("child"), reviewedParentTaskID: parentTaskID }])
+  expect(validateBody(parsed)).toMatchObject({ drafts: {}, graph: [] })
+  expect(parsed.tasks[0]?.reviewedParentTaskID).toBe(parentTaskID)
+})
+
 test("duplicate draftIDs fail the body schema", () => {
   const result = PlanningBody.safeParse({
     title: "t",

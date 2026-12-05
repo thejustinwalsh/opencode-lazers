@@ -184,6 +184,27 @@ test("tasking carries one reviewed parent edge into the runtime plan", async () 
   ])
 })
 
+test("tasking carries an external reviewed parent task ID into the runtime node", async () => {
+  const f = fixture()
+  const externalParent = "11111111-1111-4111-8111-111111111111"
+  f.append(
+    [
+      {
+        draftID: "child",
+        reviewedParentTaskID: externalParent,
+        proposal: proposal("Start from a reviewed task in another plan.", {
+          writeScope: ["src/planning/y.ts"],
+        }),
+      },
+    ],
+    { workspaceMode: "isolated" },
+  )
+  const result = await f.call()
+  if (result.status !== "tasked") throw new Error(JSON.stringify(result))
+  const plan = f.plans[0] as { nodes: { taskID: string; reviewedParentTaskID?: string }[] }
+  expect(plan.nodes[0]?.reviewedParentTaskID).toBe(externalParent)
+})
+
 test("stored-plan tasking preserves an opt-in draft for target registration", async () => {
   const f = fixture()
   f.append(f.three(), { draft: true })
