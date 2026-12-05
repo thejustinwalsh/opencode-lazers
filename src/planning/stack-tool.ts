@@ -35,6 +35,11 @@ const targetSelection = z.discriminatedUnion("kind", [
 ])
 
 export const StackControlInput = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("comment-triage-history"),
+    taskID: z.uuid(),
+    before: z.int().positive().optional(),
+  }),
   z.strictObject({ action: z.literal("inspect"), taskID: z.uuid() }),
   z.strictObject({
     action: z.literal("acknowledge-feedback"),
@@ -129,6 +134,7 @@ export function selectedStackMembers(snapshot: StackSnapshot, selection: StackSe
 }
 
 export type StackControlResult =
+  | { status: "comment-triage-history"; rows: Record<string, unknown>[] }
   | { status: "inspected"; stack: StackInspection }
   | { status: "feedback-acknowledged"; taskID: string; actionID: string }
   | { status: "selected"; stack: StackInspection }
@@ -183,6 +189,27 @@ export class StackControls {
         status: "unavailable",
         reason: "Publish and bind the task's PR before using stack controls.",
       }
+    if (input.action === "comment-triage-history") {
+      const rows = this.repository.read((db) =>
+        db
+          .query<Record<string, unknown>, [string, string, number]>(
+            `SELECT rowid AS cursor,pr,head,created_at AS judgedAt,cutoff,items,substr(brief,1,2000) AS excerpt,scores,decision,reason,architect_response AS architectResponse FROM runner_pr_comment_decisions WHERE project_directory=? AND repository=? AND rowid<? ORDER BY rowid DESC LIMIT 12`,
+          )
+          .all(
+            this.repository.projectDirectory,
+            target.repository!,
+            input.before ?? Number.MAX_SAFE_INTEGER,
+          ),
+      )
+      return {
+        status: "comment-triage-history",
+        rows: rows.map((row) => ({
+          ...row,
+          items: JSON.parse(String(row.items)),
+          scores: row.scores ? JSON.parse(String(row.scores)) : null,
+        })),
+      }
+    }
     if (input.action === "acknowledge-feedback") {
       try {
         acknowledgePrFeedback(
@@ -774,7 +801,7 @@ export function registerStackControls(
     editor.add({
       name: "lz-stack",
       description:
-        "Inspect the task's enrolled GitHub PR stack, choose a whole stack or an inclusive prefix, and request an explicitly authorized merge. The runtime re-reads the remote stack and rejects stale snapshots.",
+        "Inspect the task's enrolled GitHub PR stack, choose a whole stack or an inclusive prefix, and request an explicitly authorized merge. The runtime re-reads the remote stack and rejects stale snapshots. Use comment-triage-history to review this repository’s scored comment batches and recommend a confidence cutoff.",
       input: StackControlInput,
       output: z.record(z.string(), z.unknown()),
       options: { codemode: true, permission: "lz-stack" },

@@ -8,6 +8,7 @@ import {
   readReviewWatchIn,
   type PrReviewAction,
 } from "./review-watch.ts"
+import type { CommentJudge } from "./comment-triage.ts"
 import { globalSettingsIn, repositoryReviewIn } from "../../projects/settings.ts"
 import { randomUUID } from "node:crypto"
 import type { TaskRepository } from "../../storage.ts"
@@ -40,6 +41,7 @@ export type PrDeliveryServiceOptions = {
   timeoutMs?: number
   batchSize?: number
   wake?: (delayMs: number) => void
+  commentJudge?: CommentJudge
   deliverReviewAction?: (
     action: PrReviewAction,
     signal: AbortSignal,
@@ -79,6 +81,10 @@ export class PrDeliveryService {
     this.timeoutMs = options.timeoutMs ?? 30_000
     this.batchSize = options.batchSize ?? 4
     this.options.wake?.(0)
+  }
+
+  setCommentJudge(judge: CommentJudge) {
+    this.options.commentJudge = judge
   }
 
   async reconcileTaskPR(targetID: string): Promise<PrDeliveryRow> {
@@ -171,6 +177,7 @@ export class PrDeliveryService {
         this.lifetime.signal,
         this.options.deliverReviewAction,
         this.options.onReviewAction,
+        this.options.commentJudge,
       )
     return targetIDs.length
   }

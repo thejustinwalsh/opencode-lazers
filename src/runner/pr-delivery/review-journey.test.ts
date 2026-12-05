@@ -108,6 +108,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       return remote
     },
   }
+  const judged: string[][] = []
   const start = (repository: TaskRepository) =>
     new PrDeliveryService({
       repository,
@@ -115,6 +116,13 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       host,
       now: () => now,
       wake: (delay) => wakes.push(delay),
+      commentJudge: async (batch) => {
+        judged.push(batch.comments)
+        return {
+          model: "test/jev",
+          broad: batch.comments.some((text) => text.includes("thanks")) ? 0.95 : 0.949,
+        }
+      },
       deliverReviewAction: async (action) => {
         delivered.push(action)
         return "delivered"
@@ -430,6 +438,46 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     )
     row = await tick(now + 4 * 60_000)
     expect(delivered.at(-1)?.kind).toBe("humanReviewReady")
+
+    expect(judged).toHaveLength(0)
+    const note = { ...visitorComment, id: 100, body: "thanks for fixing this" }
+    remote.review!.comments = [note]
+    await tick(now + 90_000)
+    const beforeTriage = delivered.filter((a) => a.kind === "feedback").length
+    await tick(now + 12_000)
+    expect(judged).toHaveLength(1)
+    expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(beforeTriage)
+    await service.stop()
+    repository.close()
+    repository = new TaskRepository(database, directory)
+    service = start(repository)
+    await tick()
+    expect(judged).toHaveLength(1)
+    remote.review!.comments = [
+      { ...note, body: "Does this also fix the Android build?", updatedAt: "2026-12-05T01:00:00Z" },
+    ]
+    await tick(now + 90_000)
+    await tick(now + 12_000)
+    expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(beforeTriage + 1)
+    expect(judged).toHaveLength(2)
+    const decisions = repository.read((db) =>
+      db
+        .query(
+          "SELECT decision,cutoff FROM runner_pr_comment_decisions WHERE scores IS NOT NULL ORDER BY rowid",
+        )
+        .all(),
+    )
+    expect(decisions).toEqual([
+      { decision: "skip", cutoff: 0.95 },
+      { decision: "wake", cutoff: 0.95 },
+    ])
+    acknowledgePrFeedback(
+      repository,
+      targetID,
+      delivered.at(-1)!.id,
+      "Verified the Android build and replied.",
+      now,
+    )
 
     remote = observation(
       reviewed,

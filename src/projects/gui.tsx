@@ -6,6 +6,7 @@ import { Label } from "../details/components.tsx"
 import { SettingLabel, settingLabelStyles } from "../settings-label.tsx"
 import {
   RepositoryReviewSchema,
+  defaultCommentSkipConfidence,
   projectSettingDefs,
   reviewTimingDefs,
   type ReviewTiming,
@@ -293,12 +294,19 @@ export function setupProjects(ctx: Ctx) {
       const settings = () =>
         props.project.settings.repositoryReview ?? projectSettingDefs.repositoryReview.builtIn
       const [count, setCount] = createSignal<string>()
+      const [cutoff, setCutoff] = createSignal<string>()
+      const savedCutoff = () =>
+        settings().commentSkipConfidence === null
+          ? ""
+          : String(settings().commentSkipConfidence ?? defaultCommentSkipConfidence)
       const [jobs, setJobs] = createSignal<string>()
       const save = async () => {
         const approvals = count() ?? String(settings().requiredHumanApprovals)
         const names = jobs() ?? settings().retryTestJobs.join(", ")
+        const confidence = (cutoff() ?? savedCutoff()).trim()
         const policy = RepositoryReviewSchema.safeParse({
           requiredHumanApprovals: Number(approvals),
+          commentSkipConfidence: confidence ? Number(confidence) : null,
           retryTestJobs: names
             .split(",")
             .map((name) => name.trim())
@@ -317,6 +325,7 @@ export function setupProjects(ctx: Ctx) {
             ),
           )
         ) {
+          if ((cutoff() ?? savedCutoff()).trim() === confidence) setCutoff(undefined)
           if ((count() ?? approvals) === approvals) setCount(undefined)
           if ((jobs() ?? names) === names) setJobs(undefined)
         }
@@ -345,9 +354,18 @@ export function setupProjects(ctx: Ctx) {
               onSubmit={save}
             />
           </label>
+          <label>
+            Comment skip confidence{" "}
+            <Ui.TextInput
+              label="Comment skip confidence (0.5–1, blank to disable)"
+              value={cutoff() ?? savedCutoff()}
+              onInput={setCutoff}
+              onSubmit={save}
+            />
+          </label>
           <Ui.Button
             size="small"
-            disabled={count() === undefined && jobs() === undefined}
+            disabled={count() === undefined && jobs() === undefined && cutoff() === undefined}
             onClick={save}
           >
             Save

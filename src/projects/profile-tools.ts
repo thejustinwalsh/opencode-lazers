@@ -155,7 +155,10 @@ export function registerProfileTools(
                   if (!key) return reply({ refused: "PROJECT_NOT_REGISTERED" })
                   if (input.mode === "repository-review") {
                     if (input.repositoryReview)
-                      setProjectSetting(repository, key, "repositoryReview", input.repositoryReview)
+                      setProjectSetting(repository, key, "repositoryReview", {
+                        ...projectSettings(repository, key).repositoryReview,
+                        ...input.repositoryReview,
+                      })
                     return reply({
                       repositoryReview: projectSettings(repository, key).repositoryReview,
                     })

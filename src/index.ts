@@ -5,6 +5,7 @@ import { registerDecisionTool } from "./planning/decision/tool.ts"
 import { configuredDecisions } from "./planning/decision/configured.ts"
 import { registerResearchCompletion } from "./runner/role-completion-tools.ts"
 import { roleFailureLimit } from "./runner/role-completion.ts"
+import { configuredCommentJudge } from "./runner/pr-delivery/comment-triage.ts"
 import { configuredCompletionJev } from "./runner/completion-jev.ts"
 import { registerAuditTools } from "./audit/tools.ts"
 import { acquireFallowAnalyzer } from "./audit/wasm-analyzer.ts"
@@ -227,6 +228,7 @@ export default Plugin.define({
       const decisionModels = configuredDecisions(ctx, repository)
       const completionJudge = configuredCompletionJev(decisionModels)
       runtime.setCompletionJevJudge(completionJudge)
+      runtime.setCommentJudge(configuredCommentJudge(decisionModels))
       const planningDecisions = createPlanningDecisions(decisionModels, repository, projectID)
       const sessionAgents = core.sessionAgents
       yield* sectionEffect("setup:PackagedAgentRequests", () =>

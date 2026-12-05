@@ -1429,6 +1429,10 @@ export class TaskRuntime {
   }
 
   /** Install the project's configured Jev transport after plugin settings are available. */
+  setCommentJudge(judge: import("./pr-delivery/comment-triage.ts").CommentJudge) {
+    this.prDelivery?.setCommentJudge(judge)
+  }
+
   setCompletionJevJudge(judge: CompletionJevJudge | undefined) {
     this.completionJevJudge = judge
     this.integrationReviews.setJevJudge(judge)

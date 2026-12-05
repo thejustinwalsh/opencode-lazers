@@ -6,6 +6,8 @@ import type { ActionsJob, GithubCheck, GithubReviewFacts } from "./github-review
 import type { PrDeliveryRow } from "./store.ts"
 
 import { globalSettingsIn, repositoryReviewIn } from "../../projects/settings.ts"
+import { defaultCommentSkipConfidence } from "../../projects/setting-schemas.ts"
+import type { CommentBatch, CommentJudge, CommentScores } from "./comment-triage.ts"
 import type { ReviewTiming } from "../../projects/setting-schemas.ts"
 export const reviewStates = [
   "discovering",
@@ -48,6 +50,8 @@ export const prReviewMachine = createMachine({
 })
 
 export type PrReviewAction = {
+  commentBatch?: CommentBatch
+  bypassReason?: string
   id: string
   projectDirectory: string
   targetID: string
@@ -86,6 +90,12 @@ export type PrReviewWatch = {
   enrollment?: { head: string; attempted: string[]; failure?: string }
 }
 export const reviewDDL = `
+  CREATE TABLE IF NOT EXISTS runner_pr_comment_decisions (
+    action_id TEXT PRIMARY KEY, project_directory TEXT NOT NULL, target_id TEXT NOT NULL,
+    repository TEXT NOT NULL, pr INTEGER NOT NULL, head TEXT NOT NULL, created_at INTEGER NOT NULL, cutoff REAL,
+    items TEXT NOT NULL, brief TEXT NOT NULL, scores TEXT, decision TEXT NOT NULL, reason TEXT NOT NULL, architect_response TEXT);
+  CREATE INDEX IF NOT EXISTS runner_pr_comment_decisions_project ON runner_pr_comment_decisions(project_directory,repository);
+
   CREATE TABLE IF NOT EXISTS runner_pr_review_watches (
     project_directory TEXT NOT NULL,target_id TEXT NOT NULL,snapshot TEXT NOT NULL,
     PRIMARY KEY(project_directory,target_id));
@@ -143,7 +153,7 @@ export function markReviewEnrollmentFailureIn(
   watch.enrollment = { head, attempted, failure: reason }
   writeWatch(db, project, targetID, watch)
 }
-type Item = { id: string; version: string; text: string }
+type Item = { id: string; version: string; text: string; clipped?: boolean }
 type ReviewDecision = {
   retryJob?: ActionsJob
   nextReadAt?: number
@@ -282,6 +292,7 @@ function decision(
       continue
     items.push({
       id: "review/" + review.id,
+      clipped: review.body.length > 1800,
       version: (review.updatedAt ?? review.submittedAt ?? review.body) + "/" + review.state,
       text: `Review #${review.id} from ${review.author} (${review.state}): ${review.body.slice(0, 1800)}`,
     })
@@ -291,6 +302,7 @@ function decision(
       if (!c.author || (c.authorType !== "User" && !external(c.author))) continue
       items.push({
         id: "inline/" + c.id,
+        clipped: c.body.length > 1200,
         version: c.updatedAt ?? c.createdAt,
         text: `${c.author} on ${c.path ?? "the PR"}: ${c.body.slice(0, 1200)} ${c.url ?? ""}`,
       })
@@ -303,6 +315,7 @@ function decision(
   ))
     items.push({
       id: "comment/" + c.id,
+      clipped: c.body.length > 1200,
       version: c.updatedAt ?? c.createdAt,
       text: `${c.author}: ${c.body.slice(0, 1200)} ${c.url ?? ""}`,
     })
@@ -644,6 +657,32 @@ export function observeReviewWatchIn(
         kind: watch.state as PrReviewAction["kind"],
         brief: watch.brief,
       }
+      if (next.items && facts) {
+        const ids = new Set(next.items.map((item) => item.id))
+        const formal =
+          facts.decision === "CHANGES_REQUESTED" ||
+          facts.reviews.some((r) => r.state === "CHANGES_REQUESTED" && ids.has("review/" + r.id))
+        if (formal) action.bypassReason = "changes-requested"
+        else if (facts.threads.some((t) => !t.resolved)) action.bypassReason = "unresolved-thread"
+        else if (next.items.some((item) => item.clipped)) action.bypassReason = "truncated-comment"
+        else {
+          const oldest = Math.min(
+            ...facts.comments
+              .filter((c) => ids.has("comment/" + c.id))
+              .map((c) => Date.parse(c.createdAt)),
+          )
+          const preceding = facts.comments
+            .filter((c) => !ids.has("comment/" + c.id) && Date.parse(c.createdAt) < oldest)
+            .slice(-3)
+          action.commentBatch = {
+            comments: next.items.map((i) => i.text),
+            context:
+              Number.isFinite(oldest) && preceding.every((c) => c.body.length <= 1200)
+                ? preceding.map((c) => c.author + ": " + c.body)
+                : [],
+          }
+        }
+      }
       watch.actionID = action.id
       if ("items" in next && next.items)
         watch.items = Object.fromEntries(next.items.map((i) => [i.id, i.version]))
@@ -675,6 +714,9 @@ export function acknowledgePrFeedback(
         "The feedback action changed. Inspect the current task before recording a response.",
       )
     if (!disposition.trim()) throw new Error("Describe how you responded to this feedback.")
+    db.query(
+      "UPDATE runner_pr_comment_decisions SET architect_response=? WHERE action_id=? AND decision='wake'",
+    ).run(disposition, actionID)
     Object.assign(watch.acknowledged, watch.items)
     writeWatch(db, project, targetID, watch)
     db.query(
@@ -687,6 +729,112 @@ export function acknowledgePrFeedback(
   })
 }
 
+async function triageFeedback(
+  repository: TaskRepository,
+  action: PrReviewAction,
+  owner: string,
+  now: () => number,
+  signal: AbortSignal,
+  judge?: CommentJudge,
+) {
+  const project = repository.projectDirectory
+  const limits = (db: Database) => {
+    const setting = repositoryReviewIn(db, project).commentSkipConfidence
+    return setting === undefined ? defaultCommentSkipConfidence : setting
+  }
+  const currentWatch = (db: Database) => {
+    const owned = db
+      .query(
+        "SELECT 1 FROM runner_pr_review_actions WHERE id=? AND lease_owner=? AND due_at IS NOT NULL",
+      )
+      .get(action.id, owner)
+    if (!owned) return
+    const watch = readReviewWatchIn(db, project, action.targetID)
+    return watch?.state === "feedback" && watch.actionID === action.id && watch.head === action.head
+      ? watch
+      : undefined
+  }
+  const pending = repository.atomic((db) => {
+    const watch = currentWatch(db)
+    if (!watch) return
+    const cutoff = limits(db)
+    const reason =
+      action.bypassReason ??
+      (watch.unresolvedThreads
+        ? "unresolved-thread"
+        : watch.reviewDecision === "CHANGES_REQUESTED"
+          ? "changes-requested"
+          : cutoff === null
+            ? "disabled"
+            : !judge || !action.commentBatch
+              ? "unavailable"
+              : "interrupted")
+    const inserted = db
+      .query(
+        `INSERT OR IGNORE INTO runner_pr_comment_decisions(action_id,project_directory,target_id,repository,pr,head,created_at,cutoff,items,brief,decision,reason)
+      SELECT ?,project_directory,target_id,repository,?,?,?,?,?,?,'wake',? FROM runner_pr_deliveries WHERE project_directory=? AND target_id=? AND reviewed_head=current_head AND reviewed_head=?`,
+      )
+      .run(
+        action.id,
+        action.pullRequestNumber,
+        action.head,
+        now(),
+        cutoff,
+        JSON.stringify(watch.items),
+        action.brief,
+        reason,
+        project,
+        action.targetID,
+        action.head,
+      )
+    if (inserted.changes && reason === "interrupted" && cutoff !== null) return { cutoff }
+  })
+  if (!pending || !judge || !action.commentBatch) return false
+  let scores: CommentScores | undefined
+  let reason = "model-unavailable"
+  try {
+    scores = await judge(action.commentBatch, pending.cutoff, signal)
+    if (scores) reason = "below-cutoff"
+  } catch {
+    signal.throwIfAborted()
+    reason = "classifier-error"
+  }
+  return repository.atomic((db) => {
+    const watch = currentWatch(db)
+    if (!watch) return true
+    const cutoff = limits(db)
+    const score = scores?.focused ?? scores?.broad
+    const eligible =
+      cutoff === pending.cutoff &&
+      !watch.unresolvedThreads &&
+      watch.reviewDecision !== "CHANGES_REQUESTED"
+    const skip =
+      eligible &&
+      cutoff !== null &&
+      score !== undefined &&
+      Number.isFinite(score) &&
+      score >= cutoff &&
+      score <= 1
+    db.query(
+      "UPDATE runner_pr_comment_decisions SET scores=?,decision=?,reason=? WHERE action_id=?",
+    ).run(
+      scores ? JSON.stringify(scores) : null,
+      skip ? "skip" : "wake",
+      skip ? "informational" : eligible ? reason : "policy-or-review-changed",
+      action.id,
+    )
+    if (skip)
+      acknowledgePrFeedback(
+        repository,
+        action.targetID,
+        action.id,
+        `Informational feedback (score ${score}, cutoff ${cutoff}).`,
+        now(),
+      )
+    return skip
+  })
+}
+
 export async function deliverDueReviewActions(
   repository: TaskRepository,
   now: () => number,
@@ -695,6 +843,7 @@ export async function deliverDueReviewActions(
   signal: AbortSignal,
   deliver: (action: PrReviewAction, signal: AbortSignal) => Promise<"delivered" | "retry">,
   beforeDeliver?: (action: PrReviewAction) => Promise<"submitted" | "manual" | "retry" | void>,
+  judge?: CommentJudge,
 ) {
   const project = repository.projectDirectory
   const claims = repository.atomic((db) =>
@@ -713,6 +862,13 @@ export async function deliverDueReviewActions(
     try {
       signal.throwIfAborted()
       const action = JSON.parse(claim.action_json) as PrReviewAction
+      if (
+        action.kind === "feedback" &&
+        (await triageFeedback(repository, action, owner, now, signal, judge))
+      ) {
+        done = true
+        continue
+      }
       if (beforeDeliver && action.kind === "mergeReady") {
         const preparation = await beforeDeliver(action)
         if (preparation === "manual" || preparation === "submitted")
