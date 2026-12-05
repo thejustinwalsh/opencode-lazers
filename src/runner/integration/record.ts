@@ -9,6 +9,7 @@ import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations
 import type { ManagedTargetIntegration, ManagedIntegrationRecord } from "./target.ts"
 import { requireIntegration, type IntegrationProof } from "../integration-proof.ts"
 import { PlanInput, type CommandInput } from "../schema.ts"
+import { enqueuePublicationIn } from "../publication/store.ts"
 import { validStackTargets } from "./reviewed-parent.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import { integrationTaskSources } from "./task-sources.ts"
@@ -42,6 +43,33 @@ function adoptionQualifications(landing: ReviewLanding | undefined) {
       ? [{ taskID: source.taskID, ...source.adoptionQualification }]
       : [],
   )
+}
+
+function enqueueTargetPublication(
+  input: IntegrationInput,
+  target: CodeReviewIntegrationTarget,
+  reviewedCommit: string,
+): void {
+  if (!target.remote && !target.repository) return
+  if (!target.remote || !target.repository)
+    throw new Error(
+      "An enrolled integration target must include both its Git remote and repository",
+    )
+  const landingTaskID = target.landingTaskID
+  if (!landingTaskID || !target.taskIDs.includes(landingTaskID))
+    throw new Error(
+      "An enrolled integration target must name one of its tasks as the landing owner",
+    )
+  enqueuePublicationIn(input.db, {
+    projectDirectory: input.store.repository.projectDirectory,
+    taskID: landingTaskID,
+    targetID: target.id,
+    reviewedCommit,
+    remote: target.remote,
+    repository: target.repository,
+    headBranch: target.branch,
+    baseBranch: target.baseBranch,
+  })
 }
 
 /**
@@ -145,6 +173,9 @@ function recordManagedIntegrationEvent(
     integration,
     record.comparison.comparison.identity.comparisonID,
   )
+  if (target.landingTaskID === record.taskID) {
+    enqueueTargetPublication(input, target, review.auditorFinalCommit)
+  }
   input.store.record(record.source.planID, record.taskID, "TASK_INTEGRATION_RECORDED", {
     artifact: record.artifact,
     branch,
@@ -300,7 +331,11 @@ function landReview(input: IntegrationInput, reason: string): LandedReview {
 }
 
 /** Recording the same landing again (a cleanup retry) keeps its review; one is never synthesized. */
-function recordedPlanLanding({ store, plan, command }: IntegrationInput) {
+function recordedPlanLanding({
+  store,
+  plan,
+  command,
+}: IntegrationInput): Partial<LandedReview> | undefined {
   if (plan.state !== "cleanup-blocked") return undefined
   const recorded = store.latestTransition<Partial<LandedReview> & Record<string, unknown>>(
     plan.id,
@@ -310,7 +345,7 @@ function recordedPlanLanding({ store, plan, command }: IntegrationInput) {
   if (recorded?.artifact !== plan.artifact || recorded?.branch !== command.targetBranch)
     return undefined
   const { integrationReviewID, auditorFinalCommit } = recorded ?? {}
-  return integrationReviewID && auditorFinalCommit
+  return typeof integrationReviewID === "string" && typeof auditorFinalCommit === "string"
     ? { integrationReviewID, auditorFinalCommit }
     : {}
 }
@@ -385,8 +420,11 @@ function registeredTarget(input: IntegrationInput) {
 }
 
 function planLandingReview(input: IntegrationInput) {
-  if (input.command.integrationReviewID) return landReview(input, input.command.reason!)
-  return recordedPlanLanding(input) ?? landReview(input, input.command.reason!)
+  if (input.command.integrationReviewID)
+    return { review: landReview(input, input.command.reason!), reusedRecorded: false } as const
+  const recorded = recordedPlanLanding(input)
+  if (recorded) return { review: recorded, reusedRecorded: true } as const
+  return { review: landReview(input, input.command.reason!), reusedRecorded: false } as const
 }
 
 function planIntegrationFacts(input: IntegrationInput) {
@@ -395,14 +433,38 @@ function planIntegrationFacts(input: IntegrationInput) {
   return {
     head,
     target,
-    review: planLandingReview(input),
+    ...planLandingReview(input),
     adoptedSources: adoptionQualifications(input.review),
   }
 }
 
+function assertPlanLandingOwnerReviewed(
+  input: IntegrationInput,
+  target: CodeReviewIntegrationTarget,
+): void {
+  const landingTaskID = target.landingTaskID
+  if (!landingTaskID || !target.taskIDs.includes(landingTaskID))
+    throw new Error(
+      "An enrolled integration target must name one of its tasks as the landing owner",
+    )
+  const review = input.review
+  if (
+    !review ||
+    "problem" in review ||
+    !review.sources.some((source) => source.taskID === landingTaskID)
+  )
+    throw new Error(
+      "The plan's reviewed sources do not include its integration target landing task",
+    )
+}
+
 function recordPlanIntegration(input: IntegrationInput) {
   const { store, db, plan, command } = input
-  const { head, target, review, adoptedSources } = planIntegrationFacts(input)
+  const { head, target, review, reusedRecorded, adoptedSources } = planIntegrationFacts(input)
+  if (target && target.remote && target.repository && !reusedRecorded) {
+    assertPlanLandingOwnerReviewed(input, target)
+    enqueueTargetPublication(input, target, review.auditorFinalCommit)
+  }
   store.record(plan.id, null, "INTEGRATION_RECORDED", {
     artifact: plan.artifact,
     branch: command.targetBranch,

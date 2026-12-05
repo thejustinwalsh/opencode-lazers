@@ -43,6 +43,7 @@ import { ProgressRecorder } from "../progress/recorder.ts"
 import { nativeHost } from "../runner/native.ts"
 import { WorkerAgentWorktreeSetup } from "../runner/agents/worktree-setup.ts"
 import { TaskRuntime } from "../runner/runtime.ts"
+import { githubPublicationHost } from "../runner/publication/production.ts"
 import {
   PROJECT_RECONCILIATION_INTERVAL_MS,
   schedulerProjectKey,
@@ -266,6 +267,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   let scheduler: ReturnType<typeof sharedScheduler.register> | undefined
   setFallowThreads(parseFallowThreads(info.options.fallowThreads))
   const runtime: TaskRuntime = new TaskRuntime(runnerStore, nativeRunnerHost, projectID, progress, {
+    publicationHost: githubPublicationHost(repository),
     completionFailureLimit: (agentID) =>
       roleFailureLimit(info.options.completionFailureLimits, agentID),
     gambitRepairGuidance: (attempt, correction, evidence, signal) =>

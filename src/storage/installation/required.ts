@@ -30,6 +30,7 @@ import { transcriptMetaSeedProjection } from "../../transcript-meta/schema.ts"
 import { ensureTaskEffortSchema, taskEffortSeedProjection } from "../../trajectory/effort-store.ts"
 import { installAttemptAgentSchema } from "../../trajectory/attempt-agent-schema.ts"
 import { attemptAgentProjection } from "../../trajectory/attempt-agent-projection.ts"
+import { installPublication } from "../../runner/publication/store.ts"
 import {
   installExtensions,
   type InstallationParticipant,
@@ -140,6 +141,7 @@ function installRuntimeSchemas(repository: TaskRepository) {
     installDelegatedAgentCapacitySchema,
   )
   installRetentionSchema(repository)
+  installPublication(repository)
   new ManagedUsageStore(repository)
   new GambitStore(repository)
   repository.installSchema(

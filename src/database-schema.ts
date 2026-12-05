@@ -59,6 +59,11 @@ export const schemaModules = {
     source: "src/runner/role-completion.ts",
     tables: ["runner_role_completions"],
   },
+  "runner-publication": {
+    generation: 1,
+    source: "src/runner/publication/store.ts",
+    tables: ["runner_publications"],
+  },
   runner: {
     // 33: keep the selected candidate and Git publication intent across native restarts.
     generation: 33,

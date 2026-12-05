@@ -1,3 +1,4 @@
+import { sameObservedPullRequest } from "./pr-identity.ts"
 import { randomUUID } from "node:crypto"
 import type { Database } from "bun:sqlite"
 import type { TaskRepository } from "../../storage.ts"
@@ -467,6 +468,35 @@ export class CodeReviewIntegrationTargetStore {
 
   targetIn(db: Database, targetID: string): StoredIntegrationTarget | undefined {
     return targetByIDIn(db, this.repository, targetID)
+  }
+
+  bindPullRequestIn(
+    db: Database,
+    targetID: string,
+    observed: CodeReviewIntegrationPullRequest,
+    now = Date.now(),
+  ): CodeReviewIntegrationTarget {
+    const existing = this.targetIn(db, targetID)?.target
+    if (!existing?.repository) throw new Error("The enrolled integration target is unavailable")
+    const next = enrolledPullRequest(
+      CodeReviewIntegrationPullRequestSchema.parse(observed),
+      existing.repository,
+    )
+    const current = existing.pullRequest
+    if (current && !sameObservedPullRequest(current, next, existing.repository))
+      throw new Error("Integration target is already bound to a different pull request")
+    assertPullRequestAvailable(
+      db,
+      this.repository.projectDirectory,
+      targetID,
+      next,
+      existing.repository,
+    )
+    db.query(
+      `UPDATE code_review_integration_targets SET pull_request_json=?,updated_at=?
+              WHERE project_directory=? AND target_id=?`,
+    ).run(JSON.stringify(next), now, this.repository.projectDirectory, targetID)
+    return { ...existing, pullRequest: next, updatedAt: now }
   }
 
   targetForTask(taskID: string): StoredIntegrationTarget | undefined {

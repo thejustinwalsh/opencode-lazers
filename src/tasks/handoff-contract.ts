@@ -34,7 +34,18 @@ export const TaskHandoffSchema = z.strictObject({
     landingTaskID: true,
     mergePolicy: true,
     stackPolicy: true,
-  }).optional(),
+  })
+    .extend({
+      publication: z
+        .strictObject({
+          state: z.enum(["queued", "publishing", "published"]),
+          reviewedCommit: z.string(),
+          reason: z.string().nullable(),
+          nextAttemptAt: z.number().nullable(),
+        })
+        .optional(),
+    })
+    .optional(),
   retainedWorkspace: z
     .strictObject({
       directory: z.string().min(1),

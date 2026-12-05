@@ -1,3 +1,4 @@
+import { readPublicationIn } from "./publication/store.ts"
 import { stagedCompletion } from "./task-completion.ts"
 import { attemptWorkerAgent } from "./worker-agent.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
@@ -277,7 +278,20 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
     )
     .get(project, taskID)
   if (!row) return
+  const publication =
+    row.landing_task_id &&
+    db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_publications'").get()
+      ? readPublicationIn(db, project, row.target_id)
+      : undefined
   return {
+    ...(publication && {
+      publication: {
+        state: publication.state,
+        reviewedCommit: publication.reviewedCommit,
+        reason: publication.reason,
+        nextAttemptAt: publication.nextAttemptAt,
+      },
+    }),
     id: row.target_id,
     branch: row.branch,
     baseBranch: row.base_branch,

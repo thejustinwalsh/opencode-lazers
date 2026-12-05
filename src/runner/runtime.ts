@@ -149,6 +149,8 @@ import type { VerificationActivity } from "./verification-activities.ts"
 
 import type { RetainedDependencyInstaller } from "./retained-verification/isolation.ts"
 import { RuntimeOperations } from "./runtime-operations.ts"
+import { PublicationService, type PublicationHost } from "./publication/service.ts"
+import { installPublication } from "./publication/store.ts"
 
 // Recheck external/native facts periodically, but don't repeat full safety
 // observations on every ordinary scheduler tick when durable facts are stable.
@@ -194,6 +196,7 @@ export type TaskRuntimeOptions = {
     phase: "task"
     checkID: string
   }) => Promise<void>
+  publicationHost?: PublicationHost
 }
 
 /** A plan reconcile longer than this leaves a PLAN_STEP_SLOW record naming where the time went. */
@@ -223,6 +226,7 @@ export class TaskRuntime {
   private readonly worktreeCleanup: WorktreeCleanup
   private readonly adoptionExecution: AdoptionExecution
   private readonly retainedVerificationExecution: RetainedVerificationExecution
+  private readonly publication?: PublicationService
   readonly owner = crypto.randomUUID()
   readonly progress: ProgressRecorder
   private readonly core: RuntimeCore
@@ -335,6 +339,15 @@ export class TaskRuntime {
     this.architectPromptHook = options.architectPromptHook ?? false
     this.requestTick = options.requestTick ?? (() => this.tick())
     this.wakeScheduler = options.wakeScheduler
+    installPublication(store.repository)
+    if (options.publicationHost) {
+      this.publication = new PublicationService({
+        repository: store.repository,
+        host: options.publicationHost,
+        now: this.now,
+        wake: (at) => this.wakeScheduler?.(Math.max(0, at - this.now())),
+      })
+    }
     this.retainedDependencyInstaller = options.retainedDependencyInstaller
     this.beforeRetainedCheckBegin = options.beforeRetainedCheckBegin
     this.modelMappingResolver = new ModelMappingResolver(new ModelMappingStore(store.repository))
@@ -1867,6 +1880,9 @@ export class TaskRuntime {
       }
       // Before plans are stepped, so a step never meets a review's unsettled worktree effect.
       await sectionAsync("tick:integrationReviews", () => this.integrationReviews.advanceAll(fence))
+      void sectionAsync("tick:publication", async () => {
+        await this.publication?.tick()
+      }).catch(() => this.wakeScheduler?.(15_000))
       await sectionAsync("tick:reconcileTerminalRetained", () =>
         this.retainedVerificationExecution.reconcileTerminalRetainedVerifications(fence),
       )
@@ -1994,6 +2010,7 @@ export class TaskRuntime {
   }
   async stop() {
     this.stopped = true
+    await this.publication?.stop()
     for (const controller of this.retainedVerificationAborts.values()) controller.abort()
     const activities = new Map<string, VerificationActivity>()
     const abortOwnedActivities = async () => {

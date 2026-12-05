@@ -30,6 +30,7 @@ import { agentRouteReader, architectSessionModel } from "../models/agent-route-a
 import type { HostSession, RunnerHost } from "./host.ts"
 import { UNCERTAIN_EFFECT_RECEIPT_SCHEMA } from "./startup-recovery.ts"
 import { TaskRuntime as ProductionTaskRuntime } from "./runtime.ts"
+import type { PublicationHost } from "./publication/service.ts"
 import type { FallowReview } from "./fallow-check.ts"
 import type { AuditorReport } from "./auditor-report.ts"
 import type { FallowReviewResult } from "../audit/review.ts"
@@ -186,6 +187,7 @@ export function fixture(
     compactionHost?: Pick<RunnerHost, "requestCompaction" | "message">
     architectPromptHook?: boolean
     wakeScheduler?: () => void
+    publicationHost?: PublicationHost
     now?: () => number
     workerNoProgressWindowMs?: number
     cancelIdleWaitMs?: number
@@ -684,6 +686,7 @@ export function fixture(
     ...(options.auditorReportRun ? { auditorReportRun: options.auditorReportRun } : {}),
     architectPromptHook: options.architectPromptHook,
     wakeScheduler: options.wakeScheduler,
+    publicationHost: options.publicationHost,
     ...(options.verificationTimeoutDefaults === undefined
       ? {}
       : { verificationTimeoutDefaults: options.verificationTimeoutDefaults }),
@@ -827,6 +830,8 @@ export function fixture(
     notifications,
     instructions,
     host,
+    publicationHost: options.publicationHost,
+    now: options.now,
     inbox,
     runtime,
     auditor,
@@ -1131,6 +1136,8 @@ export function reopenRuntime(
     autoResumeInterrupted: false,
     verificationTimeoutDefaults,
     wakeScheduler,
+    publicationHost: f.publicationHost,
+    now: f.now,
   })
   cleanup.unshift(async () => {
     await runtime.stop()

@@ -351,6 +351,30 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
       "owner",
     ),
   ).rejects.toThrow("different Git remote")
+  const reopenedTargetStore = new CodeReviewIntegrationTargetStore(reopened.store.repository)
+  const normalized = reopened.store.atomic((db) =>
+    reopenedTargetStore.bindPullRequestIn(
+      db,
+      reopenedTargetStore.targetByBranch(targetBranch)!.target.id,
+      {
+        id: "PR_kwDOExample18",
+        number: 18,
+        url: "https://github.com/example/repository/pull/18",
+        title: "GitHub delivery target",
+      },
+    ),
+  )
+  expect(normalized.pullRequest?.id).toBe("PR_kwDOExample18")
+  expect(() =>
+    reopened.store.atomic((db) =>
+      reopenedTargetStore.bindPullRequestIn(db, normalized.id, {
+        id: "PR_kwDOOther18",
+        number: 18,
+        url: "https://github.com/example/repository/pull/18",
+        title: "Conflicting GitHub node ID",
+      }),
+    ),
+  ).toThrow("different pull request")
   await expect(
     reopened.runtime.command(
       {

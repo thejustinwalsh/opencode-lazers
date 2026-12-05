@@ -74,7 +74,11 @@ function landingTarget({ target, binding }: TaskHandoff) {
   const destination = `Landing target ${target.branch} → ${target.baseBranch}${target.pullRequest ? ` · ${target.pullRequest.url}` : ""}`
   if (!target.landingTaskID) return destination
   const owner = target.landingTaskID === binding.taskID ? "this task" : target.landingTaskID
-  return `${destination} · ${target.remote}=${target.repository} · landing owner ${owner} · merge ${target.mergePolicy}${target.stackPolicy === "together" ? " · land together" : ""}`
+  const publication = target.publication
+  const status = publication
+    ? ` · publication ${publication.state} at ${publication.reviewedCommit}${publication.reason ? ` · ${publication.reason}` : ""}${publication.nextAttemptAt !== null && publication.state !== "published" ? ` · next attempt ${new Date(publication.nextAttemptAt).toISOString()}` : ""}`
+    : ""
+  return `${destination} · ${target.remote}=${target.repository} · landing owner ${owner} · merge ${target.mergePolicy}${target.stackPolicy === "together" ? " · land together" : ""}${status}`
 }
 
 function retainedWorkspace(target: TaskHandoff["retainedWorkspace"]) {
