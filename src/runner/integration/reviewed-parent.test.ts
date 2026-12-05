@@ -8,6 +8,7 @@ import {
   runPlan,
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
+import { taskHandoff } from "../task-handoff.ts"
 import { git } from "../artifacts.ts"
 
 useRuntimeFixtureCleanup()
@@ -302,6 +303,10 @@ test("an explicitly reviewed parent starts its child before remote integration a
     ),
   ).rejects.toThrow("landing parent's branch")
   const childTarget = await f.runtime.command(bindChild, "owner")
+  const plannedTarget = (taskID: string) =>
+    f.repository.read((db) => taskHandoff(db, { projectDirectory: f.root, planID, taskID })?.target)
+  expect(plannedTarget(parent.task_id)?.reviewedChildTaskIDs).toEqual([child.task_id])
+  expect(plannedTarget(child.task_id)?.reviewedParentTaskID).toBe(parent.task_id)
   expect(childTarget).toMatchObject({ status: "integration-target-recorded" })
   const review = await acceptIntegrationReview(f, { planID, taskID: parent.task_id, targetBranch })
   if (!review.finalCommit) throw new Error("Fixture review did not record a final commit")
@@ -366,4 +371,103 @@ test("an explicitly reviewed parent starts its child before remote integration a
   ).toBe(reviewedCommit)
   expect(movedParent).not.toBe(reviewedCommit)
   expect(parentArtifact).not.toBe(reviewedCommit)
+})
+
+test("a child in a second plan dispatches from its open reviewed parent PR target", async () => {
+  const f = fixture({
+    delayed: true,
+    commit: true,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  const parentPlanID = f.receipt.planID
+  await runPlan(f, parentPlanID, "run-parent-for-cross-plan")
+  await drive(f.runtime, 3)
+  const parentAttempt = f.store.attempts(parentPlanID)[0]!
+  f.completeWorker(parentAttempt.session_id)
+  await drive(f.runtime, 8)
+  const parent = f.store.nodes(parentPlanID)[0]!
+  expect(parent.state).toBe("accepted")
+  const artifact = parent.artifact
+  if (!artifact) throw new Error("Parent task did not record an artifact")
+
+  const child = f.createTask("b", "b.txt")
+  const childPlan = await f.runtime.submitPlan(
+    {
+      ...f.input,
+      requestID: "cross-plan-child",
+      nodes: [{ taskID: child.id, revision: 1, reviewedParentTaskID: parent.task_id }],
+      dependencies: [],
+      integrationOrder: [child.id],
+      workspaceMode: "isolated",
+    },
+    "owner",
+  )
+  if (typeof childPlan.planID !== "string") throw new Error(JSON.stringify(childPlan))
+  await runPlan(f, childPlan.planID, "run-cross-plan-child")
+  await f.runtime.tick()
+  expect(f.store.attempts(childPlan.planID)).toHaveLength(0)
+
+  const parentBranch = "stack/parent"
+  const childBranch = "stack/child"
+  git(f.root, ["remote", "add", "github", "https://github.com/example/lazers.git"])
+  git(f.root, ["branch", parentBranch, artifact])
+  git(f.root, ["branch", childBranch, artifact])
+  const parentTarget = await f.runtime.command(
+    {
+      requestID: "cross-plan-parent-target",
+      planID: parentPlanID,
+      action: "integration-target",
+      targetBranch: parentBranch,
+      expectedTargetHead: artifact,
+      targetBaseBranch: "main",
+      targetBaseRevision: f.base,
+      targetTaskIDs: [parent.task_id],
+      targetRemote: "github",
+      landingTaskID: parent.task_id,
+      reason: "Bind the parent stack layer.",
+    },
+    "owner",
+  )
+  expect(parentTarget).toMatchObject({ status: "integration-target-recorded" })
+  const review = await acceptIntegrationReview(f, {
+    planID: parentPlanID,
+    taskID: parent.task_id,
+    targetBranch: parentBranch,
+  })
+  if (!review.finalCommit) throw new Error("Parent review did not record a final commit")
+  const integrated = await f.runtime.command(
+    {
+      requestID: "cross-plan-parent-integrated",
+      planID: parentPlanID,
+      action: "integrated",
+      taskID: parent.task_id,
+      artifact,
+      targetBranch: parentBranch,
+      expectedTargetHead: review.finalCommit,
+      reason: "Accept the parent while its PR remains open.",
+    },
+    "owner",
+  )
+  expect(integrated).toMatchObject({ status: "task-integration-recorded" })
+  const childTarget = await f.runtime.command(
+    {
+      requestID: "cross-plan-child-target",
+      planID: childPlan.planID,
+      action: "integration-target",
+      targetBranch: childBranch,
+      expectedTargetHead: artifact,
+      targetBaseBranch: parentBranch,
+      targetBaseRevision: artifact,
+      targetTaskIDs: [child.id],
+      targetRemote: "github",
+      landingTaskID: child.id,
+      reason: "Bind the child above the open parent PR.",
+    },
+    "owner",
+  )
+  expect(childTarget).toMatchObject({ status: "integration-target-recorded" })
+  await f.runtime.tick()
+  const childAttempt = f.store.attempts(childPlan.planID)[0]
+  expect(childAttempt).toBeDefined()
+  expect(childAttempt?.base_commit).toBe(review.finalCommit)
 })

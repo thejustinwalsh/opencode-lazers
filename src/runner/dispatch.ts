@@ -252,6 +252,7 @@ export class Dispatch {
         prerequisites,
         candidateBaseline,
         evidence: this.artifactEvidence,
+        externalParent: Boolean(plannedNode?.reviewedParentTaskID),
       })
       if (decision) {
         this.observePrerequisites(plan.id, node.task_id, decision)

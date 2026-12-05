@@ -165,6 +165,7 @@ const StrictPlanInput = z
     )
       fail("integrationOrder", "List each node once in deterministic topological order")
     const reviewedChildren = new Set<string>()
+    const localReviewedChildren = new Set<string>()
     const edges = new Set<string>()
     for (const edge of plan.dependencies) {
       const key = `${edge.prerequisite}:${edge.successor}`
@@ -179,6 +180,7 @@ const StrictPlanInput = z
             "Use isolated worktrees to start stacked work from its reviewed parent commit",
           )
         reviewedChildren.add(edge.successor)
+        localReviewedChildren.add(edge.successor)
       }
       if (!ids.has(edge.prerequisite) || !ids.has(edge.successor))
         fail("dependencies", "Missing dependency node")
@@ -189,8 +191,10 @@ const StrictPlanInput = z
         fail("dependencies", "Cycle or integration order violates dependency")
     }
     for (const node of plan.nodes) {
-      if (node.reviewedParentTaskID && node.reviewedParentTaskID === node.taskID)
-        fail("nodes", "A task cannot use itself as its reviewed parent")
+      if (node.reviewedParentTaskID && ids.has(node.reviewedParentTaskID))
+        fail("nodes", "A reviewed parent task must belong to another plan")
+      if (node.reviewedParentTaskID && localReviewedChildren.has(node.taskID))
+        fail("nodes", "A task cannot have both an in-plan and cross-plan reviewed parent")
       if (node.reviewedParentTaskID && plan.workspaceMode !== "isolated")
         fail(
           "workspaceMode",

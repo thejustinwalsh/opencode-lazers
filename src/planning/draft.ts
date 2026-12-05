@@ -99,6 +99,20 @@ export function validateBody(body: PlanningBody): Validation {
         message: "The reviewed parent must also be listed in dependsOn",
       })
     }
+    if (task.reviewedParentTaskID && task.reviewedParentTaskID === task.draftID) {
+      const taskProblems = (drafts[task.draftID] ??= [])
+      taskProblems.push({
+        path: "reviewedParentTaskID",
+        message: "A task cannot use itself as its reviewed parent",
+      })
+    }
+    if (task.reviewedParent && task.reviewedParentTaskID) {
+      const taskProblems = (drafts[task.draftID] ??= [])
+      taskProblems.push({
+        path: "reviewedParentTaskID",
+        message: "Choose either an in-plan reviewed parent or a cross-plan reviewed parent",
+      })
+    }
     const parsed = TaskProposalSchema.safeParse(task.proposal)
     if (!parsed.success)
       drafts[task.draftID] = [...(drafts[task.draftID] ?? []), ...problems(parsed.error)]

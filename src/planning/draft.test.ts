@@ -70,6 +70,21 @@ test("a task can name an accepted parent task from another plan", () => {
   expect(parsed.tasks[0]?.reviewedParentTaskID).toBe(parentTaskID)
 })
 
+test("a draft cannot mix local and cross-plan reviewed parents", () => {
+  const parsed = body([
+    draft("parent"),
+    {
+      ...draft("child", {}, ["parent"]),
+      reviewedParent: "parent",
+      reviewedParentTaskID: "11111111-1111-4111-8111-111111111111",
+    },
+  ])
+  expect(validateBody(parsed).drafts.child).toContainEqual({
+    path: "reviewedParentTaskID",
+    message: "Choose either an in-plan reviewed parent or a cross-plan reviewed parent",
+  })
+})
+
 test("duplicate draftIDs fail the body schema", () => {
   const result = PlanningBody.safeParse({
     title: "t",

@@ -3841,6 +3841,39 @@ export class RunnerStore {
               `Task verification check ${invalidTaskTimings[0]!.checkID} inactivity allowance exceeds the configured hard backstop`,
             )
         }
+        const taskIDs = new Set(plan.nodes.map((node) => node.taskID))
+        for (const node of plan.nodes) {
+          const parentID = node.reviewedParentTaskID
+          if (!parentID) continue
+          if (taskIDs.has(parentID))
+            throw new Error("A reviewed parent task must belong to another plan")
+          const child = this.repository.get(node.taskID)
+          const parentRow = db
+            .query<{ body: string }, [string]>("SELECT body FROM tasks WHERE id=? LIMIT 1")
+            .get(parentID)
+          if (!child || !parentRow) throw new Error("The reviewed parent task does not exist")
+          let parent: { id: string; provenance: { projectID: string } }
+          try {
+            const parsed = JSON.parse(parentRow.body) as {
+              id?: unknown
+              provenance?: { projectID?: unknown }
+            }
+            if (
+              parsed.id !== parentID ||
+              typeof parsed.provenance?.projectID !== "string" ||
+              !parsed.provenance.projectID
+            )
+              throw new Error("invalid parent task")
+            parent = {
+              id: parsed.id,
+              provenance: { projectID: parsed.provenance.projectID },
+            }
+          } catch {
+            throw new Error("The reviewed parent task is unreadable")
+          }
+          if (parent.provenance.projectID !== child.provenance.projectID)
+            throw new Error("The reviewed parent task belongs to another project")
+        }
         for (const relation of plan.dispositions)
           if (!this.repository.get(relation.otherTaskID)) throw new Error("Foreign relation target")
         const id = crypto.randomUUID()

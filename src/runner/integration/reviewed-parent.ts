@@ -35,11 +35,12 @@ export async function reviewedParentBaseline(input: {
   prerequisites: string[]
   candidateBaseline?: string
   evidence: ArtifactEvidenceLookup
+  externalParent?: boolean
 }): Promise<IntegrationDecision | undefined> {
   const targets = new CodeReviewIntegrationTargetStore(input.store.repository)
   const child = targets.targetForTask(input.childID)?.target
   const parent = targets.targetForTask(input.parentID)?.target
-  if (!parent?.repository && !child?.repository) return undefined
+  if (!input.externalParent && !parent?.repository && !child?.repository) return undefined
   if (
     !parent ||
     !child ||
