@@ -90,8 +90,12 @@ const { createInferenceRuntime } = await import("./runtime.ts")
 let brokerTime = Date.now()
 const broker = new InferenceBroker(() => brokerTime)
 let acquisitions = 0
+let competingWindow = true
 const files = {
-  acquire: async () => `owner-${++acquisitions}`,
+  acquire: async () => {
+    if (competingWindow) throw new Error("Another OpenCode window is handling local GPU inference.")
+    return `owner-${++acquisitions}`
+  },
   release: async () => {},
   cancel: async () => {},
   ensure: async () => {
@@ -130,6 +134,7 @@ let now = Date.now()
 type Generation = {
   controller: AbortController
   timer?: () => void
+  load?: () => Promise<void>
   phase?: () => string
   stop: () => void
 }
@@ -154,6 +159,7 @@ const generation = (keepAliveMs: () => number | undefined): Generation => {
       serviceTimeoutMs: 2_000,
     })
     result.phase = runtime.phase
+    result.load = runtime.load
   })
   return result
 }
@@ -174,9 +180,15 @@ const settle = async (current: Generation, ticks = 20) => {
 }
 
 try {
-  // Never: resident without any job, and stays resident across a long idle period.
-  const a = generation(() => -1)
-  await tickUntil(a, () => allocations === 1, "Never preloads without a job")
+  let keepAlive = 60_000
+  const a = generation(() => keepAlive)
+  await tickUntil(a, () => a.phase?.() === "error", "second window waits for local inference")
+  await a.load!()
+  assert.equal(cacheEnsures, 0)
+  assert.equal(allocations, 0)
+  competingWindow = false
+  await tickUntil(a, () => allocations === 1, "free GPU loads automatically without a queued job")
+  keepAlive = -1
   now += 10 * 60 * 60_000
   await settle(a)
   assert.equal(allocations, 1, "Never survives a long idle period")

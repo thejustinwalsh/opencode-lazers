@@ -351,7 +351,7 @@ try {
       },
       18,
     ),
-    /owned|cleaned up/,
+    /local GPU/,
   )
 
   const lateReplyGate = Promise.withResolvers<void>()

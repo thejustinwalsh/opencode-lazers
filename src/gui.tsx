@@ -714,8 +714,7 @@ export default Plugin.define({
                       !usesGPU(features()) ||
                       runtime.state() === "loading" ||
                       runtime.state() === "ready" ||
-                      runtime.state() === "busy" ||
-                      Boolean(cache()?.occupied)
+                      runtime.state() === "busy"
                     }
                     onClick={() => {
                       void perform("load", runtime.load)

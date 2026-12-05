@@ -68,12 +68,34 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
     storedLease && (!storedLease.processIdentity || storedLease.processIdentity === processIdentity)
       ? storedLease
       : undefined
+  let inheritedLease = previousLease
+  if (
+    previousLease?.state === "retired" &&
+    previousLease.windowID !== undefined &&
+    !ctx.windows.get(previousLease.windowID)
+  ) {
+    const { BrowserWindow } = require("electron") as {
+      BrowserWindow: { fromId(id: number): object | null }
+    }
+    if (BrowserWindow.fromId(previousLease.windowID) === null) {
+      inheritedLease = {
+        schemaVersion: 1,
+        providerEpoch: previousLease.providerEpoch,
+        state: "idle",
+        acquisitions: [],
+        retirements: [],
+      }
+      ctx.log.write("info", "LAZERS released retired GPU reservation for closed window", {
+        windowID: previousLease.windowID,
+      })
+    }
+  }
   let providerEpoch = ""
   const lease = new ModelLease(
     async () => {
       await cache.stop()
     },
-    previousLease,
+    inheritedLease,
     (state) => {
       const current = persistedLease.value
       if (current !== null) {

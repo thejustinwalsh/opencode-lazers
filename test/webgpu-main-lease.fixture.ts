@@ -400,7 +400,7 @@ const assertOtherWindowBlocked = async (host: MainHost, epoch: string, label: st
       },
       { signal },
     ),
-    /owned|cleaned up/,
+    /local GPU/,
   )
   await rejectWith(files.clear({ signal }), /Unload the model/)
 }
@@ -449,6 +449,34 @@ try {
     await until(async () => !(await remaining.status()).occupied, "remaining window cleanup")
   } finally {
     await cleanupHost(closingHost)
+  }
+  {
+    const original = makeMain()
+    const files = filesFor(original, 17, new AbortController().signal)
+    const { providerEpoch } = await files.identity()
+    await files.registerGeneration({ generationID: "upgrading-window", generationSequence: 1 })
+    await files.acquire({
+      generationID: "upgrading-window",
+      generationSequence: 1,
+      operationID: "upgrading-acquire",
+      providerEpoch,
+    })
+    await cleanupHost(original)
+    const retired = original.persistent.get("webgpu-model-lease") as Record<string, unknown>
+    assert.equal(retired.state, "retired")
+    const popupID = 42
+    mock.module("electron", () => ({
+      BrowserWindow: { fromId: (id: number) => (id === popupID ? { id } : null) },
+    }))
+    for (const windowID of [popupID, 43]) {
+      const replacement = makeMain(new Map([["webgpu-model-lease", { ...retired, windowID }]]))
+      try {
+        const successor = filesFor(replacement, 18, new AbortController().signal)
+        assert.equal((await successor.status()).occupied, windowID === popupID)
+      } finally {
+        await cleanupHost(replacement)
+      }
+    }
   }
   // A new Desktop process has no old GPU allocations, even if its DB retained an
   // active/failed lease or reused the same BrowserWindow id. Cache files remain.

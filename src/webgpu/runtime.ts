@@ -19,7 +19,14 @@ import {
 import type { InferenceJob } from "./rpc.ts"
 import { failed } from "./broker.ts"
 import { decodePCM16, wavBase64 } from "./audio.ts"
-import { ExclusiveModels, isTransientLoadError, modelLoadWatchdog, retryLoad } from "./lifecycle.ts"
+import {
+  ExclusiveModels,
+  LOCAL_GPU_BUSY,
+  LOCAL_GPU_RELEASING,
+  isTransientLoadError,
+  modelLoadWatchdog,
+  retryLoad,
+} from "./lifecycle.ts"
 import { DEFAULT_VOICE, runntimeSpeechVoice } from "./speech.ts"
 import type { SpeechVoice } from "./speech.ts"
 import { DEFAULT_MODEL_KEEP_ALIVE_MS, featureEnabled, usesGPU } from "./features.ts"
@@ -233,6 +240,7 @@ export function createInferenceRuntime(
   let recoveryController: AbortController | undefined
   let lastUsed = wallNow()
   let autoload = false
+  let retryWarmLoad = false
   let losses: number[] = []
   let recoveryRetry: { kind: ModelKind; at: number } | undefined
   let nextLoadAttempt = 0
@@ -934,6 +942,7 @@ export function createInferenceRuntime(
   }
 
   const unload = (): Promise<void> => {
+    retryWarmLoad = false
     autoload = false
     recoveryRetry = undefined
     if (unloading) return unloading
@@ -977,6 +986,8 @@ export function createInferenceRuntime(
       return
     }
     if (wallNow() < nextLoadAttempt) return
+    warm ||= retryWarmLoad
+    retryWarmLoad = false
     nextLoadAttempt = wallNow() + Math.min(30_000, 1_000 * 2 ** Math.min(loadFailures++, 5))
     loadController = new AbortController()
     const controller = loadController
@@ -1007,7 +1018,10 @@ export function createInferenceRuntime(
         autoload = false
         ready()
       } catch (error) {
-        loadBlocked = !controller.signal.aborted && !isTransientLoadError(error)
+        const message = errorDetail(error)
+        const gpuBusy = message.includes(LOCAL_GPU_BUSY) || message.includes(LOCAL_GPU_RELEASING)
+        retryWarmLoad = warm && gpuBusy && !controller.signal.aborted
+        loadBlocked = !controller.signal.aborted && !gpuBusy && !isTransientLoadError(error)
         autoload =
           !loadBlocked &&
           !controller.signal.aborted &&
