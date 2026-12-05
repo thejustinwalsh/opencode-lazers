@@ -29,6 +29,10 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   }
   const auditor = { permissions: [externalRule] as unknown[], model: undefined as unknown }
   const verifier = { permissions: [] as unknown[], model: undefined as unknown }
+  const legacy: Record<string, { permissions: unknown[]; hidden?: boolean }> = {
+    "lazers-verifier": { permissions: [externalRule] },
+    "lazers-implementor": { permissions: [] },
+  }
   let contextHook: ((context: never) => Effect.Effect<void>) | undefined
   let executeHook: ((call: never) => Effect.Effect<void>) | undefined
   let activeAssignment = true
@@ -59,8 +63,11 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
       transform: (transform: (editor: unknown) => void) =>
         Effect.sync(() =>
           transform({
+            get: (id: string) => (id === "implementor" ? agent : legacy[id]),
             update: (id: string, update: (value: unknown) => void) =>
-              update(id === "auditor" ? auditor : id === "lazers-verifier" ? verifier : agent),
+              update(
+                legacy[id] ?? (id === "auditor" ? auditor : id === "verifier" ? verifier : agent),
+              ),
           }),
         ),
     },
@@ -82,7 +89,7 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
     Effect.scoped(
       Effect.gen(function* () {
         yield* registerWorker(ctx, store, (id) =>
-          id === "lazers-verifier"
+          id === "verifier"
             ? {
                 route: { providerID: "custom-provider", id: "fast-model", variant: "low" },
                 scope: "project",
@@ -95,8 +102,9 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   )
   expect(auditor).toMatchObject({
     model: { providerID: "opencode-go", id: "muse-spark-1.3-contributor" },
-    mode: "subagent",
-    hidden: true,
+    name: "Auditor",
+    mode: "all",
+    hidden: false,
   })
   expect(verifier).toMatchObject({
     name: "Verifier",
@@ -104,6 +112,8 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
     hidden: false,
     model: { providerID: "custom-provider", id: "fast-model", variant: "low" },
   })
+  expect(legacy["lazers-verifier"]?.hidden).toBe(true)
+  expect(verifier.permissions).toContainEqual(externalRule)
   expect(verifier).toHaveProperty(
     "system",
     expect.stringContaining("Verify the assigned behavior in the running product"),
@@ -161,9 +171,7 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   expect(auditor.permissions).toEqual(auditorPermissionsBeforeReplay)
   expect(agent.system).toContain(workerInstructions.trim())
   expect(agent.system).toContain("Native Implementor instructions.")
-  expect(
-    agent.system!.match(/<!-- lazers:packaged-agent:lazers-implementor:start -->/g),
-  ).toHaveLength(1)
+  expect(agent.system!.match(/<!-- lazers:packaged-agent:implementor:start -->/g)).toHaveLength(1)
   expect(agent.permissions).not.toContainEqual({
     action: "lz-worker-catalog",
     resource: "*",
@@ -187,14 +195,14 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   await Effect.runPromise(
     executeHook!({
       sessionID: "ses_worker",
-      agent: Agent.ID.make("lazers-implementor"),
+      agent: Agent.ID.make("implementor"),
       tool: "bash",
     } as never),
   )
   await Effect.runPromise(
     executeHook!({
       sessionID: "ses_worker",
-      agent: Agent.ID.make("lazers-implementor"),
+      agent: Agent.ID.make("implementor"),
       tool: "lz-worker-catalog",
     } as never),
   )
@@ -202,7 +210,7 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
     Effect.runPromise(
       executeHook!({
         sessionID: "ses_worker",
-        agent: Agent.ID.make("lazers-implementor"),
+        agent: Agent.ID.make("implementor"),
         tool: "subagent.list",
       } as never),
     ),
@@ -223,7 +231,7 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
       Effect.runPromise(
         executeHook!({
           sessionID: "ses_worker",
-          agent: Agent.ID.make("lazers-implementor"),
+          agent: Agent.ID.make("implementor"),
           tool,
         } as never),
       ),
@@ -329,6 +337,7 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
       transform: (transform: (editor: unknown) => void) =>
         Effect.sync(() =>
           transform({
+            get: () => undefined,
             update: () => {},
           }),
         ),
@@ -370,7 +379,7 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
         const denied = yield* Effect.flip(
           beforeHook!({
             sessionID: "scheduled-worker",
-            agent: Agent.ID.make("lazers-implementor"),
+            agent: Agent.ID.make("implementor"),
             tool: "subagent",
             id: "worker-call",
             input: { agent: "research", description: "worker helper" },
