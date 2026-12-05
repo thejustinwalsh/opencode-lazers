@@ -172,7 +172,14 @@ const makeMain = (persistent = new Map<string, unknown>()): MainHost => {
     stop: typeof stop === "function" ? stop : undefined,
     window,
     otherWindow,
-    closeWindow: (closed) => listeners.get("close")?.(closed as never),
+    closeWindow: (closed) => {
+      Object.defineProperty(closed, "webContents", {
+        get() {
+          throw new TypeError("Object has been destroyed")
+        },
+      })
+      listeners.get("close")?.(closed as never)
+    },
     workerAttachCalls: 0,
     workerDetachCalls: 0,
   }

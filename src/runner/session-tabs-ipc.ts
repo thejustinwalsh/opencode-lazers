@@ -12,6 +12,12 @@ export const SessionTabs = Ipc.define({
 })
 
 export function setupSessionTabsMain(ctx: MainContext) {
+  const windowIDs = new WeakMap<object, number>()
+  const track = (window: NonNullable<ReturnType<typeof ctx.windows.get>>) => {
+    windowIDs.set(window, window.id)
+  }
+  for (const window of ctx.windows.list()) track(window)
+  const opened = ctx.windows.on("open", track)
   const visible = new Map<number, Set<string>>()
   const opening = new Map<string, number>()
   const ipc = ctx.provide(SessionTabs, {
@@ -31,13 +37,17 @@ export function setupSessionTabsMain(ctx: MainContext) {
     },
   })
   const close = ctx.windows.on("close", (window) => {
-    visible.delete(window.id)
-    for (const [key, owner] of opening) if (owner === window.id) opening.delete(key)
+    const id = windowIDs.get(window)
+    if (id === undefined) return
+    windowIDs.delete(window)
+    visible.delete(id)
+    for (const [key, owner] of opening) if (owner === id) opening.delete(key)
     ipc.emit("windowClosed", undefined)
   })
   ctx.signal.addEventListener(
     "abort",
     () => {
+      opened()
       close()
       ipc.dispose()
     },
