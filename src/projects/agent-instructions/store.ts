@@ -1,3 +1,5 @@
+import type { Database } from "bun:sqlite"
+import { currentAgentID, legacyAgentID } from "../../agents/names.ts"
 import type { TaskRepository } from "../../storage.ts"
 import { z } from "zod"
 
@@ -21,6 +23,21 @@ export function projectAgentSupplementName(agentID: string): string {
   return `agentInstructions:${AgentID.parse(agentID)}`
 }
 
+function supplementName(db: Database, projectKey: string, id: string) {
+  const current = currentAgentID(id)
+  const name = projectAgentSupplementName(current)
+  const legacy = legacyAgentID(current)
+  if (!legacy) return name
+  const previous = projectAgentSupplementName(legacy)
+  return (
+    db
+      .query<{ name: string }, [string, string, string, string]>(
+        "SELECT name FROM lazers_settings WHERE scope=? AND name IN (?,?) ORDER BY name=? DESC LIMIT 1",
+      )
+      .get(projectKey, name, previous, name)?.name ?? name
+  )
+}
+
 function decodeStored(value: string | undefined): ProjectAgentSupplement {
   if (value === undefined) return { revision: 0, instructions: null }
   let parsed: unknown
@@ -41,14 +58,13 @@ export function readProjectAgentSupplement(
   agentID: string,
 ): ProjectAgentSupplement {
   if (!projectKey || projectKey === "global") throw new Error("A project key is required")
-  const name = projectAgentSupplementName(agentID)
   const value = repository.read(
     (db) =>
       db
         .query<{ value: string }, [string, string]>(
           "SELECT value FROM lazers_settings WHERE scope=? AND name=?",
         )
-        .get(projectKey, name)?.value,
+        .get(projectKey, supplementName(db, projectKey, agentID))?.value,
   )
   return decodeStored(value)
 }
@@ -71,9 +87,8 @@ export function writeProjectAgentSupplement(
     input.instructions === null || input.instructions.trim() === ""
       ? null
       : Instructions.parse(input.instructions)
-  const name = projectAgentSupplementName(agentID)
-
   return repository.atomic((db) => {
+    const name = supplementName(db, input.projectKey, agentID)
     const raw = db
       .query<{ value: string }, [string, string]>(
         "SELECT value FROM lazers_settings WHERE scope=? AND name=?",
