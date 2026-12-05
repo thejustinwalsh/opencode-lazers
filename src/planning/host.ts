@@ -76,11 +76,11 @@ export interface PlanningHost {
 }
 
 /**
- * The model the planning agents run on: the shared `lazers-planning` route, else the
+ * The model the planning agents run on: the shared `planning` route, else the
  * Implementor's. Undefined means the registered agent's own route applies.
  */
 export function planningModel(routes?: AgentRouteReader): ModelRef | undefined {
-  return (routes?.(PLANNING_ROUTE_ID) ?? routes?.("lazers-implementor"))?.route
+  return (routes?.(PLANNING_ROUTE_ID) ?? routes?.("implementor"))?.route
 }
 
 export function planningHost(

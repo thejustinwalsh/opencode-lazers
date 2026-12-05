@@ -1,3 +1,4 @@
+import { currentAgentID } from "../../agents/names.ts"
 import type { Agent } from "@opencode/schema/agent"
 import { PACKAGED_AGENT_INSTRUCTIONS } from "../../agents/packaged-instructions.ts"
 import { nativeAgentSystem } from "../../agents/system-composition.ts"
@@ -33,11 +34,11 @@ export function projectAgentInstructionView(
   agent: Agent.Info | AgentInfo,
   supplement: ProjectAgentSupplement,
 ): ProjectAgentInstructionView {
-  const packagedBase = packagedBaseFor(agent.id)
+  const role = currentAgentID(agent.id)
+  const packagedBase = packagedBaseFor(role)
   const nativeSystem =
-    packagedBase && agent.id in PACKAGED_AGENT_INSTRUCTIONS
-      ? nativeAgentSystem(agent.id as keyof typeof PACKAGED_AGENT_INSTRUCTIONS, agent.system) ||
-        null
+    packagedBase && role in PACKAGED_AGENT_INSTRUCTIONS
+      ? nativeAgentSystem(role as keyof typeof PACKAGED_AGENT_INSTRUCTIONS, agent.system) || null
       : agent.system?.trim() || null
   const effectiveInstructions = [packagedBase, nativeSystem, supplement.instructions]
     .filter((part): part is string => Boolean(part))

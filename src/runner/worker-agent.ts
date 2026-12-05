@@ -1,15 +1,16 @@
+import { currentAgentID } from "../agents/names.ts"
 import { z } from "zod"
 
 /** Native agent IDs are kept verbatim; eligibility is checked against OpenCode at dispatch. */
 export const WorkerAgent = z.string().min(1).max(200)
 export type WorkerAgent = z.infer<typeof WorkerAgent>
 
-const DEFAULT_WORKER_AGENT = "lazers-implementor" as const
-const PACKAGED_WORKERS = new Set(["lazers-implementor", "auditor", "lazers-verifier"])
+const DEFAULT_WORKER_AGENT = "implementor" as const
+const PACKAGED_WORKERS = new Set(["implementor", "auditor", "verifier"])
 
 /** Packaged LAZERS roles. This is not a managed-attempt ownership check. */
 export function isWorkerAgent(value: unknown): value is WorkerAgent {
-  return typeof value === "string" && PACKAGED_WORKERS.has(value)
+  return typeof value === "string" && PACKAGED_WORKERS.has(currentAgentID(value))
 }
 
 export function workerAgent(value?: unknown): WorkerAgent {
@@ -42,8 +43,8 @@ export function attemptWorkerAgent(policy: string, planBody?: string): WorkerAge
     return parsedAgent.success ? parsedAgent.data : undefined
   }
   const plan = planBody === undefined ? undefined : readObject(planBody)
-  if (plan && (!Object.hasOwn(plan, "workerAgent") || plan.workerAgent === DEFAULT_WORKER_AGENT))
-    return DEFAULT_WORKER_AGENT
+  if (plan && !Object.hasOwn(plan, "workerAgent")) return "lazers-implementor"
+  if (plan?.workerAgent === "lazers-implementor") return plan.workerAgent
 }
 
 /** Ownership requires the exact policy ID; a registered custom agent name alone is not proof. */
@@ -67,12 +68,12 @@ export function workerTaskAssignment(
   const defect = repair
     ? ` ${repair.interrupted ? "Continue the interrupted repair. " : ""}Reported defect: ${repair.defect}.`
     : ""
-  switch (agent) {
+  switch (currentAgentID(agent)) {
     case "auditor":
       return `Audit ${task}. ${read}${defect} Check the assigned behavior against its contract. Report demonstrated findings with evidence. Commit any in-scope fixes and hand the result back for runtime checks.`
-    case "lazers-verifier":
+    case "verifier":
       return `Verify ${task} in the running product. ${read}${defect} Exercise the assigned scenarios and report expected and observed behavior with evidence.`
-    case "lazers-implementor":
+    case "implementor":
       return `${repair ? "Repair" : "Implement"} ${task}. ${read}${defect} Deliver the task's Done-when outcome. Commit the result and hand it back for runtime checks.`
     default:
       return `Carry out ${task} as ${agent}. ${read}${defect} Follow your role instructions and return the result required by the task contract.`
