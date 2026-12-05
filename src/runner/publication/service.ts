@@ -32,6 +32,7 @@ export type PublicationServiceOptions = {
   batchSize?: number
   owner?: string
   wake?: (at: number) => void
+  onPublished?: (row: PublicationRow, result: PublicationResult) => Promise<void> | void
 }
 
 export class PublicationService {
@@ -116,6 +117,7 @@ export class PublicationService {
           },
           controller.signal,
         )
+        await this.options.onPublished?.(row, result)
         if (!this.store.markPublished(row.leaseOwner!, row.id, result, this.now()))
           throw new Error("Publication lease was lost before recording success")
       } catch (error) {

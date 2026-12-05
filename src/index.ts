@@ -22,6 +22,7 @@ import { registerLocalInference } from "./webgpu/server.ts"
 import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
 import { registerPlanningAgents, PLANNING_COMPLETION_TOOL } from "./planning/register.ts"
+import { registerStackControls, StackControls } from "./planning/stack-tool.ts"
 import { registerArchitectAutomation } from "./architect-automation.ts"
 import {
   createPlanningDecisions,
@@ -379,6 +380,12 @@ export default Plugin.define({
             ctx,
             new PlanDrafts(repository, projectID, Date.now, (planningID, reason) =>
               planningReviews.cancelForPlanning(planningID, reason),
+            ),
+          )
+          yield* registerStackControls(
+            ctx,
+            new StackControls(repository, projectID, repository.projectDirectory, undefined, () =>
+              core.wake(),
             ),
           )
           yield* registerPlanResolveTool(

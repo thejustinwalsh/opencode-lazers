@@ -12,6 +12,19 @@ export type CodeReviewIntegrationPullRequest = z.infer<
   typeof CodeReviewIntegrationPullRequestSchema
 >
 
+export const TaskStackSummarySchema = z.object({
+  stackNumber: z.int().positive(),
+  memberPullRequest: z.int().positive().nullable(),
+  memberState: z.enum(["OPEN", "CLOSED", "MERGED"]).nullable(),
+  topPullRequest: z.int().positive().nullable(),
+  selectedThrough: z.int().positive().nullable(),
+  selectedUpper: z.int().positive().nullable(),
+  lastObservedAt: z.int().nullable(),
+  watchState: z.enum(["queued", "polling", "ready", "retrying", "terminal"]),
+  lastError: z.string().nullable(),
+  nextAttemptAt: z.int(),
+})
+
 export const CodeReviewIntegrationTargetSchema = z.strictObject({
   id: z.string().uuid(),
   projectID: z.string().min(1).max(256),
@@ -28,6 +41,7 @@ export const CodeReviewIntegrationTargetSchema = z.strictObject({
   mergePolicy: z.enum(["manual", "auto"]).nullable().optional(),
   stackPolicy: z.enum(["independent", "together"]).nullable().optional(),
   pullRequest: CodeReviewIntegrationPullRequestSchema.nullable(),
+  stack: TaskStackSummarySchema.optional(),
   createdAt: z.int().nonnegative(),
   updatedAt: z.int().nonnegative(),
 })

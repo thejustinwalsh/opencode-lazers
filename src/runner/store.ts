@@ -944,6 +944,55 @@ export function installPlanWaitContext(db: Database) {
     BEGIN UPDATE runner_plans SET wait_context=NULL WHERE id=NEW.id; END`)
 }
 
+function writeReviewedParentRefs(db: Database, project: string, planID: string, input: PlanInput) {
+  const insert = db.query(`INSERT INTO runner_reviewed_parent_refs
+    (project_directory,parent_task_id,child_task_id,child_plan_id,created_at) VALUES(?,?,?,?,?)`)
+  const now = Date.now()
+  for (const edge of input.dependencies) {
+    if (edge.reviewedParent) insert.run(project, edge.prerequisite, edge.successor, planID, now)
+  }
+  for (const node of input.nodes) {
+    if (node.reviewedParentTaskID)
+      insert.run(project, node.reviewedParentTaskID, node.taskID, planID, now)
+  }
+}
+
+/** Rebuild the indexed stack edges once when an older runner schema is upgraded. */
+export function backfillReviewedParentRefs(db: Database) {
+  db.exec(`
+    INSERT OR IGNORE INTO runner_reviewed_parent_refs
+      (project_directory,parent_task_id,child_task_id,child_plan_id,created_at)
+    SELECT p.project_directory,
+           json_extract(edge.value,'$.prerequisite'),
+           json_extract(edge.value,'$.successor'),
+           p.id,
+           CAST(strftime('%s','now') AS INTEGER) * 1000
+    FROM runner_plans p
+    JOIN json_each(CASE WHEN json_valid(p.body) THEN p.body ELSE '{}' END,'$.dependencies') edge
+    JOIN runner_dependencies d
+      ON d.plan_id=p.id
+     AND d.prerequisite=json_extract(edge.value,'$.prerequisite')
+     AND d.successor=json_extract(edge.value,'$.successor')
+    WHERE json_valid(p.body)
+      AND json_extract(edge.value,'$.reviewedParent')=1
+      AND json_extract(edge.value,'$.prerequisite') IS NOT NULL
+      AND json_extract(edge.value,'$.successor') IS NOT NULL;
+
+    INSERT OR IGNORE INTO runner_reviewed_parent_refs
+      (project_directory,parent_task_id,child_task_id,child_plan_id,created_at)
+    SELECT p.project_directory,
+           json_extract(node.value,'$.reviewedParentTaskID'),
+           json_extract(node.value,'$.taskID'),
+           p.id,
+           CAST(strftime('%s','now') AS INTEGER) * 1000
+    FROM runner_plans p
+    JOIN json_each(CASE WHEN json_valid(p.body) THEN p.body ELSE '{}' END,'$.nodes') node
+    WHERE json_valid(p.body)
+      AND json_extract(node.value,'$.reviewedParentTaskID') IS NOT NULL
+      AND json_extract(node.value,'$.taskID') IS NOT NULL;
+  `)
+}
+
 export type PlanSubmitCommit = (db: Database, planID: string) => void
 
 export class RunnerStore {
@@ -992,6 +1041,16 @@ export class RunnerStore {
         FOREIGN KEY(plan_id,prerequisite) REFERENCES runner_nodes(plan_id,task_id),
         FOREIGN KEY(plan_id,successor) REFERENCES runner_nodes(plan_id,task_id)
       );
+      CREATE TABLE IF NOT EXISTS runner_reviewed_parent_refs (
+        project_directory TEXT NOT NULL,
+        parent_task_id TEXT NOT NULL,
+        child_task_id TEXT NOT NULL,
+        child_plan_id TEXT NOT NULL REFERENCES runner_plans(id),
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY(project_directory,parent_task_id,child_task_id),
+        UNIQUE(project_directory,child_task_id)
+      );
+      CREATE INDEX IF NOT EXISTS runner_reviewed_parent_refs_plan ON runner_reviewed_parent_refs(child_plan_id);
       CREATE TABLE IF NOT EXISTS runner_relations (
         project_directory TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), other_task_id TEXT NOT NULL REFERENCES tasks(id),
         relation TEXT NOT NULL, rationale TEXT NOT NULL, owner TEXT NOT NULL, created_at INTEGER NOT NULL,
@@ -1456,6 +1515,7 @@ export class RunnerStore {
         // Generation 12: retained verification is one call; its generations and bindings are gone.
         retireRetainedVerificationGates(db)
         installTaskPhases(db)
+        backfillReviewedParentRefs(db)
       },
     )
     installPrioritySchema(repository)
@@ -3848,31 +3908,10 @@ export class RunnerStore {
           if (taskIDs.has(parentID))
             throw new Error("A reviewed parent task must belong to another plan")
           const child = this.repository.get(node.taskID)
-          const parentRow = db
-            .query<{ body: string }, [string]>("SELECT body FROM tasks WHERE id=? LIMIT 1")
-            .get(parentID)
-          if (!child || !parentRow) throw new Error("The reviewed parent task does not exist")
-          let parent: { id: string; provenance: { projectID: string } }
-          try {
-            const parsed = JSON.parse(parentRow.body) as {
-              id?: unknown
-              provenance?: { projectID?: unknown }
-            }
-            if (
-              parsed.id !== parentID ||
-              typeof parsed.provenance?.projectID !== "string" ||
-              !parsed.provenance.projectID
-            )
-              throw new Error("invalid parent task")
-            parent = {
-              id: parsed.id,
-              provenance: { projectID: parsed.provenance.projectID },
-            }
-          } catch {
-            throw new Error("The reviewed parent task is unreadable")
-          }
-          if (parent.provenance.projectID !== child.provenance.projectID)
-            throw new Error("The reviewed parent task belongs to another project")
+          const parent = child
+            ? this.repository.getInProject(parentID, child.provenance.projectID)
+            : undefined
+          if (!child || !parent) throw new Error("The reviewed parent task does not exist")
         }
         for (const relation of plan.dispositions)
           if (!this.repository.get(relation.otherTaskID)) throw new Error("Foreign relation target")
@@ -3902,6 +3941,7 @@ export class RunnerStore {
             edge.prerequisite,
             edge.successor,
           )
+        writeReviewedParentRefs(db, this.repository.projectDirectory, id, plan)
         for (const relation of plan.dispositions) {
           db.query("INSERT INTO runner_relations VALUES(?,?,?,?,?,?,?)").run(
             this.repository.projectDirectory,
@@ -3942,6 +3982,14 @@ export class RunnerStore {
   }
   revisePlan(plan: PlanRow, input: PlanInput, event: string, details: unknown) {
     this.atomic((db) => {
+      const previous = JSON.parse(plan.body) as PlanInput
+      if (
+        JSON.stringify(previous.dependencies) !== JSON.stringify(input.dependencies) ||
+        JSON.stringify(previous.nodes) !== JSON.stringify(input.nodes)
+      ) {
+        db.query("DELETE FROM runner_reviewed_parent_refs WHERE child_plan_id=?").run(plan.id)
+        writeReviewedParentRefs(db, this.repository.projectDirectory, plan.id, input)
+      }
       db.query(
         "UPDATE runner_plans SET body=?,revision=revision+1,version=version+1 WHERE id=?",
       ).run(JSON.stringify(input), plan.id)

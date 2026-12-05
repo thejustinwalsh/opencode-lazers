@@ -1,6 +1,14 @@
-import { expect, test } from "bun:test"
-import { StackControlInput, selectedStackMembers } from "./stack-tool.ts"
-import type { StackSnapshot } from "../runner/stack-watch/host.ts"
+import { afterEach, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { TaskRepository } from "../storage.ts"
+import { installStackWatchSchema, StackWatchStore } from "../runner/stack-watch/store.ts"
+import { StackWatchService } from "../runner/stack-watch/service.ts"
+import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
+import { installPublication } from "../runner/publication/store.ts"
+import { StackControls, StackControlInput, selectedStackMembers } from "./stack-tool.ts"
+import { observeStack, type StackSnapshot } from "../runner/stack-watch/host.ts"
 
 const snapshot: StackSnapshot = {
   repository: "github.com/example/project",
@@ -78,12 +86,228 @@ test("a prefix selects every lower layer through the requested PR", () => {
   expect(selectedStackMembers(snapshot, { kind: "prefix", through: 42 })).toEqual([41, 42])
   expect(selectedStackMembers(snapshot, { kind: "whole" })).toEqual([41, 42, 43])
   expect(() => selectedStackMembers(snapshot, { kind: "prefix", through: 99 })).toThrow(
-    "not in the observed stack",
+    "Choose an open upper PR",
   )
 })
 
-test("a prefix cannot include an already merged or closed layer", () => {
+test("a prefix can continue above a merged lower layer but not a closed upper layer", () => {
   const merged = { ...snapshot, members: snapshot.members.map((member) => ({ ...member })) }
   merged.members[0]!.state = "MERGED"
-  expect(() => selectedStackMembers(merged, { kind: "prefix", through: 42 })).toThrow("non-open")
+  expect(selectedStackMembers(merged, { kind: "prefix", through: 42 })).toEqual([41, 42])
+  merged.members[1]!.state = "CLOSED"
+  expect(() => selectedStackMembers(merged, { kind: "prefix", through: 42 })).toThrow(
+    "prefix cannot contain a closed",
+  )
+})
+
+const integrationPaths: string[] = []
+const integrationRepositories: TaskRepository[] = []
+
+function stackControlFixture() {
+  const root = mkdtempSync(join(tmpdir(), "lazers-stack-controls-"))
+  integrationPaths.push(root)
+  const repository = new TaskRepository(join(root, "tasks.sqlite"), "/project")
+  installPublication(repository)
+  repository.installSchema(
+    "runner-stack-watch-test",
+    1,
+    ["runner_stack_watches", "runner_stack_watch_members"],
+    installStackWatchSchema,
+  )
+  new CodeReviewIntegrationTargetStore(repository)
+  const targets = [
+    [
+      "21111111-1111-4111-8111-111111111111",
+      "11111111-1111-4111-8111-111111111111",
+      101,
+      "feat/101",
+      "1",
+    ],
+    [
+      "32222222-2222-4222-8222-222222222222",
+      "22222222-2222-4222-8222-222222222222",
+      102,
+      "feat/102",
+      "2",
+    ],
+    [
+      "43333333-3333-4333-8333-333333333333",
+      "33333333-3333-4333-8333-333333333333",
+      104,
+      "feat/104",
+      "4",
+    ],
+  ] as const
+  repository.atomic((db) => {
+    const insert = db.query(
+      `INSERT INTO code_review_integration_targets(
+        project_directory,target_id,project_id,branch,base_branch,base_revision,remote_name,
+        repository,landing_task_id,merge_policy,stack_policy,pull_request_json,observed_head,
+        created_at,updated_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    )
+    for (const [taskID, targetID, number, branch, head] of targets) {
+      const headOID = head.repeat(40)
+      insert.run(
+        "/project",
+        targetID,
+        "project",
+        branch,
+        "main",
+        "a".repeat(40),
+        "github",
+        "github.com/acme/project",
+        taskID,
+        "manual",
+        "independent",
+        JSON.stringify({
+          id: `pr-${number}`,
+          number,
+          url: `https://github.com/acme/project/pull/${number}`,
+          title: `PR ${number}`,
+        }),
+        headOID,
+        0,
+        0,
+      )
+      db.query("INSERT INTO code_review_integration_target_tasks VALUES(?,?,?,?)").run(
+        "/project",
+        targetID,
+        taskID,
+        0,
+      )
+    }
+  })
+  integrationRepositories.push(repository)
+  const watches = new StackWatchStore(repository)
+  for (const [taskID, targetID, number] of targets)
+    watches.enroll({
+      projectDirectory: "/project",
+      taskID,
+      targetID,
+      pullRequestNumber: number,
+      remote: "github",
+      repository: "github.com/acme/project",
+      stackNumber: 7,
+    })
+  return { repository, targets, root }
+}
+
+function remoteStack(mergedThrough: number, top: number) {
+  const members = Array.from({ length: top - 100 }, (_, index) => 101 + index).map((number) => {
+    const head = String(number - 100).repeat(40)
+    return {
+      number,
+      state: number <= mergedThrough ? "closed" : "open",
+      draft: false,
+      merged_at: number <= mergedThrough ? "2026-12-05T01:00:00Z" : null,
+      base: {
+        ref: number === 101 || number === mergedThrough + 1 ? "main" : `feat/${number - 1}`,
+        repo: { url: "https://api.github.com/repos/acme/project" },
+      },
+      head: {
+        ref: `feat/${number}`,
+        sha: head,
+        repo: { url: "https://api.github.com/repos/acme/project" },
+      },
+    }
+  })
+  return JSON.stringify({
+    number: 7,
+    base: { ref: "main", sha: "a".repeat(40) },
+    pull_requests: members,
+  })
+}
+
+afterEach(() => {
+  for (const repository of integrationRepositories.splice(0)) repository.close()
+  for (const path of integrationPaths.splice(0)) rmSync(path, { recursive: true, force: true })
+})
+
+test("stack controls select a prefix, hold it, and retain one canonical merge claim across tasks", async () => {
+  const fixture = stackControlFixture()
+  let mergedThrough = 0
+  let mergeCalls = 0
+  let top = 105
+  const command = async (_directory: string, executable: "git" | "gh", args: string[]) => {
+    if (executable === "git")
+      return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
+    if (args.includes("stack") && args.includes("merge")) {
+      mergeCalls += 1
+      expect(args).toContain("103")
+      return { code: 1, stdout: "", stderr: "connection lost after GitHub accepted the request" }
+    }
+    if (args.some((arg) => arg.includes("/stacks/103")))
+      return { code: 1, stdout: "", stderr: "HTTP 404" }
+    return { code: 0, stdout: remoteStack(mergedThrough, top), stderr: "" }
+  }
+  const controls = new StackControls(fixture.repository, "project", "/project", command)
+  const firstTask = fixture.targets[1]![0]
+  const secondTask = fixture.targets[2]![0]
+  const selected = await controls.call(
+    { action: "select", taskID: firstTask, selection: { kind: "prefix", through: 103 } },
+    { sessionID: "session-a" },
+  )
+  expect(selected.status).toBe("selected")
+  if (selected.status !== "selected") throw new Error("selection failed")
+  expect(selected.stack.selected).toEqual({ kind: "prefix", through: 103 })
+  expect(selected.stack.stackPolicy).toBe("independent")
+  const held = await controls.call(
+    { action: "hold", taskID: firstTask, reason: "review later" },
+    { sessionID: "session-a" },
+  )
+  expect(held.status).toBe("held")
+  const reselected = await controls.call(
+    { action: "select", taskID: firstTask, selection: { kind: "prefix", through: 103 } },
+    { sessionID: "session-a" },
+  )
+  expect(reselected.status).toBe("selected")
+  top = 106
+  const merged = await controls.call(
+    { action: "merge", taskID: firstTask, mergeMethod: "squash", authorized: true },
+    { sessionID: "session-a" },
+  )
+  expect(merged).toMatchObject({
+    status: "unavailable",
+    reason: "connection lost after GitHub accepted the request",
+  })
+  expect(mergeCalls).toBe(1)
+  fixture.repository.close()
+  integrationRepositories.pop()
+  const reopened = new TaskRepository(join(fixture.root, "tasks.sqlite"), "/project")
+  integrationRepositories.push(reopened)
+  const restarted = new StackControls(reopened, "project", "/project", command)
+  const duplicate = await restarted.call(
+    { action: "merge", taskID: secondTask, mergeMethod: "squash", authorized: true },
+    { sessionID: "session-b" },
+  )
+  expect(duplicate.status).toBe("unavailable")
+  expect(mergeCalls).toBe(1)
+  const inspection = await restarted.call(
+    { action: "inspect", taskID: firstTask },
+    { sessionID: "session-a" },
+  )
+  expect(inspection.status).toBe("inspected")
+  if (inspection.status !== "inspected") throw new Error("inspection failed")
+  expect(inspection.stack.claim?.state).toBe("pending")
+  expect(inspection.stack.claim?.members.map((member) => member.number)).toEqual([101, 102, 103])
+  mergedThrough = 103
+  const watcher = new StackWatchService({
+    repository: reopened,
+    directory: "/project",
+    host: { observeStack: (input) => observeStack(input, command) },
+  })
+  await watcher.tick()
+  const store = new StackWatchStore(reopened)
+  expect(store.readMergeClaim("/project", fixture.targets[1]![1])).toBeUndefined()
+  expect(store.readForTask("/project", fixture.targets[1]![1])).toMatchObject({
+    memberState: "MERGED",
+    selectedUpper: null,
+  })
+  expect(store.readForTask("/project", fixture.targets[2]![1])).toMatchObject({
+    memberState: "OPEN",
+    topPullRequest: 106,
+  })
+  expect(mergeCalls).toBe(1)
+  await watcher.stop()
 })

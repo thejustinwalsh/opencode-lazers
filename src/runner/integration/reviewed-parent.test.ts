@@ -8,6 +8,7 @@ import {
   runPlan,
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
+import { backfillReviewedParentRefs } from "../store.ts"
 import { taskHandoff } from "../task-handoff.ts"
 import { git } from "../artifacts.ts"
 
@@ -303,10 +304,16 @@ test("an explicitly reviewed parent starts its child before remote integration a
     ),
   ).rejects.toThrow("landing parent's branch")
   const childTarget = await f.runtime.command(bindChild, "owner")
-  const plannedTarget = (taskID: string) =>
-    f.repository.read((db) => taskHandoff(db, { projectDirectory: f.root, planID, taskID })?.target)
-  expect(plannedTarget(parent.task_id)?.reviewedChildTaskIDs).toEqual([child.task_id])
-  expect(plannedTarget(child.task_id)?.reviewedParentTaskID).toBe(parent.task_id)
+  f.repository.atomic((db) => {
+    db.query("DELETE FROM runner_reviewed_parent_refs WHERE child_plan_id=?").run(planID)
+    backfillReviewedParentRefs(db)
+  })
+  const plannedRelations = (taskID: string) =>
+    f.repository.read(
+      (db) => taskHandoff(db, { projectDirectory: f.root, planID, taskID })?.stackRelations,
+    )
+  expect(plannedRelations(parent.task_id)?.reviewedChildTaskIDs).toEqual([child.task_id])
+  expect(plannedRelations(child.task_id)?.reviewedParentTaskID).toBe(parent.task_id)
   expect(childTarget).toMatchObject({ status: "integration-target-recorded" })
   const review = await acceptIntegrationReview(f, { planID, taskID: parent.task_id, targetBranch })
   if (!review.finalCommit) throw new Error("Fixture review did not record a final commit")
@@ -402,7 +409,8 @@ test("a child in a second plan dispatches from its open reviewed parent PR targe
     },
     "owner",
   )
-  if (typeof childPlan.planID !== "string") throw new Error(JSON.stringify(childPlan))
+  if (!("planID" in childPlan) || typeof childPlan.planID !== "string")
+    throw new Error(JSON.stringify(childPlan))
   await runPlan(f, childPlan.planID, "run-cross-plan-child")
   await f.runtime.tick()
   expect(f.store.attempts(childPlan.planID)).toHaveLength(0)
@@ -470,4 +478,18 @@ test("a child in a second plan dispatches from its open reviewed parent PR targe
   const childAttempt = f.store.attempts(childPlan.planID)[0]
   expect(childAttempt).toBeDefined()
   expect(childAttempt?.base_commit).toBe(review.finalCommit)
+  const handoffs = f.repository.read((db) => ({
+    parent: taskHandoff(db, {
+      projectDirectory: f.root,
+      planID: parentPlanID,
+      taskID: parent.task_id,
+    }),
+    child: taskHandoff(db, {
+      projectDirectory: f.root,
+      planID: childPlan.planID,
+      taskID: child.id,
+    }),
+  }))
+  expect(handoffs.parent?.stackRelations?.reviewedChildTaskIDs).toContain(child.id)
+  expect(handoffs.child?.stackRelations?.reviewedParentTaskID).toBe(parent.task_id)
 })

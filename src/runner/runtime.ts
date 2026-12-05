@@ -151,6 +151,7 @@ import type { RetainedDependencyInstaller } from "./retained-verification/isolat
 import { RuntimeOperations } from "./runtime-operations.ts"
 import { PublicationService, type PublicationHost } from "./publication/service.ts"
 import { installPublication } from "./publication/store.ts"
+import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts"
 
 // Recheck external/native facts periodically, but don't repeat full safety
 // observations on every ordinary scheduler tick when durable facts are stable.
@@ -197,6 +198,7 @@ export type TaskRuntimeOptions = {
     checkID: string
   }) => Promise<void>
   publicationHost?: PublicationHost
+  stackWatchHost?: StackWatchHost
 }
 
 /** A plan reconcile longer than this leaves a PLAN_STEP_SLOW record naming where the time went. */
@@ -227,6 +229,7 @@ export class TaskRuntime {
   private readonly adoptionExecution: AdoptionExecution
   private readonly retainedVerificationExecution: RetainedVerificationExecution
   private readonly publication?: PublicationService
+  private readonly stackWatch?: StackWatchService
   readonly owner = crypto.randomUUID()
   readonly progress: ProgressRecorder
   private readonly core: RuntimeCore
@@ -340,12 +343,24 @@ export class TaskRuntime {
     this.requestTick = options.requestTick ?? (() => this.tick())
     this.wakeScheduler = options.wakeScheduler
     installPublication(store.repository)
+    if (options.stackWatchHost) {
+      this.stackWatch = new StackWatchService({
+        repository: store.repository,
+        host: options.stackWatchHost,
+        directory: this.directory,
+        now: this.now,
+        wake: (delay) => this.wakeScheduler?.(delay),
+      })
+    }
     if (options.publicationHost) {
       this.publication = new PublicationService({
         repository: store.repository,
         host: options.publicationHost,
         now: this.now,
         wake: (at) => this.wakeScheduler?.(Math.max(0, at - this.now())),
+        onPublished: async (row, result) => {
+          await this.stackWatch?.enrollPublished(row, result)
+        },
       })
     }
     this.retainedDependencyInstaller = options.retainedDependencyInstaller
@@ -1883,6 +1898,9 @@ export class TaskRuntime {
       void sectionAsync("tick:publication", async () => {
         await this.publication?.tick()
       }).catch(() => this.wakeScheduler?.(15_000))
+      void sectionAsync("tick:stackWatch", async () => {
+        await this.stackWatch?.tick()
+      }).catch(() => this.wakeScheduler?.(15_000))
       await sectionAsync("tick:reconcileTerminalRetained", () =>
         this.retainedVerificationExecution.reconcileTerminalRetainedVerifications(fence),
       )
@@ -2011,6 +2029,7 @@ export class TaskRuntime {
   async stop() {
     this.stopped = true
     await this.publication?.stop()
+    await this.stackWatch?.stop()
     for (const controller of this.retainedVerificationAborts.values()) controller.abort()
     const activities = new Map<string, VerificationActivity>()
     const abortOwnedActivities = async () => {

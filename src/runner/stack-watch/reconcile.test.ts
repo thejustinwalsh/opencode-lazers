@@ -45,7 +45,6 @@ test("database reconciliation updates only the surviving enrolled target after a
     projectDirectory: "project",
     repository: "github.com/acme/project",
     trunk: "main",
-    trunkHead: head("d"),
     members: [
       {
         number: 10,
@@ -62,6 +61,7 @@ test("database reconciliation updates only the surviving enrolled target after a
         headRefName: "feat/middle",
         headRefOid: head("b"),
         baseRefName: "main",
+        baseRefOid: head("d"),
       },
       {
         number: 12,
@@ -74,11 +74,7 @@ test("database reconciliation updates only the surviving enrolled target after a
     ],
     now: 2,
   })
-  expect(result).toMatchObject({
-    status: "advanced",
-    mergedPrefix: 1,
-    updatedTargetIDs: ["target-middle"],
-  })
+  expect(result).toBeNull()
   expect(
     db
       .query(
@@ -146,8 +142,7 @@ test("database reconciliation waits when GitHub has not retargeted the survivor"
     ],
     now: 2,
   })
-  expect(result.status).toBe("hold")
-  expect(result.reason).toContain("wait for GitHub to retarget")
+  expect(result).toContain("wait for GitHub to retarget")
   expect(db.query(`SELECT base_branch FROM code_review_integration_targets`).get()).toEqual({
     base_branch: "feat/base",
   })

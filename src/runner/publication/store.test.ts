@@ -104,6 +104,42 @@ test("publication enqueue is idempotent and replaces a newer accepted commit", (
     reviewedCommit: "b".repeat(40),
     nextAttemptAt: 300,
   })
+  expect(() => store.enqueue(input({ baseBranch: "unrelated" }), 400)).toThrow(
+    "different baseBranch",
+  )
+})
+
+test("publication follows the current healed target base for a newer reviewed commit", () => {
+  const repo = repository()
+  const store = new PublicationStore(repo)
+  installPublication(repo)
+  ensureTarget(repo, input())
+  const first = store.enqueue(input(), 100)
+  repo.atomic((db) => {
+    db.query(
+      "UPDATE code_review_integration_targets SET base_branch=? WHERE project_directory=? AND target_id=?",
+    ).run("release", "/project", target1)
+  })
+  const healed = store.enqueue(
+    input({ reviewedCommit: "b".repeat(40), baseBranch: "release" }),
+    200,
+  )
+  expect(healed).toMatchObject({
+    id: first.id,
+    reviewedCommit: "b".repeat(40),
+    baseBranch: "release",
+    state: "queued",
+  })
+  const sameCommit = store.enqueue(
+    input({ reviewedCommit: "b".repeat(40), baseBranch: "release" }),
+    300,
+  )
+  expect(sameCommit).toMatchObject({
+    id: first.id,
+    reviewedCommit: "b".repeat(40),
+    baseBranch: "release",
+  })
+  expect(sameCommit.nextAttemptAt).toBe(200)
 })
 
 test("publication claim uses exclusive per-attempt leases and survives lease expiry", () => {
@@ -200,6 +236,48 @@ test("service publishes claimed rows in parallel and records a restart-safe resu
       },
     }).tick(),
   ).toBe(0)
+})
+
+test("a failed stack enrollment retries the same publication before acknowledging it", async () => {
+  const repo = repository()
+  let now = 100
+  let published = 0
+  let enrollmentAttempts = 0
+  const service = new PublicationService({
+    repository: repo,
+    now: () => now,
+    owner: "scheduler-stack-enrollment",
+    host: {
+      publish: async () => {
+        published += 1
+        return {
+          pullRequestID: "pr-stack-child",
+          pullRequestNumber: 22,
+          pullRequestURL: "https://github.com/acme/project/pull/22",
+          pullRequestTitle: "Child",
+        }
+      },
+    },
+    onPublished: async () => {
+      enrollmentAttempts += 1
+      if (enrollmentAttempts === 1) throw new Error("parent stack unavailable")
+    },
+  })
+  installPublication(repo)
+  ensureTarget(repo, input())
+  service.enqueue(input())
+  await service.tick()
+  expect(published).toBe(1)
+  expect(enrollmentAttempts).toBe(1)
+  expect(service.store.read("/project", target1)).toMatchObject({
+    state: "queued",
+    attempts: 1,
+  })
+  now += 1_000
+  await service.tick()
+  expect(published).toBe(2)
+  expect(enrollmentAttempts).toBe(2)
+  expect(service.store.read("/project", target1)?.state).toBe("published")
 })
 
 test("the task-visible read stays compact and does not expose the lease", () => {

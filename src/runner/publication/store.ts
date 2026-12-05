@@ -142,18 +142,23 @@ function stateForClaim(row: PublicationRow, now: number): PublicationState {
   return publicationTransition(state, { type: "CLAIM" })
 }
 
-function assertImmutable(existing: PublicationRow, input: PublicationInput): void {
-  const keys: Array<keyof PublicationInput> = [
-    "taskID",
-    "remote",
-    "repository",
-    "headBranch",
-    "baseBranch",
-  ]
+function assertImmutable(existing: PublicationRow, input: PublicationInput, db: Database): void {
+  const keys: Array<keyof PublicationInput> = ["taskID", "remote", "repository", "headBranch"]
   for (const key of keys) {
     if (existing[key] !== input[key])
       throw new Error(`Publication target ${input.targetID} is already bound to a different ${key}`)
   }
+  if (existing.baseBranch === input.baseBranch) return
+  const target = db
+    .query<{ base_branch: string }, [string, string]>(
+      `SELECT base_branch FROM code_review_integration_targets
+       WHERE project_directory=? AND target_id=? LIMIT 1`,
+    )
+    .get(input.projectDirectory, input.targetID)
+  if (!target || target.base_branch !== input.baseBranch)
+    throw new Error(
+      `Publication target ${input.targetID} is already bound to a different baseBranch`,
+    )
 }
 
 export function enqueuePublicationIn(
@@ -163,16 +168,17 @@ export function enqueuePublicationIn(
 ): PublicationRow {
   const existing = rowForTargetIn(db, input.projectDirectory, input.targetID)
   if (existing) {
-    assertImmutable(existing, input)
+    assertImmutable(existing, input, db)
     if (existing.reviewedCommit !== input.reviewedCommit) {
       const state = publicationTransition(existing.state, { type: "REVIEW_ACCEPTED" })
       db.query(
         `UPDATE runner_publications
-         SET reviewed_commit=?,state=?,attempts=0,next_attempt_at=?,last_error=NULL,
+         SET reviewed_commit=?,base_branch=?,state=?,attempts=0,next_attempt_at=?,last_error=NULL,
              lease_owner=NULL,lease_expires_at=NULL,updated_at=?
          WHERE id=? AND project_directory=? AND target_id=?`,
       ).run(
         input.reviewedCommit,
+        input.baseBranch,
         state,
         now,
         now,
@@ -180,6 +186,13 @@ export function enqueuePublicationIn(
         input.projectDirectory,
         input.targetID,
       )
+      return rowIn(db, existing.id)!
+    }
+    if (existing.baseBranch !== input.baseBranch) {
+      db.query(
+        `UPDATE runner_publications SET base_branch=?,updated_at=?
+         WHERE id=? AND project_directory=? AND target_id=?`,
+      ).run(input.baseBranch, now, existing.id, input.projectDirectory, input.targetID)
       return rowIn(db, existing.id)!
     }
     return existing
@@ -231,9 +244,16 @@ export class PublicationStore {
   }
 
   enqueue(input: PublicationInput, now = Date.now()): PublicationRow {
-    const previous = this.read(input.projectDirectory, input.targetID)
+    const previous = this.repository.read((db) =>
+      rowForTargetIn(db, input.projectDirectory, input.targetID),
+    )
     const row = this.repository.atomic((db) => enqueuePublicationIn(db, input, now))
-    if (!previous || previous.reviewedCommit !== row.reviewedCommit || previous.state !== row.state)
+    if (
+      !previous ||
+      previous.reviewedCommit !== row.reviewedCommit ||
+      previous.baseBranch !== row.baseBranch ||
+      previous.state !== row.state
+    )
       this.repository.changed()
     return row
   }

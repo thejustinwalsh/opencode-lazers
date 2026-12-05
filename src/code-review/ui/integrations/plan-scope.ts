@@ -28,6 +28,11 @@ export function planScopeSummary(
     `Plan/PR scope · local branch ${association.target.branch}`,
     `local ${association.baseRevision.slice(0, 7)} → ${association.headRevision.slice(0, 7)}`,
     association.target.pullRequest ? undefined : "no PR attached",
+    association.target.stack &&
+      `stack #${association.target.stack.stackNumber} · ${association.target.stack.memberState ?? "awaiting GitHub"}`,
+    association.target.stack?.lastError,
+    association.target.stack?.selectedUpper &&
+      `merge through PR #${association.target.stack.selectedUpper}`,
   ]
     .filter(Boolean)
     .join(" · ")

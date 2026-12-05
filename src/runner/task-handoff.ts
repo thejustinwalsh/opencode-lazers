@@ -1,3 +1,4 @@
+import { readStackTaskIn } from "./stack-watch/store.ts"
 import { readPublicationIn } from "./publication/store.ts"
 import { stagedCompletion } from "./task-completion.ts"
 import { attemptWorkerAgent } from "./worker-agent.ts"
@@ -283,7 +284,13 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
     db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_publications'").get()
       ? readPublicationIn(db, project, row.target_id)
       : undefined
+  const stack =
+    row.pull_request_json &&
+    db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_stack_watches'").get()
+      ? readStackTaskIn(db, project, row.target_id)
+      : undefined
   return {
+    ...(stack && { stack }),
     ...(publication && {
       publication: {
         state: publication.state,
@@ -303,6 +310,39 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
       mergePolicy: row.merge_policy,
       stackPolicy: row.stack_policy,
     }),
+  }
+}
+
+export function reviewedParentRelationsForTask(
+  db: Database,
+  project: string,
+  taskID: string,
+): { reviewedParentTaskID?: string; reviewedChildTaskIDs: string[] } | undefined {
+  if (
+    !db
+      .query(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_reviewed_parent_refs'",
+      )
+      .get()
+  )
+    return undefined
+  const parent = db
+    .query<{ parent_task_id: string }, [string, string]>(
+      `SELECT parent_task_id FROM runner_reviewed_parent_refs
+       WHERE project_directory=? AND child_task_id=? LIMIT 1`,
+    )
+    .get(project, taskID)
+  const children = db
+    .query<{ child_task_id: string }, [string, string]>(
+      `SELECT child_task_id FROM runner_reviewed_parent_refs
+       WHERE project_directory=? AND parent_task_id=? ORDER BY child_task_id LIMIT 100`,
+    )
+    .all(project, taskID)
+    .map((row) => row.child_task_id)
+  if (!parent && !children.length) return undefined
+  return {
+    ...(parent ? { reviewedParentTaskID: parent.parent_task_id } : {}),
+    reviewedChildTaskIDs: children,
   }
 }
 
@@ -454,6 +494,7 @@ export function taskHandoff(
   return TaskHandoffSchema.parse({
     binding,
     target: targetForHandoff(db, input.projectDirectory, input.taskID),
+    stackRelations: reviewedParentRelationsForTask(db, input.projectDirectory, input.taskID),
     ...(retainedWorkspace ? { retainedWorkspace } : {}),
     taskState: placement.state,
     planState: placement.plan_state,

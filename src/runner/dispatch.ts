@@ -1,3 +1,4 @@
+import { reviewedParentForTask } from "./integration/stack-parent.ts"
 import { reviewedParentBaseline } from "./integration/reviewed-parent.ts"
 import { completionRole } from "./task-completion.ts"
 import { messageID, isCommitID, sessionID } from "./runtime-helpers.ts"
@@ -233,22 +234,15 @@ export class Dispatch {
       }
     const directory = this.store.planWorkspaceDirectory(plan.id)
     const plannedNode = input.nodes.find((candidate) => candidate.taskID === node.task_id)
-    const localReviewed = input.dependencies.find(
-      (edge) => edge.successor === node.task_id && edge.reviewedParent,
-    )
-    const reviewed = localReviewed
-      ? { parentID: localReviewed.prerequisite }
-      : plannedNode?.reviewedParentTaskID
-        ? { parentID: plannedNode.reviewedParentTaskID }
-        : undefined
-    if (reviewed) {
+    const reviewedParentID = reviewedParentForTask(input, node.task_id)
+    if (reviewedParentID) {
       const decision = await reviewedParentBaseline({
         store: this.store,
         directory,
         projectID: this.core.projectID,
         planID: plan.id,
         childID: node.task_id,
-        parentID: reviewed.parentID,
+        parentID: reviewedParentID,
         prerequisites,
         candidateBaseline,
         evidence: this.artifactEvidence,

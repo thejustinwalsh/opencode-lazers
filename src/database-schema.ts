@@ -64,9 +64,19 @@ export const schemaModules = {
     source: "src/runner/publication/store.ts",
     tables: ["runner_publications"],
   },
+  "runner-stack-watch": {
+    generation: 1,
+    source: "src/runner/stack-watch/store.ts",
+    tables: [
+      "runner_stack_watches",
+      "runner_stack_watch_members",
+      "runner_stack_watch_targets",
+      "runner_stack_merge_claims",
+    ],
+  },
   runner: {
-    // 33: keep the selected candidate and Git publication intent across native restarts.
-    generation: 33,
+    // 34: index reviewed parent relationships for cross-plan handoffs.
+    generation: 34,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",
@@ -85,6 +95,7 @@ export const schemaModules = {
       "runner_plan_revisions",
       "runner_nodes",
       "runner_dependencies",
+      "runner_reviewed_parent_refs",
       "runner_relations",
       "runner_commands",
       "runner_transitions",

@@ -1,4 +1,5 @@
 import type { TaskRepository } from "../../storage.ts"
+import { readStackTaskIn } from "../../runner/stack-watch/store.ts"
 import type { RunnerStore } from "../../runner/store.ts"
 import { CodeReviewIntegrationTargetStore } from "./target-store.ts"
 
@@ -27,5 +28,8 @@ export function planIntegrationTarget(
     )
   if (unique[0] && unique[0].projectID !== projectID)
     throw new Error("Plan target belongs to a different project")
-  return unique[0] ?? null
+  const target = unique[0]
+  if (!target?.pullRequest) return target ?? null
+  const stack = repository.read((db) => readStackTaskIn(db, repository.projectDirectory, target.id))
+  return stack ? { ...target, stack } : target
 }

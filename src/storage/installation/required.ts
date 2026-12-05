@@ -31,6 +31,7 @@ import { ensureTaskEffortSchema, taskEffortSeedProjection } from "../../trajecto
 import { installAttemptAgentSchema } from "../../trajectory/attempt-agent-schema.ts"
 import { attemptAgentProjection } from "../../trajectory/attempt-agent-projection.ts"
 import { installPublication } from "../../runner/publication/store.ts"
+import { installStackWatchSchema } from "../../runner/stack-watch/store.ts"
 import {
   installExtensions,
   type InstallationParticipant,
@@ -142,6 +143,12 @@ function installRuntimeSchemas(repository: TaskRepository) {
   )
   installRetentionSchema(repository)
   installPublication(repository)
+  repository.installSchema(
+    "runner-stack-watch",
+    schemaModules["runner-stack-watch"].generation,
+    schemaModules["runner-stack-watch"].tables,
+    installStackWatchSchema,
+  )
   new ManagedUsageStore(repository)
   new GambitStore(repository)
   repository.installSchema(

@@ -78,7 +78,14 @@ function landingTarget({ target, binding }: TaskHandoff) {
   const status = publication
     ? ` · publication ${publication.state} at ${publication.reviewedCommit}${publication.reason ? ` · ${publication.reason}` : ""}${publication.nextAttemptAt !== null && publication.state !== "published" ? ` · next attempt ${new Date(publication.nextAttemptAt).toISOString()}` : ""}`
     : ""
-  return `${destination} · ${target.remote}=${target.repository} · landing owner ${owner} · merge ${target.mergePolicy}${target.stackPolicy === "together" ? " · land together" : ""}${status}`
+  const stack = target.stack
+  const membership = [
+    stack &&
+      `GitHub stack #${stack.stackNumber} · PR #${stack.memberPullRequest ?? "?"} ${stack.memberState ?? "awaiting observation"}${stack.topPullRequest ? ` · top #${stack.topPullRequest}` : ""}`,
+    stack?.lastError && `stack watch: ${stack.lastError}`,
+    stack?.selectedUpper && `selected through PR #${stack.selectedUpper}`,
+  ].filter(Boolean)
+  return `${destination}${membership.length ? " · " + membership.join(" · ") : ""} · ${target.remote}=${target.repository} · landing owner ${owner} · merge ${target.mergePolicy}${target.stackPolicy === "together" ? " · land together" : ""}${status}`
 }
 
 function retainedWorkspace(target: TaskHandoff["retainedWorkspace"]) {
@@ -106,6 +113,10 @@ export function renderTaskHandoff(handoff: TaskHandoff): string {
     `LAZERS task handoff · ${binding.taskID}`,
     `Phase ${binding.phase} · operation ${binding.operationID ?? "none"} · session ${binding.sessionID ?? "unassigned"}`,
     landingTarget(handoff),
+    handoff.stackRelations?.reviewedParentTaskID &&
+      `Stack parent task ${handoff.stackRelations.reviewedParentTaskID} supplies the reviewed base.`,
+    handoff.stackRelations?.reviewedChildTaskIDs.length &&
+      `Stack child tasks ${handoff.stackRelations.reviewedChildTaskIDs.join(", ")}.`,
     retainedWorkspace(handoff.retainedWorkspace),
     handoff.acceptedResult?.artifact &&
       handoff.acceptedResult.artifact !== handoff.retainedWorkspace?.approvedArtifact &&
@@ -137,6 +148,10 @@ export function renderCompactTaskHandoff(handoff: TaskHandoff): string {
   return [
     `LZ phase=${binding.phase} op=${binding.operationID ?? "none"} ses=${binding.sessionID ?? "unassigned"} arch=${binding.architectSessionID}`,
     landingTarget(handoff),
+    handoff.stackRelations?.reviewedParentTaskID &&
+      `stack-parent=${handoff.stackRelations.reviewedParentTaskID}`,
+    handoff.stackRelations?.reviewedChildTaskIDs.length &&
+      `stack-children=${handoff.stackRelations.reviewedChildTaskIDs.join(",")}`,
     retainedWorkspace(handoff.retainedWorkspace),
     handoff.acceptedResult?.artifact &&
       handoff.acceptedResult.artifact !== handoff.retainedWorkspace?.approvedArtifact &&

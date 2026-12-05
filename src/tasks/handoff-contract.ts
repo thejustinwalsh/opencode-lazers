@@ -34,6 +34,7 @@ export const TaskHandoffSchema = z.strictObject({
     landingTaskID: true,
     mergePolicy: true,
     stackPolicy: true,
+    stack: true,
   })
     .extend({
       publication: z
@@ -44,6 +45,12 @@ export const TaskHandoffSchema = z.strictObject({
           nextAttemptAt: z.number().nullable(),
         })
         .optional(),
+    })
+    .optional(),
+  stackRelations: z
+    .strictObject({
+      reviewedParentTaskID: z.uuid().optional(),
+      reviewedChildTaskIDs: z.array(z.uuid()).max(100),
     })
     .optional(),
   retainedWorkspace: z

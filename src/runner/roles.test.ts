@@ -148,6 +148,7 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
       "lz-plan-draft",
       "lz-plan-review",
       "lz-plan-resolve",
+      "lz-stack",
     ])
       expect(role.permissions).toContainEqual({ action, resource: "*", effect: "deny" })
   // The Implementor may self-check with lz-fallow-audit; the config setter stays out of its hands.

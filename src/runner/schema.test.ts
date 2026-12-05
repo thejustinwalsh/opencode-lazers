@@ -47,6 +47,28 @@ test("combined verification authoring omits the historical single limit", () => 
   ).toBe(true)
 })
 
+test("reviewed parent references cannot point inside the same plan", () => {
+  const parent = crypto.randomUUID()
+  const child = crypto.randomUUID()
+  const samePlan = {
+    ...planInput(),
+    workspaceMode: "isolated" as const,
+    nodes: [
+      { taskID: parent, revision: 1 as const },
+      { taskID: child, revision: 1 as const, reviewedParentTaskID: parent },
+    ],
+    integrationOrder: [parent, child],
+  }
+  expect(PlanInput.safeParse(samePlan).success).toBe(false)
+  expect(
+    PlanInput.safeParse({
+      ...samePlan,
+      nodes: [{ taskID: child, revision: 1 as const, reviewedParentTaskID: child }],
+      integrationOrder: [child],
+    }).success,
+  ).toBe(false)
+})
+
 test("startup settlement command requires exact task, attempt and decision", () => {
   const base = {
     requestID: "settle-startup-test",

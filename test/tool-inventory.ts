@@ -18,6 +18,7 @@ import {
   registerPlanResolveTool,
   registerPlanTaskTool,
 } from "../src/planning/tools.ts"
+import { registerStackControls } from "../src/planning/stack-tool.ts"
 import { registerTaskReviewTool } from "../src/webgpu/review-tool.ts"
 import { TaskRepository } from "../src/storage.ts"
 import { TaskAdviceToolInput } from "../src/tasks/advice.ts"
@@ -95,6 +96,7 @@ export async function collectTools(
       }),
       registerReadReviewTool(ctx, repository, inert(), "inventory"),
       registerPlanningTools(ctx, inert()),
+      registerStackControls(ctx, inert()),
       registerPlanReviewTool(ctx, inert()),
       registerPlanResolveTool(ctx, inert()),
       registerPlanTaskTool(ctx, inert()),

@@ -1108,6 +1108,16 @@ export class TaskRepository {
     return row ? TaskSpecSchema.parse(JSON.parse(row.body)) : undefined
   }
 
+  /** Read one task by durable project identity across registered checkout paths. */
+  getInProject(id: string, projectID: string): TaskSpec | undefined {
+    const row = this.db
+      .query<{ body: string }, [string, string]>(
+        "SELECT body FROM tasks WHERE id=? AND json_extract(body,'$.provenance.projectID')=? LIMIT 1",
+      )
+      .get(id, projectID)
+    return row ? TaskSpecSchema.parse(JSON.parse(row.body)) : undefined
+  }
+
   list(limit = 20, includeRetired = false): TaskSpec[] {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100)
       throw new Error("Use a limit from 1 to 100")
