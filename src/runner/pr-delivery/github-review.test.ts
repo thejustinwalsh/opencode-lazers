@@ -1,0 +1,294 @@
+import { expect, test } from "bun:test"
+import { observeGithubReview } from "./github-review.ts"
+import type { StackHostCommand } from "../stack-watch/host.ts"
+
+const oid = "a".repeat(40)
+
+function commandFor(graph: unknown, checks: unknown): StackHostCommand {
+  return async (_directory, _executable, args) => ({
+    code: 0,
+    stderr: "",
+    stdout: args.includes("graphql")
+      ? JSON.stringify(graph)
+      : args.some((arg) => arg.includes("/pulls/"))
+        ? JSON.stringify({ head: { sha: oid } })
+        : args.some((arg) => arg.includes("/status?"))
+          ? JSON.stringify([
+              {
+                total_count: 1,
+                statuses: [
+                  { context: "security", state: "pending", created_at: "2026-01-01T00:00:00Z" },
+                ],
+              },
+            ])
+          : JSON.stringify([checks]),
+  })
+}
+
+test("collects current-head reviews, requested reviewers, threads, conversation comments, and named checks", async () => {
+  const command = commandFor(
+    {
+      data: {
+        repository: {
+          pullRequest: {
+            reviewDecision: "APPROVED",
+            mergeable: "MERGEABLE",
+            mergeStateStatus: "CLEAN",
+            viewerCanEnableAutoMerge: true,
+            autoMergeRequest: null,
+            reviewRequests: {
+              pageInfo: { hasNextPage: false },
+              nodes: [
+                { requestedReviewer: { login: "alice" } },
+                { requestedReviewer: { slug: "platform" } },
+              ],
+            },
+            comments: {
+              pageInfo: { hasNextPage: false },
+              nodes: [
+                {
+                  databaseId: 11,
+                  body: "looks good",
+                  createdAt: "2026-01-01T00:00:00Z",
+                  updatedAt: null,
+                  url: "https://example.test/comment/11",
+                  author: { __typename: "User", login: "carol" },
+                },
+              ],
+            },
+            reviews: {
+              pageInfo: { hasNextPage: false },
+              nodes: [
+                {
+                  databaseId: 7,
+                  author: { __typename: "User", login: "alice" },
+                  state: "APPROVED",
+                  body: "ship",
+                  submittedAt: "2026-01-01T00:00:00Z",
+                  updatedAt: "2026-01-01T00:00:00Z",
+                  commit: { oid },
+                },
+              ],
+            },
+            reviewThreads: {
+              pageInfo: { hasNextPage: false },
+              nodes: [
+                {
+                  id: "PRRT_1",
+                  isResolved: false,
+                  isOutdated: false,
+                  comments: {
+                    pageInfo: { hasNextPage: false },
+                    nodes: [
+                      {
+                        databaseId: 9,
+                        body: "please rename",
+                        createdAt: "2026-01-01T00:00:00Z",
+                        updatedAt: null,
+                        url: "https://example.test/comment/9",
+                        path: "src/a.ts",
+                        line: 4,
+                        author: { __typename: "Bot", login: "pullfrog" },
+                        commit: { oid },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+    {
+      total_count: 1,
+      check_runs: [
+        {
+          name: "pullfrog",
+          status: "completed",
+          conclusion: "success",
+          started_at: "2026-01-01T00:00:00Z",
+          completed_at: "2026-01-01T00:01:00Z",
+          html_url: "https://example.test/check",
+        },
+      ],
+    },
+  )
+  const facts = await observeGithubReview({
+    command,
+    directory: "/tmp/project",
+    host: "github.com",
+    owner: "acme",
+    name: "project",
+    pullRequestNumber: 4,
+    head: oid,
+  })
+  expect(facts).toMatchObject({
+    head: oid,
+    decision: "APPROVED",
+    mergeable: "MERGEABLE",
+    autoMergeAllowed: true,
+    autoMergeEnabled: false,
+    requestedUsers: ["alice"],
+    requestedTeams: ["platform"],
+  })
+  expect(facts.checks).toEqual(
+    expect.arrayContaining([expect.objectContaining({ name: "pullfrog", conclusion: "SUCCESS" })]),
+  )
+  expect(facts.threads[0]).toMatchObject({
+    resolved: false,
+    comments: [{ id: 9, path: "src/a.ts", authorType: "Bot" }],
+  })
+  expect(facts.comments[0]).toMatchObject({ id: 11, author: "carol", path: null })
+  expect(facts.checks).toContainEqual(
+    expect.objectContaining({
+      name: "security",
+      status: "PENDING",
+      conclusion: null,
+      source: "status",
+    }),
+  )
+})
+
+test("fails closed when a review page is truncated", async () => {
+  const command = commandFor(
+    {
+      data: {
+        repository: {
+          pullRequest: {
+            reviewDecision: null,
+            mergeable: "UNKNOWN",
+            mergeStateStatus: "UNKNOWN",
+            viewerCanEnableAutoMerge: false,
+            autoMergeRequest: null,
+            author: null,
+            reviewRequests: { pageInfo: { hasNextPage: true, endCursor: "cursor" }, nodes: [] },
+            comments: { pageInfo: { hasNextPage: false }, nodes: [] },
+            reviews: { pageInfo: { hasNextPage: false }, nodes: [] },
+            reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] },
+          },
+        },
+      },
+    },
+    { total_count: 0, check_runs: [] },
+  )
+  await expect(
+    observeGithubReview({
+      command,
+      directory: "/tmp/project",
+      host: "github.com",
+      owner: "acme",
+      name: "project",
+      pullRequestNumber: 4,
+      head: oid,
+    }),
+  ).rejects.toThrow("bounded")
+})
+
+test("paginates comments and preserves amended review facts before the final head check", async () => {
+  const comments = Array.from({ length: 100 }, (_, index) => ({
+    databaseId: index + 1,
+    body: "comment",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: null,
+    url: null,
+    author: null,
+  }))
+  const graph = {
+    data: {
+      repository: {
+        pullRequest: {
+          reviewDecision: null,
+          mergeable: "UNKNOWN",
+          mergeStateStatus: "CLEAN",
+          viewerCanEnableAutoMerge: false,
+          autoMergeRequest: null,
+          author: { login: "owner" },
+          reviewRequests: { pageInfo: { hasNextPage: false }, nodes: [] },
+          comments: { pageInfo: { hasNextPage: true, endCursor: "comments-1" }, nodes: comments },
+          reviews: {
+            pageInfo: { hasNextPage: false },
+            nodes: [
+              {
+                databaseId: 2,
+                author: { __typename: "User", login: "alice" },
+                state: "COMMENTED",
+                body: "edited",
+                submittedAt: "2026-01-01T00:00:00Z",
+                updatedAt: "2026-01-02T00:00:00Z",
+                commit: { oid },
+              },
+            ],
+          },
+          reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] },
+        },
+      },
+    },
+  }
+  const command: StackHostCommand = async (_directory, _executable, args) => {
+    if (args.includes("graphql")) {
+      if (args.some((arg) => arg.includes("after=comments-1")))
+        return {
+          code: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            data: {
+              repository: {
+                pullRequest: {
+                  comments: {
+                    pageInfo: { hasNextPage: false },
+                    nodes: [
+                      {
+                        databaseId: 101,
+                        body: "new",
+                        createdAt: "2026-01-02T00:00:00Z",
+                        updatedAt: null,
+                        url: null,
+                        author: null,
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          }),
+        }
+      return { code: 0, stderr: "", stdout: JSON.stringify(graph) }
+    }
+    if (args.some((arg) => arg.includes("/pulls/")))
+      return { code: 0, stderr: "", stdout: JSON.stringify({ head: { sha: oid } }) }
+    if (args.some((arg) => arg.includes("/status?")))
+      return { code: 0, stderr: "", stdout: JSON.stringify([{ total_count: 0, statuses: [] }]) }
+    return {
+      code: 0,
+      stderr: "",
+      stdout: JSON.stringify([
+        {
+          total_count: 150,
+          check_runs: [
+            {
+              name: "build",
+              status: "completed",
+              conclusion: "success",
+              started_at: null,
+              completed_at: null,
+              html_url: null,
+            },
+          ],
+        },
+      ]),
+    }
+  }
+  const facts = await observeGithubReview({
+    command,
+    directory: "/tmp/project",
+    host: "github.com",
+    owner: "acme",
+    name: "project",
+    pullRequestNumber: 4,
+    head: oid,
+  })
+  expect(facts.comments).toHaveLength(101)
+  expect(facts.reviews[0]).toMatchObject({ updatedAt: "2026-01-02T00:00:00Z" })
+  expect(facts.authorLogin).toBe("owner")
+})

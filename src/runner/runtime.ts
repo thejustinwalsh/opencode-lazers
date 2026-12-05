@@ -154,6 +154,7 @@ import { installPublication } from "./publication/store.ts"
 import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts"
 import { cleanRestackWorkspace, verifyRestackedChild } from "./pr-delivery/restack.ts"
 import { PrDeliveryService, type PrDeliveryHost } from "./pr-delivery/service.ts"
+import { deliverReviewAction } from "./pr-delivery/review-action-delivery.ts"
 import type { ReplanTaskPRInput } from "./pr-delivery/replan.ts"
 
 // Recheck external/native facts periodically, but don't repeat full safety
@@ -203,6 +204,9 @@ export type TaskRuntimeOptions = {
   publicationHost?: PublicationHost
   stackWatchHost?: StackWatchHost
   prDeliveryHost?: PrDeliveryHost
+  onPrReviewAction?: (
+    action: import("./pr-delivery/review-watch.ts").PrReviewAction,
+  ) => Promise<"submitted" | "manual" | "retry" | void>
 }
 
 /** A plan reconcile longer than this leaves a PLAN_STEP_SLOW record naming where the time went. */
@@ -295,6 +299,7 @@ export class TaskRuntime {
   private readonly wakeScheduler: ((delayMs?: number) => void) | undefined
   private readonly retainedDependencyInstaller: RetainedDependencyInstaller | undefined
   private readonly beforeRetainedCheckBegin: TaskRuntimeOptions["beforeRetainedCheckBegin"]
+  private prReviewActionHandler: TaskRuntimeOptions["onPrReviewAction"]
   private readonly modelMappingResolver: ModelMappingResolver
   readonly delegatedAgentCapacity: DelegatedAgentCapacity
 
@@ -369,6 +374,19 @@ export class TaskRuntime {
         onObserved: (before, after) => {
           this.stackWatch?.synchronizePrDeliveryObservation(before, after)
         },
+        deliverReviewAction: (action, signal) =>
+          deliverReviewAction(
+            {
+              directory: this.directory,
+              projectID: this.projectID,
+              store: this.store,
+              host: this.host,
+              validArchitect: this.validArchitect.bind(this),
+            },
+            action,
+            signal,
+          ),
+        onReviewAction: async (action) => this.prReviewActionHandler?.(action),
         wake: (delay) => this.wakeScheduler?.(delay),
       })
     }
@@ -1414,6 +1432,10 @@ export class TaskRuntime {
   setCompletionJevJudge(judge: CompletionJevJudge | undefined) {
     this.completionJevJudge = judge
     this.integrationReviews.setJevJudge(judge)
+  }
+
+  setPrReviewActionHandler(handler: TaskRuntimeOptions["onPrReviewAction"]): void {
+    this.prReviewActionHandler = handler
   }
 
   /** `lz-report-integration-review`: the typed report of a managed review session. */

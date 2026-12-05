@@ -2,6 +2,24 @@
 
 Keep delivery local until the user or the project authorizes GitHub. For each reviewable outcome, record its landing task, repository, head branch, immediate base and merge policy. An independent PR starts on the remote default branch. Its feature branch can receive ordinary pushes throughout review.
 
+During initial planning ask whether this plan should auto-merge when GitHub reports that capability. Save `delivery.mergePolicy: "auto"` only after an explicit yes. Keep `"manual"` otherwise. Save human or team requests under `delivery.reviewPolicy.requiredReviewers`, event-driven review apps such as Pullfrog under `delivery.reviewPolicy.reviewApps`, required job names under `requiredChecks`, and the minimum distinct human approvals under `requiredHumanApprovals`. `promoteDraft` controls whether the runtime promotes a draft for review. `draftChecks` lists the named jobs that must pass before promotion. If capability discovery is unavailable, report automatic merge as unavailable and leave the PR unchanged.
+
+For example, a team that uses Pullfrog and two human approvals can save this plan default. Substitute the actual job names from the repository.
+
+```json
+{
+  "delivery": {
+    "mergePolicy": "manual",
+    "reviewPolicy": {
+      "promoteDraft": true,
+      "reviewApps": ["pullfrog"],
+      "requiredChecks": ["build"],
+      "requiredHumanApprovals": 2
+    }
+  }
+}
+```
+
 Before dispatch, ask which unmerged change each task needs. A schema, its API consumer and a UI using that API form a chain. A settings change can run alongside them even if both workers edit the same file. Give workers separate worktrees and each PR its own reviewable outcome. A GitHub stack is linear. If two consumers need the same producer but neither needs the other, record both actual dependencies. To keep their landings independent, one consumer can open against the default branch once the producer lands. To publish both on the same open stack, agree which goes on top and enroll it against that immediate parent. Follow the repo’s branch names and commit only the files or hunks belonging to that layer.
 
 ## Enroll a runtime-managed PR
@@ -51,6 +69,6 @@ Compare the observed repository, PR, base, branch and head commit to the task. F
 
 After a prefix merge, read each surviving PR before running any stack command. Prefer keeping its head commit and accepting GitHub’s clean base change. A prefix merge can rewrite a child even with the merge-commit method. Skip an extra sync or force-push when GitHub already retargeted it. LAZERS can adopt a rewritten child after verifying the landed parent, identical Git trees and a passing mechanical check on the current comparison. A conflict, different tree or failed check requires Architect review.
 
-When the project uses Pullfrog, promote only the PRs selected for review. Wait for the review on each selected head, inspect its findings, and respond to actionable feedback before merging. A cancelled run leaves review pending. After GitHub changes a child’s head, check which reviews and checks still apply on GitHub before including it in another merge prefix.
+When the project uses Pullfrog, promote only the PRs selected for review. Wait for the review on each selected head, inspect its findings, and respond to actionable feedback before merging. Use the Architect's `lz-stack` `acknowledge-feedback` action with the durable action ID after replying on each applicable thread or publishing the fix commit. A short acknowledgement does not clear the gate. A cancelled run leaves review pending. After GitHub changes a child’s head, check which reviews and checks still apply on GitHub before including it in another merge prefix.
 
 Adapted from [GitHub’s gh-stack skill at v0.3.0](https://github.com/github/gh-stack/blob/v0.3.0/skills/gh-stack/SKILL.md) and the [LAZERS contributor workflow](https://github.com/thejustinwalsh/opencode-lazers/blob/3508d30ef/.agents/skills/gh-stack/SKILL.md).

@@ -56,6 +56,22 @@ test("stack controls accept inspection, prefix and explicitly authorized merge i
   )
   expect(
     StackControlInput.parse({
+      action: "acknowledge-feedback",
+      taskID: crypto.randomUUID(),
+      actionID: "review-action-1",
+      disposition: "Addressed in commit abc123 and replied on the review thread.",
+    }),
+  ).toMatchObject({ action: "acknowledge-feedback", actionID: "review-action-1" })
+  expect(() =>
+    StackControlInput.parse({
+      action: "acknowledge-feedback",
+      taskID: crypto.randomUUID(),
+      actionID: "review-action-1",
+      disposition: "fixed",
+    }),
+  ).toThrow()
+  expect(
+    StackControlInput.parse({
       action: "merge",
       taskID: crypto.randomUUID(),
       mergeMethod: "squash",
@@ -326,6 +342,48 @@ test("stack controls select a prefix, hold it, and retain one canonical merge cl
   })
   expect(mergeCalls).toBe(1)
   await watcher.stop()
+})
+
+test("stack merge stops before GitHub when the current review gate is pending", async () => {
+  const fixture = stackControlFixture()
+  let mergeCalls = 0
+  const command = async (_directory: string, executable: "git" | "gh", args: string[]) => {
+    if (executable === "git")
+      return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
+    if (args.includes("stack") && args.includes("merge")) {
+      mergeCalls += 1
+      return { code: 0, stdout: "", stderr: "" }
+    }
+    if (args.some((arg) => arg.endsWith("/stacks")))
+      return { code: 0, stdout: remoteStackDiscovery(0, 105), stderr: "" }
+    return { code: 0, stdout: remoteStack(0, 105), stderr: "" }
+  }
+  const calls: number[][] = []
+  const controls = new StackControls(
+    fixture.repository,
+    "project",
+    "/project",
+    command,
+    undefined,
+    undefined,
+    undefined,
+    async ({ members }) => {
+      calls.push(members.map((member) => member.number))
+      return { allowed: false, reason: "Pullfrog review is still pending" }
+    },
+  )
+  const taskID = fixture.targets[1]![0]
+  await controls.call(
+    { action: "select", taskID, selection: { kind: "prefix", through: 103 } },
+    { sessionID: "session" },
+  )
+  const result = await controls.call(
+    { action: "merge", taskID, mergeMethod: "squash", authorized: true },
+    { sessionID: "session" },
+  )
+  expect(result).toEqual({ status: "unavailable", reason: "Pullfrog review is still pending" })
+  expect(calls).toEqual([[101, 102, 103]])
+  expect(mergeCalls).toBe(0)
 })
 
 test("stack controls reconcile the bound task before controls and after delivery changes", async () => {

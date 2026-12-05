@@ -19,6 +19,8 @@ import {
   type StackMergeClaim,
   type StackWatchRow,
 } from "../runner/stack-watch/store.ts"
+import type { StackReviewGate } from "./stack-review-gate.ts"
+import { acknowledgePrFeedback } from "../runner/pr-delivery/review-watch.ts"
 
 const targetSelection = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("whole") }),
@@ -34,6 +36,19 @@ const targetSelection = z.discriminatedUnion("kind", [
 
 export const StackControlInput = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("inspect"), taskID: z.uuid() }),
+  z.strictObject({
+    action: z.literal("acknowledge-feedback"),
+    taskID: z.uuid(),
+    actionID: z.string().trim().min(1).max(256),
+    disposition: z
+      .string()
+      .trim()
+      .min(16)
+      .max(4_000)
+      .describe(
+        "A substantive account of the response, including the commit or reply that addresses the finding.",
+      ),
+  }),
   z.strictObject({ action: z.literal("select"), taskID: z.uuid(), selection: targetSelection }),
   z.strictObject({
     action: z.literal("hold"),
@@ -51,6 +66,7 @@ export const StackControlInput = z.discriminatedUnion("action", [
     taskID: z.uuid(),
     mergeMethod: z.enum(["merge", "squash", "rebase"]),
     authorized: z.literal(true).describe("Explicit Architect authorization for this merge."),
+    actionID: z.string().trim().min(1).max(256).optional(),
   }),
   z.strictObject({
     action: z.literal("heal"),
@@ -114,6 +130,7 @@ export function selectedStackMembers(snapshot: StackSnapshot, selection: StackSe
 
 export type StackControlResult =
   | { status: "inspected"; stack: StackInspection }
+  | { status: "feedback-acknowledged"; taskID: string; actionID: string }
   | { status: "selected"; stack: StackInspection }
   | { status: "replanned"; stack: StackInspection }
   | { status: "held"; taskID: string; reason: string }
@@ -147,6 +164,7 @@ export class StackControls {
     private readonly wake?: () => void,
     private readonly reconcileTaskPR?: StackTaskReconciler,
     private readonly replanTaskPR?: StackTaskReplanner,
+    private readonly reviewGate?: StackReviewGate,
   ) {
     this.targets = new CodeReviewIntegrationTargetStore(repository)
     this.watches = new StackWatchStore(repository)
@@ -165,6 +183,28 @@ export class StackControls {
         status: "unavailable",
         reason: "Publish and bind the task's PR before using stack controls.",
       }
+    if (input.action === "acknowledge-feedback") {
+      try {
+        acknowledgePrFeedback(
+          this.repository,
+          target.id,
+          input.actionID,
+          input.disposition,
+          Date.now(),
+        )
+        this.wake?.()
+        return {
+          status: "feedback-acknowledged",
+          taskID: input.taskID,
+          actionID: input.actionID,
+        }
+      } catch (error) {
+        return {
+          status: "unavailable",
+          reason: error instanceof Error ? error.message : String(error),
+        }
+      }
+    }
     if (input.action === "hold") {
       try {
         if (!input.confirmedMergeFailed)
@@ -416,6 +456,54 @@ export class StackControls {
             "The selected prefix predates destination tracking; select it again before merging.",
         }
       const selectedTrunk = watch.selectedTrunk
+      if (this.reconcileTaskPR) {
+        for (const member of current.snapshot.members.filter((candidate) =>
+          approved.some((selected) => selected.number === candidate.number),
+        )) {
+          if (member.state === "MERGED") continue
+          const memberTargetID = this.targetIDForPullRequest(target.repository, member.number)
+          if (!memberTargetID)
+            return {
+              status: "unavailable",
+              reason: `PR #${member.number} has no enrolled task target to reconcile before merge.`,
+            }
+          const reconciled = await this.reconcileTaskPR(memberTargetID)
+          if (!reconciled || typeof reconciled !== "object")
+            return {
+              status: "unavailable",
+              reason: `PR #${member.number} could not be reconciled.`,
+            }
+          const row = reconciled as {
+            state?: string
+            currentHead?: string | null
+            currentBaseBranch?: string | null
+            currentBaseRevision?: string | null
+          }
+          if (
+            row.state === "reconcile" ||
+            row.currentHead !== member.head ||
+            row.currentBaseBranch !== member.base ||
+            (member.baseHead !== undefined && row.currentBaseRevision !== member.baseHead)
+          )
+            return {
+              status: "unavailable",
+              reason: `PR #${member.number} changed during pre-merge reconciliation. Re-inspect the stack.`,
+            }
+        }
+      }
+      if (this.reviewGate) {
+        const review = await this.reviewGate({
+          taskID: input.taskID,
+          repository: target.repository,
+          remote: target.remote,
+          mergePolicy: target.mergePolicy,
+          actionID: input.actionID,
+          members: current.snapshot.members.filter((member) =>
+            approved.some((selected) => selected.number === member.number),
+          ),
+        })
+        if (!review.allowed) return { status: "unavailable", reason: review.reason }
+      }
       const merged = await mergeStack(
         {
           directory: this.directory,
@@ -481,6 +569,21 @@ export class StackControls {
         reason,
       }
     }
+  }
+
+  private targetIDForPullRequest(repository: string, number: number): string | undefined {
+    return this.repository.read(
+      (db) =>
+        db
+          .query<{ targetID: string }, [string, string, number]>(
+            `SELECT target_id AS targetID
+           FROM code_review_integration_targets
+           WHERE project_directory=? AND repository=?
+             AND json_extract(pull_request_json,'$.number')=?
+           ORDER BY updated_at DESC,target_id LIMIT 1`,
+          )
+          .get(this.repository.projectDirectory, repository, number)?.targetID,
+    )
   }
 
   private view(

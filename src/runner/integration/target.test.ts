@@ -294,6 +294,14 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
     landingTaskID: node.task_id,
     mergePolicy: "auto" as const,
     stackPolicy: "together" as const,
+    reviewPolicy: {
+      requiredReviewers: ["team:platform", "pullfrog"],
+      requiredChecks: ["pullfrog", "build"],
+      requiredHumanApprovals: 2,
+      reviewApps: ["pullfrog"],
+      promoteDraft: true,
+      draftChecks: ["pullfrog"],
+    },
     targetPullRequest: {
       id: "github:example/repository#18",
       number: 18,
@@ -329,7 +337,25 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
       landingTaskID: node.task_id,
       mergePolicy: "auto",
       stackPolicy: "together",
+      reviewPolicy: {
+        requiredReviewers: ["team:platform", "pullfrog"],
+        requiredChecks: ["pullfrog", "build"],
+        requiredHumanApprovals: 2,
+        reviewApps: ["pullfrog"],
+        promoteDraft: true,
+        draftChecks: ["pullfrog"],
+      },
     },
+  })
+  expect(
+    new CodeReviewIntegrationTargetStore(f.repository).readReviewPolicy(
+      new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(targetBranch)!.target.id,
+    ),
+  ).toEqual({
+    mergePolicy: "auto",
+    reviewers: ["team:platform", "pullfrog"],
+    requiredJobs: ["pullfrog", "build"],
+    humanApprovals: 2,
   })
 
   await f.runtime.stop()
@@ -343,6 +369,14 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
       landingTaskID: node.task_id,
       mergePolicy: "auto",
       stackPolicy: "together",
+      reviewPolicy: {
+        requiredReviewers: ["team:platform", "pullfrog"],
+        requiredChecks: ["pullfrog", "build"],
+        requiredHumanApprovals: 2,
+        reviewApps: ["pullfrog"],
+        promoteDraft: true,
+        draftChecks: ["pullfrog"],
+      },
     },
   })
   await expect(

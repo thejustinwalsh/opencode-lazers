@@ -1,0 +1,599 @@
+import { randomUUID } from "node:crypto"
+import type { Database } from "bun:sqlite"
+import { createMachine, transition } from "xstate"
+import type { TaskRepository } from "../../storage.ts"
+import type { GithubReviewFacts } from "./github-review.ts"
+import type { PrDeliveryRow } from "./store.ts"
+
+export const reviewPollMs = 4 * 60_000
+export const reviewStates = [
+  "discovering",
+  "waiting",
+  "feedback",
+  "checkFailed",
+  "reviewSetup",
+  "humanReviewReady",
+  "mergeReady",
+] as const
+export type ReviewState = (typeof reviewStates)[number]
+export type ReviewPolicy = {
+  requiredReviewers: readonly string[]
+  promoteDraft?: boolean
+  reviewApps?: readonly string[]
+  requiredChecks: readonly string[]
+  requiredHumanApprovals: number
+}
+const defaultPolicy: ReviewPolicy = {
+  requiredReviewers: [],
+  requiredChecks: [],
+  requiredHumanApprovals: 0,
+}
+
+type ReviewEvent = { type: "OBSERVE"; next: ReviewState }
+export const prReviewMachine = createMachine({
+  types: {} as { events: ReviewEvent },
+  id: "pr-review-watch",
+  initial: "discovering",
+  states: Object.fromEntries(reviewStates.map((state) => [state, {}])),
+  on: {
+    OBSERVE: reviewStates.map((state) => ({
+      guard: ({ event }: { event: ReviewEvent }) => event.next === state,
+      target: "." + state,
+    })),
+  },
+})
+
+export type PrReviewAction = {
+  id: string
+  projectDirectory: string
+  targetID: string
+  taskID: string
+  head: string
+  pullRequestNumber: number
+  pullRequestURL: string
+  kind: "feedback" | "checkFailed" | "humanReviewReady" | "mergeReady" | "reviewSetup"
+  brief: string
+}
+export type PrReviewWatch = {
+  state: ReviewState
+  head: string
+  base: string
+  baseRevision: string | null
+  observedAt: number
+  brief: string
+  openedAt: number
+  actionID: string | null
+  actionKey: string | null
+  acknowledged: Record<string, string>
+  items: Record<string, string>
+  reviewers: string[]
+  draft?: boolean
+  inaccessibleSince?: number
+  autoMergeAllowed?: boolean | null
+  autoMergeEnabled?: boolean | null
+  reviewDecision?: GithubReviewFacts["decision"]
+  requestedReviewers?: string[]
+  approvals?: string[]
+  jobs?: { name: string; status: string; conclusion: string | null }[]
+  unresolvedThreads?: number
+  enrollment?: { head: string; attempted: string[]; failure?: string }
+}
+export const reviewDDL = `
+  CREATE TABLE IF NOT EXISTS runner_pr_review_watches (
+    project_directory TEXT NOT NULL,target_id TEXT NOT NULL,snapshot TEXT NOT NULL,
+    PRIMARY KEY(project_directory,target_id));
+  CREATE TABLE IF NOT EXISTS runner_pr_review_actions (
+    id TEXT PRIMARY KEY, project_directory TEXT NOT NULL,target_id TEXT NOT NULL,action_json TEXT NOT NULL,
+    due_at INTEGER,lease_owner TEXT,lease_until INTEGER,disposition TEXT,
+    UNIQUE(project_directory,target_id));
+  CREATE INDEX IF NOT EXISTS runner_pr_review_actions_due ON runner_pr_review_actions(project_directory,due_at) WHERE due_at IS NOT NULL;
+`
+export function readReviewWatchIn(
+  db: Database,
+  project: string,
+  targetID: string,
+): PrReviewWatch | undefined {
+  const row = db
+    .query<{ snapshot: string }, [string, string]>(
+      "SELECT snapshot FROM runner_pr_review_watches WHERE project_directory=? AND target_id=?",
+    )
+    .get(project, targetID)
+  return row ? JSON.parse(row.snapshot) : undefined
+}
+export function clearReviewWatchIn(db: Database, project: string, targetID: string) {
+  db.query("DELETE FROM runner_pr_review_actions WHERE project_directory=? AND target_id=?").run(
+    project,
+    targetID,
+  )
+  db.query("DELETE FROM runner_pr_review_watches WHERE project_directory=? AND target_id=?").run(
+    project,
+    targetID,
+  )
+}
+export function markReviewEnrollmentIn(
+  db: Database,
+  project: string,
+  targetID: string,
+  head: string,
+  reviewers: string[],
+) {
+  const watch = readReviewWatchIn(db, project, targetID)
+  if (!watch || watch.head !== head) return
+  const attempted = watch.enrollment?.head === head ? watch.enrollment.attempted : []
+  watch.enrollment = { head, attempted: [...new Set([...attempted, ...reviewers])].sort() }
+  writeWatch(db, project, targetID, watch)
+}
+export function markReviewEnrollmentFailureIn(
+  db: Database,
+  project: string,
+  targetID: string,
+  head: string,
+  reason: string | undefined,
+) {
+  const watch = readReviewWatchIn(db, project, targetID)
+  if (!watch || watch.head !== head) return
+  const attempted = watch.enrollment?.head === head ? watch.enrollment.attempted : []
+  watch.enrollment = { head, attempted, failure: reason }
+  writeWatch(db, project, targetID, watch)
+}
+type Item = { id: string; version: string; text: string }
+type ReviewDecision = { state: ReviewState; brief: string; key?: string; items?: Item[] }
+function actor(login: string) {
+  return login
+    .toLowerCase()
+    .replace(/^@/, "")
+    .replace(/\[bot\]$/, "")
+}
+function jobName(name: string) {
+  return name.trim().toLowerCase()
+}
+function checkKey(check: GithubReviewFacts["checks"][number]) {
+  return [check.name, check.url, check.startedAt, check.completedAt, check.conclusion]
+}
+function decision(
+  facts: GithubReviewFacts,
+  policy: ReviewPolicy,
+  watch: PrReviewWatch,
+  now: number,
+): ReviewDecision {
+  if (!facts.complete || facts.head !== watch.head)
+    return {
+      state: "waiting",
+      brief: "Waiting for a complete GitHub review observation on the current head.",
+    }
+  const reviews = facts.reviews
+    .filter((r) => r.commit === watch.head)
+    .sort((a, b) => (a.submittedAt ?? "").localeCompare(b.submittedAt ?? "") || a.id - b.id)
+  const author = facts.authorLogin ? actor(facts.authorLogin) : undefined
+  const external = (login: string | null) => !!login && actor(login) !== author
+  const assignedReviewers = new Set(
+    [
+      ...policy.requiredReviewers,
+      ...(policy.reviewApps ?? []),
+      ...watch.reviewers,
+      ...facts.requestedUsers,
+      ...(facts.requestedBots ?? []),
+      ...facts.reviews.flatMap((r) => (r.author ? [r.author] : [])),
+    ].map(actor),
+  )
+  const items: Item[] = []
+  for (const review of reviews) {
+    if (
+      !external(review.author) ||
+      review.state === "APPROVED" ||
+      (!review.body.trim() && review.state !== "CHANGES_REQUESTED") ||
+      !["COMMENTED", "CHANGES_REQUESTED"].includes(review.state)
+    )
+      continue
+    items.push({
+      id: "review/" + review.id,
+      version: (review.updatedAt ?? review.submittedAt ?? review.body) + "/" + review.state,
+      text: `Review #${review.id} from ${review.author} (${review.state}): ${review.body.slice(0, 1800)}`,
+    })
+  }
+  for (const thread of facts.threads.filter((t) => !t.resolved)) {
+    for (const c of thread.comments) {
+      if (!external(c.author)) continue
+      items.push({
+        id: "inline/" + c.id,
+        version: c.updatedAt ?? c.createdAt,
+        text: `${c.author} on ${c.path ?? "the PR"}: ${c.body.slice(0, 1200)} ${c.url ?? ""}`,
+      })
+    }
+  }
+  for (const c of facts.comments.filter(
+    (c) => external(c.author) && assignedReviewers.has(actor(c.author!)),
+  ))
+    items.push({
+      id: "comment/" + c.id,
+      version: c.updatedAt ?? c.createdAt,
+      text: `${c.author}: ${c.body.slice(0, 1200)} ${c.url ?? ""}`,
+    })
+  const visible = new Map(items.map((i) => [i.id, i.version]))
+  for (const [id, version] of Object.entries(watch.acknowledged))
+    if (visible.get(id) !== version) delete watch.acknowledged[id]
+  const fresh = items
+    .filter((i) => watch.acknowledged[i.id] !== i.version)
+    .sort((a, b) => a.id.localeCompare(b.id))
+  if (fresh.length) {
+    const batch = fresh.slice(0, 12)
+    return {
+      state: "feedback",
+      key: JSON.stringify(batch.map((i) => [i.id, i.version])),
+      items: batch,
+      brief: batch.map((i) => i.text).join("\n"),
+    }
+  }
+  const requiredJobs = new Set(policy.requiredChecks.map(jobName))
+  const requiredReviewers = new Set(
+    [...policy.requiredReviewers, ...(policy.reviewApps ?? [])].map(actor),
+  )
+  for (const login of watch.reviewers) requiredReviewers.add(login)
+  const isReviewJob = (name: string) =>
+    jobName(name) === "pullfrog" || requiredReviewers.has(actor(name))
+  const checks = facts.checks.filter(
+    (c) => !requiredJobs.size || requiredJobs.has(jobName(c.name)) || isReviewJob(c.name),
+  )
+  const failed = checks.filter(
+    (c) =>
+      c.status.toUpperCase() === "COMPLETED" &&
+      !["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.conclusion?.toUpperCase() ?? ""),
+  )
+  if (facts.mergeable === "CONFLICTING" || failed.length) {
+    const brief =
+      failed.map((c) => `${c.name}: ${c.conclusion} ${c.url ?? ""}`).join("\n") ||
+      "GitHub reports conflicts with the PR base."
+    return {
+      state: "checkFailed",
+      brief,
+      key: JSON.stringify([watch.baseRevision, failed.map(checkKey)]),
+    }
+  }
+  if (checks.some((c) => c.status.toUpperCase() !== "COMPLETED"))
+    return {
+      state: "waiting",
+      brief:
+        "Waiting for " +
+        checks
+          .filter((c) => c.status.toUpperCase() !== "COMPLETED")
+          .map((c) => c.name)
+          .join(", "),
+    }
+  if (now < watch.openedAt + reviewPollMs)
+    return {
+      state: "discovering",
+      brief: "Waiting four minutes for reviewer assignment and GitHub jobs.",
+    }
+  const missingJobs = [...requiredJobs].filter(
+    (n) => !facts.checks.some((c) => jobName(c.name) === n),
+  )
+  const outstanding = [...requiredReviewers].filter(
+    (n) =>
+      !n.startsWith("team:") &&
+      !reviews.some(
+        (r) =>
+          r.author &&
+          actor(r.author) === n &&
+          ["COMMENTED", "APPROVED", "CHANGES_REQUESTED"].includes(r.state),
+      ),
+  )
+  const assigned = new Set(
+    [...facts.requestedUsers, ...facts.requestedTeams, ...(facts.requestedBots ?? [])].map(actor),
+  )
+  const missing = outstanding.filter(
+    (n) => !assigned.has(n) && !facts.checks.some((c) => actor(c.name) === n),
+  )
+  if (missingJobs.length || missing.length) {
+    const brief =
+      "Waiting for " +
+      [...missingJobs.map((j) => "job " + j), ...missing.map((r) => "reviewer " + r)].join(", ")
+    return now < watch.openedAt + 2 * reviewPollMs
+      ? { state: "waiting", brief }
+      : { state: "reviewSetup", brief, key: brief }
+  }
+  if (facts.threads.some((t) => !t.resolved) || facts.decision === "CHANGES_REQUESTED")
+    return {
+      state: "waiting",
+      brief: "Waiting for outstanding GitHub review threads or requested changes to clear.",
+    }
+  const bots = new Set([
+    "pullfrog",
+    ...(policy.reviewApps ?? []).map(actor),
+    ...(facts.requestedBots ?? []).map(actor),
+    ...facts.checks.filter((c) => isReviewJob(c.name)).map((c) => actor(c.name)),
+  ])
+  const bot = (login: string) => bots.has(actor(login)) || /\[bot\]$/i.test(login)
+  const absentReports = outstanding.filter(
+    (name) =>
+      bot(name) &&
+      !assigned.has(name) &&
+      checks.some((c) => actor(c.name) === name && c.status.toUpperCase() === "COMPLETED"),
+  )
+  if (absentReports.length && now >= watch.openedAt + 2 * reviewPollMs) {
+    const brief =
+      "The review job finished without a submitted review for " +
+      absentReports.join(", ") +
+      ". Inspect the run before requesting another review."
+    return { state: "reviewSetup", brief, key: brief }
+  }
+  if (outstanding.some(bot) || facts.requestedUsers.some(bot) || facts.requestedBots?.length)
+    return { state: "waiting", brief: "Waiting for the assigned automated review on this head." }
+  const votes = new Map<string, string>()
+  const objections = new Set<string>()
+  for (const r of reviews) {
+    if (r.author && r.state === "CHANGES_REQUESTED") objections.add(actor(r.author))
+    if (r.author && (r.state === "APPROVED" || r.state === "DISMISSED"))
+      objections.delete(actor(r.author))
+    if (
+      r.author &&
+      external(r.author) &&
+      r.authorType === "User" &&
+      !bot(r.author) &&
+      ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state)
+    )
+      votes.set(actor(r.author), r.state)
+  }
+  if (objections.size)
+    return {
+      state: "humanReviewReady",
+      brief:
+        "Feedback was addressed locally. A reviewer still needs to update their change request on GitHub.",
+    }
+  watch.approvals = [...votes].filter(([, v]) => v === "APPROVED").map(([n]) => n)
+  const approved = watch.approvals.length
+  if (
+    approved < policy.requiredHumanApprovals ||
+    facts.decision === "REVIEW_REQUIRED" ||
+    assigned.size ||
+    outstanding.length
+  )
+    return {
+      state: "humanReviewReady",
+      brief: `Ready for human review. ${approved} distinct human approvals on this head${policy.requiredHumanApprovals ? " of " + policy.requiredHumanApprovals + " required" : ""}.`,
+    }
+  if (
+    facts.mergeable !== "MERGEABLE" ||
+    !["CLEAN", "HAS_HOOKS"].includes(facts.mergeStateStatus ?? "")
+  )
+    return {
+      state: "waiting",
+      brief: "Waiting for GitHub merge readiness (" + (facts.mergeStateStatus ?? "unknown") + ").",
+    }
+  return {
+    state: "mergeReady",
+    brief:
+      "The current PR head passed the configured checks and review gates and is ready to merge.",
+  }
+}
+
+function writeWatch(db: Database, project: string, targetID: string, watch: PrReviewWatch) {
+  db.query(
+    "INSERT INTO runner_pr_review_watches(project_directory,target_id,snapshot) VALUES(?,?,?) ON CONFLICT(project_directory,target_id) DO UPDATE SET snapshot=excluded.snapshot",
+  ).run(project, targetID, JSON.stringify(watch))
+}
+
+export function observeReviewWatchIn(
+  db: Database,
+  row: PrDeliveryRow,
+  facts: GithubReviewFacts | undefined,
+  policy: ReviewPolicy | undefined,
+  now: number,
+) {
+  const project = row.projectDirectory,
+    target = row.targetID
+  const previous = readReviewWatchIn(db, project, target)
+  if (
+    !["stacked", "standalone"].includes(row.state) ||
+    row.observation?.state !== "OPEN" ||
+    (row.observation.draft !== false && !policy?.promoteDraft) ||
+    !row.currentHead ||
+    row.reviewedHead !== row.currentHead ||
+    !row.currentBaseBranch
+  ) {
+    if (previous) clearReviewWatchIn(db, project, target)
+    return !!previous
+  }
+  const continuing = previous?.head === row.currentHead && previous.base === row.currentBaseBranch
+  const watch: PrReviewWatch = continuing
+    ? { ...previous }
+    : {
+        head: row.currentHead,
+        base: row.currentBaseBranch,
+        baseRevision: row.currentBaseRevision,
+        state: "discovering",
+        observedAt: now,
+        openedAt: now,
+        brief: "",
+        actionID: null,
+        actionKey: null,
+        acknowledged: { ...previous?.acknowledged },
+        items: {},
+        reviewers: [],
+      }
+  if (!continuing || watch.enrollment?.head !== watch.head)
+    watch.enrollment = { head: watch.head, attempted: [] }
+  if (previous?.draft === true && row.observation.draft === false) watch.openedAt = now
+  watch.draft = row.observation.draft === true
+  watch.baseRevision = row.currentBaseRevision
+  watch.observedAt = now
+  if (facts?.complete && facts.head === watch.head) {
+    watch.reviewers = [
+      ...new Set([
+        ...watch.reviewers,
+        ...(facts.requestedBots ?? []).map(actor),
+        ...facts.requestedUsers.filter((n) => /\[bot\]$/i.test(n)).map(actor),
+        ...(facts.checks.some((c) => jobName(c.name) === "pullfrog") ||
+        facts.requestedUsers.some((n) => actor(n) === "pullfrog")
+          ? ["pullfrog"]
+          : []),
+      ]),
+    ]
+    watch.requestedReviewers = [
+      ...facts.requestedUsers,
+      ...facts.requestedTeams,
+      ...(facts.requestedBots ?? []),
+    ]
+    watch.autoMergeAllowed = facts.autoMergeAllowed
+    watch.autoMergeEnabled = facts.autoMergeEnabled
+    watch.reviewDecision = facts.decision
+    watch.unresolvedThreads = facts.threads.filter((t) => !t.resolved).length
+    watch.jobs = facts.checks.map(({ name, status, conclusion }) => ({ name, status, conclusion }))
+  }
+  const draft = row.observation.draft === true
+  const enrollmentProblem = watch.enrollment?.failure
+  const accessProblem = row.observation.reviewProblem
+  if (accessProblem) watch.inaccessibleSince ??= now
+  else delete watch.inaccessibleSince
+  const next: ReviewDecision = enrollmentProblem
+    ? {
+        state: "reviewSetup",
+        brief: enrollmentProblem,
+        key: enrollmentProblem,
+      }
+    : draft
+      ? { state: "waiting", brief: "Waiting for draft checks and GitHub promotion." }
+      : accessProblem
+        ? {
+            state:
+              now - (watch.inaccessibleSince ?? now) >= reviewPollMs ? "reviewSetup" : "waiting",
+            brief: "GitHub review data is unavailable. " + accessProblem,
+            key: accessProblem,
+          }
+        : facts
+          ? decision(facts, policy ?? defaultPolicy, watch, now)
+          : {
+              state: "discovering",
+              brief: "Waiting for the scheduled GitHub review observation.",
+            }
+  watch.state = transition(
+    prReviewMachine,
+    prReviewMachine.resolveState({ value: watch.state, context: {} }),
+    { type: "OBSERVE", next: next.state },
+  )[0].value as ReviewState
+  watch.brief = next.brief
+  const actionable = watch.state !== "waiting" && watch.state !== "discovering"
+  const key = actionable
+    ? JSON.stringify([watch.head, watch.baseRevision, watch.state, "key" in next ? next.key : null])
+    : null
+  if (!continuing || previous.actionKey !== key) {
+    db.query("DELETE FROM runner_pr_review_actions WHERE project_directory=? AND target_id=?").run(
+      project,
+      target,
+    )
+    watch.actionKey = key
+    watch.actionID = null
+    watch.items = {}
+    if (key) {
+      const action: PrReviewAction = {
+        id: randomUUID(),
+        projectDirectory: project,
+        taskID: row.taskID,
+        targetID: target,
+        head: watch.head,
+        pullRequestNumber: row.pullRequestNumber,
+        pullRequestURL: row.pullRequestURL,
+        kind: watch.state as PrReviewAction["kind"],
+        brief: watch.brief,
+      }
+      watch.actionID = action.id
+      if ("items" in next && next.items)
+        watch.items = Object.fromEntries(next.items.map((i) => [i.id, i.version]))
+      db.query(
+        "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,due_at) VALUES(?,?,?,?,?)",
+      ).run(action.id, project, target, JSON.stringify(action), now)
+    }
+  }
+  writeWatch(db, project, target, watch)
+  return (
+    watch.state !== previous?.state ||
+    watch.brief !== previous.brief ||
+    watch.actionID !== previous.actionID
+  )
+}
+
+export function acknowledgePrFeedback(
+  repository: TaskRepository,
+  targetID: string,
+  actionID: string,
+  disposition: string,
+  now = Date.now(),
+) {
+  return repository.atomic((db) => {
+    const project = repository.projectDirectory
+    const watch = readReviewWatchIn(db, project, targetID)
+    if (!watch || watch.actionID !== actionID || watch.state !== "feedback")
+      throw new Error(
+        "The feedback action changed. Inspect the current task before recording a response.",
+      )
+    if (!disposition.trim()) throw new Error("Describe how you responded to this feedback.")
+    Object.assign(watch.acknowledged, watch.items)
+    writeWatch(db, project, targetID, watch)
+    db.query(
+      "UPDATE runner_pr_review_actions SET disposition=?,due_at=NULL WHERE project_directory=? AND target_id=? AND id=?",
+    ).run(disposition, project, targetID, actionID)
+    db.query(
+      "UPDATE runner_pr_deliveries SET next_wake_at=?,version=version+1 WHERE project_directory=? AND target_id=?",
+    ).run(now, project, targetID)
+    repository.changed()
+  })
+}
+
+export async function deliverDueReviewActions(
+  repository: TaskRepository,
+  now: () => number,
+  owner: string,
+  leaseMs: number,
+  signal: AbortSignal,
+  deliver: (action: PrReviewAction, signal: AbortSignal) => Promise<"delivered" | "retry">,
+  beforeDeliver?: (action: PrReviewAction) => Promise<"submitted" | "manual" | "retry" | void>,
+) {
+  const project = repository.projectDirectory
+  const claims = repository.atomic((db) =>
+    db
+      .query<{ id: string; action_json: string }, [string, number, string, number, number]>(
+        `UPDATE runner_pr_review_actions SET lease_owner=?,lease_until=? WHERE id IN (
+      SELECT a.id FROM runner_pr_review_actions a JOIN runner_pr_deliveries d USING(project_directory,target_id)
+      WHERE a.project_directory=? AND a.due_at<=? AND coalesce(a.lease_until,0)<=? AND d.reason IS NULL
+      AND d.state IN ('stacked','standalone') AND d.reviewed_head=d.current_head ORDER BY a.due_at LIMIT 4
+    ) RETURNING id,action_json`,
+      )
+      .all(owner, now() + leaseMs, project, now(), now()),
+  )
+  for (const claim of claims) {
+    let done = false
+    try {
+      signal.throwIfAborted()
+      const action = JSON.parse(claim.action_json) as PrReviewAction
+      if (beforeDeliver && action.kind === "mergeReady") {
+        const preparation = await beforeDeliver(action)
+        if (preparation === "manual" || preparation === "submitted")
+          repository.atomic((db) =>
+            db
+              .query(
+                "UPDATE runner_pr_review_actions SET disposition=? WHERE id=? AND lease_owner=?",
+              )
+              .run(preparation, claim.id, owner),
+          )
+        if (preparation === "submitted") {
+          done = true
+          continue
+        }
+        if (preparation === "retry") continue
+      }
+      const current = repository.read((db) =>
+        db
+          .query("SELECT 1 FROM runner_pr_review_actions WHERE id=? AND lease_owner=?")
+          .get(claim.id, owner),
+      )
+      if (current) done = (await deliver(JSON.parse(claim.action_json), signal)) === "delivered"
+    } finally {
+      repository.atomic((db) =>
+        db
+          .query(
+            "UPDATE runner_pr_review_actions SET due_at=?,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=?",
+          )
+          .run(done ? null : now() + 60_000, claim.id, owner),
+      )
+    }
+  }
+}

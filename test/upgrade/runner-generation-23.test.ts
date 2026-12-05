@@ -275,7 +275,7 @@ async function expectPreserved(
         expect(currentByName.get(object.name)?.sql).toBe(
           object.sql?.replace(
             "updated_at INTEGER NOT NULL,",
-            "updated_at INTEGER NOT NULL, remote_name TEXT, repository TEXT, landing_task_id TEXT, merge_policy TEXT, stack_policy TEXT,",
+            "updated_at INTEGER NOT NULL, remote_name TEXT, repository TEXT, landing_task_id TEXT, merge_policy TEXT, stack_policy TEXT, review_policy_json TEXT,",
           ),
         )
         continue

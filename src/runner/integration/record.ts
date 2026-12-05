@@ -577,6 +577,7 @@ function recordSelectedTarget(input: {
   existing: ReturnType<CodeReviewIntegrationTargetStore["targetByBranch"]>
 }) {
   const { store, db, plan, command, projectID, observed, targetStore, existing } = input
+  const planDelivery = PlanInput.parse(JSON.parse(plan.body)).delivery
   if (!existing && observed.baseBranchHead !== command.targetBaseRevision)
     throw new Error("Selected target base is stale; re-inspect the base branch before creating it")
   const delivery =
@@ -586,8 +587,14 @@ function recordSelectedTarget(input: {
           repository: observed.repository,
           landingTaskID:
             command.landingTaskID ?? existing?.target.landingTaskID ?? command.targetTaskIDs![0]!,
-          mergePolicy: command.mergePolicy ?? existing?.target.mergePolicy ?? "manual",
+          mergePolicy:
+            command.mergePolicy ??
+            existing?.target.mergePolicy ??
+            planDelivery?.mergePolicy ??
+            "manual",
           stackPolicy: command.stackPolicy ?? existing?.target.stackPolicy ?? "independent",
+          reviewPolicy:
+            command.reviewPolicy ?? existing?.target.reviewPolicy ?? planDelivery?.reviewPolicy,
         }
       : undefined
   const result = targetStore.createOrExtendIn(db, {

@@ -116,8 +116,23 @@ const SetupStarted = z.union([
   z.strictObject({ ok: z.literal(true), sessionID: z.string() }),
   z.strictObject({ ok: z.literal(false), refusal: Refusal, message: z.string() }),
 ])
+const ReviewAttentionAction = z.strictObject({
+  id: z.string().min(1),
+  projectDirectory: z.string().min(1),
+  targetID: z.string().min(1),
+  taskID: z.string().min(1),
+  pullRequestNumber: z.int().positive(),
+  pullRequestURL: z.string().url(),
+  kind: z.enum(["humanReviewReady", "mergeReady"]),
+  brief: z.string().min(1),
+})
+const ReviewAttention = z.union([
+  z.strictObject({ ok: z.literal(true), actions: z.array(ReviewAttentionAction) }),
+  z.strictObject({ ok: z.literal(false), refusal: Refusal, message: z.string() }),
+])
 export type SetupStatusView = z.infer<typeof SetupStatus>
 export type SetupStartedView = z.infer<typeof SetupStarted>
+export type ReviewAttentionView = z.infer<typeof ReviewAttention>
 /** One project's profile revisions: the server-side view the Architect's profile tool reads. */
 export type ProfileView = {
   key: string
@@ -263,6 +278,10 @@ export const Projects = Rpc.define({
     },
     dismissSetup: { input: z.strictObject({ key: z.string().min(1) }), output: Outcome },
     resumeSetupNotice: { input: z.strictObject({ key: z.string().min(1) }), output: Outcome },
+    reviewAttention: {
+      input: z.strictObject({ sessionID: z.string().min(1).max(200) }),
+      output: ReviewAttention,
+    },
     /** `value: null` clears the stored value, so the plugin option or built-in default applies. */
     setSetting: {
       input: z.strictObject({

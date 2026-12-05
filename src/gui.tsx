@@ -48,6 +48,7 @@ import { inferenceIndicatorStyles, registerInferenceIndicator } from "./webgpu/i
 import { nativeBusyStyles } from "./native-busy-styles.ts"
 import { budgetStores, setupBudget } from "./budget/gui.tsx"
 import { registerProjectSetup } from "./projects/setup-notice.tsx"
+import { registerReviewAttention } from "./projects/review-attention.tsx"
 import { setupProjects } from "./projects/gui.tsx"
 import { setupCapacity } from "./settings/capacity.tsx"
 import { setupRetention } from "./retention/gui.tsx"
@@ -127,6 +128,7 @@ export default Plugin.define({
     const RetentionSection = setupRetention(ctx)
     const GambitsSection = setupGambits(ctx)
     registerProjectSetup(ctx)
+    registerReviewAttention(ctx)
     ctx.add(Style, nativeBusyStyles)
     ctx.add(Style, panelStatusStyles)
     ctx.add(Style, detailsPaneStyles)

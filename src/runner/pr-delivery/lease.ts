@@ -74,14 +74,17 @@ export function retryPrDelivery(
   )
 }
 
-export function nextPrDeliveryWake(repository: TaskRepository): number | undefined {
+export function nextPrDeliveryWake(
+  repository: TaskRepository,
+  deliverActions = true,
+): number | undefined {
   return repository.read(
     (db) =>
       db
-        .query<{ next: number | null }, [string]>(
+        .query<{ next: number | null }, [string, number]>(
           `SELECT min(due) AS next FROM (SELECT min(max(next_wake_at,coalesce(lease_expires_at,0))) AS due FROM runner_pr_deliveries
-     WHERE project_directory=?1 AND next_wake_at IS NOT NULL UNION ALL SELECT min(next_cleanup_at) FROM runner_pr_check_workspaces WHERE project_directory=?1 AND next_cleanup_at IS NOT NULL)`,
+     WHERE project_directory=?1 AND next_wake_at IS NOT NULL UNION ALL SELECT min(next_cleanup_at) FROM runner_pr_check_workspaces WHERE project_directory=?1 AND next_cleanup_at IS NOT NULL UNION ALL SELECT min(max(a.due_at,coalesce(a.lease_until,0))) FROM runner_pr_review_actions a JOIN runner_pr_deliveries d USING(project_directory,target_id) WHERE ?2 AND a.project_directory=?1 AND a.due_at IS NOT NULL AND d.reason IS NULL AND d.state IN ('stacked','standalone'))`,
         )
-        .get(repository.projectDirectory)?.next ?? undefined,
+        .get(repository.projectDirectory, Number(deliverActions))?.next ?? undefined,
   )
 }

@@ -23,6 +23,8 @@ import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
 import { registerPlanningAgents, PLANNING_COMPLETION_TOOL } from "./planning/register.ts"
 import { registerStackControls, StackControls } from "./planning/stack-tool.ts"
+import { createStackReviewGate } from "./planning/stack-review-gate.ts"
+import { autoMergeReviewAction } from "./planning/auto-merge.ts"
 import { registerArchitectAutomation } from "./architect-automation.ts"
 import {
   createPlanningDecisions,
@@ -382,22 +384,29 @@ export default Plugin.define({
               planningReviews.cancelForPlanning(planningID, reason),
             ),
           )
-          yield* registerStackControls(
-            ctx,
-            new StackControls(
-              repository,
-              projectID,
-              repository.projectDirectory,
-              undefined,
-              () => core.wake(),
-              async (targetID) => {
-                await runtime.reconcileTaskPR(targetID)
-              },
-              async (input) => {
-                await runtime.replanTaskPR(input)
-              },
-            ),
+          const stackControls = new StackControls(
+            repository,
+            projectID,
+            repository.projectDirectory,
+            undefined,
+            () => core.wake(),
+            async (targetID) => {
+              await runtime.reconcileTaskPR(targetID)
+            },
+            async (input) => {
+              await runtime.replanTaskPR(input)
+            },
+            createStackReviewGate(repository, repository.projectDirectory),
           )
+          runtime.setPrReviewActionHandler((action) =>
+            autoMergeReviewAction({
+              repository,
+              controls: stackControls,
+              directory: repository.projectDirectory,
+              action,
+            }),
+          )
+          yield* registerStackControls(ctx, stackControls)
           yield* registerPlanResolveTool(
             ctx,
             new PlanResolver(

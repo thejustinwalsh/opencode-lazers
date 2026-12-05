@@ -15,6 +15,7 @@ import type {
   CapacityStatusView,
   SetupStartedView,
   SetupStatusView,
+  ReviewAttentionView,
   ProjectsListing,
   ProjectsOutcome,
 } from "./contract.ts"
@@ -296,6 +297,76 @@ export function projectsOperations(
         }
       }
     },
+    async reviewAttention(sessionID: string): Promise<ReviewAttentionView> {
+      const project = await setupProject(sessionID)
+      if ("ok" in project) return project
+      const actions: Extract<ReviewAttentionView, { ok: true }>["actions"] = repository.read((db) =>
+        db
+          .query<{ action_json: string }, [string]>(
+            `SELECT action_json FROM runner_pr_review_actions
+             WHERE project_directory=?
+               AND (disposition IS NULL OR disposition='manual')
+               AND (
+                 json_extract(action_json,'$.kind')='humanReviewReady'
+                 OR (
+                   json_extract(action_json,'$.kind')='mergeReady'
+                   AND (
+                     EXISTS (
+                       SELECT 1 FROM code_review_integration_targets target
+                       WHERE target.project_directory=runner_pr_review_actions.project_directory
+                         AND target.target_id=runner_pr_review_actions.target_id
+                         AND coalesce(target.merge_policy,'manual') <> 'auto'
+                     )
+                     OR NOT EXISTS (
+                       SELECT 1 FROM code_review_integration_targets target
+                       JOIN runner_pr_review_watches watch
+                         ON watch.project_directory=target.project_directory
+                        AND watch.target_id=target.target_id
+                       WHERE target.project_directory=runner_pr_review_actions.project_directory
+                         AND target.target_id=runner_pr_review_actions.target_id
+                         AND target.merge_policy='auto'
+                         AND json_extract(watch.snapshot,'$.autoMergeAllowed')=1
+                         AND disposition IS NULL
+                     )
+                   )
+                 )
+               )
+             ORDER BY rowid LIMIT 100`,
+          )
+          .all(repository.projectDirectory)
+          .flatMap((row) => {
+            try {
+              const value = JSON.parse(row.action_json) as Record<string, unknown>
+              if (
+                typeof value.id !== "string" ||
+                typeof value.projectDirectory !== "string" ||
+                typeof value.targetID !== "string" ||
+                typeof value.taskID !== "string" ||
+                !Number.isSafeInteger(value.pullRequestNumber) ||
+                typeof value.pullRequestURL !== "string" ||
+                !["humanReviewReady", "mergeReady"].includes(String(value.kind)) ||
+                typeof value.brief !== "string"
+              )
+                return []
+              return [
+                {
+                  id: value.id,
+                  projectDirectory: value.projectDirectory,
+                  targetID: value.targetID,
+                  taskID: value.taskID,
+                  pullRequestNumber: value.pullRequestNumber as number,
+                  pullRequestURL: value.pullRequestURL,
+                  kind: value.kind as "humanReviewReady" | "mergeReady",
+                  brief: value.brief,
+                },
+              ]
+            } catch {
+              return []
+            }
+          }),
+      )
+      return { ok: true, actions }
+    },
     dismissSetup(key: string): ProjectsOutcome {
       if (!projectExists(repository, key))
         return refuse("PROJECT_MISSING", "That project is not registered.")
@@ -522,6 +593,7 @@ export function registerProjects(
     startSetup: (input) => Effect.promise(() => operations.startSetup(input.sessionID)),
     dismissSetup: (input) => Effect.sync(() => operations.dismissSetup(input.key)),
     resumeSetupNotice: (input) => Effect.sync(() => operations.resumeSetupNotice(input.key)),
+    reviewAttention: (input) => Effect.promise(() => operations.reviewAttention(input.sessionID)),
     saveProfile: (input) =>
       Effect.tryPromise({
         try: () => operations.saveProfile(input),

@@ -12,6 +12,16 @@ export type CodeReviewIntegrationPullRequest = z.infer<
   typeof CodeReviewIntegrationPullRequestSchema
 >
 
+export const CodeReviewReviewPolicySchema = z.strictObject({
+  requiredReviewers: z.array(z.string().trim().min(1).max(256)).max(50).default([]),
+  requiredChecks: z.array(z.string().trim().min(1).max(256)).max(100).default([]),
+  requiredHumanApprovals: z.int().min(0).max(50).default(0),
+  reviewApps: z.array(z.string().trim().min(1).max(256)).max(20).default([]),
+  promoteDraft: z.boolean().default(false),
+  draftChecks: z.array(z.string().trim().min(1).max(256)).max(100).default([]),
+})
+export type CodeReviewReviewPolicy = z.infer<typeof CodeReviewReviewPolicySchema>
+
 export const TaskStackSummarySchema = z.object({
   stackNumber: z.int().positive(),
   memberPullRequest: z.int().positive().nullable(),
@@ -29,6 +39,26 @@ export const TaskStackSummarySchema = z.object({
 })
 
 export const TaskPrDeliverySchema = z.strictObject({
+  review: z
+    .object({
+      state: z.string(),
+      head: z.string(),
+      base: z.string(),
+      baseRevision: z.string().nullable(),
+      observedAt: z.int(),
+      brief: z.string(),
+      actionID: z.string().nullable(),
+      requestedReviewers: z.array(z.string()).optional(),
+      approvals: z.array(z.string()).optional(),
+      jobs: z
+        .array(
+          z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable() }),
+        )
+        .optional(),
+      unresolvedThreads: z.int().optional(),
+      reviewDecision: z.string().nullable().optional(),
+    })
+    .optional(),
   state: z.enum(["bound", "standalone", "stacked", "merged", "closed", "reconcile"]),
   pullRequestNumber: z.int().positive(),
   pullRequestURL: z.url(),
@@ -69,6 +99,7 @@ export const CodeReviewIntegrationTargetSchema = z.strictObject({
   landingTaskID: z.string().uuid().nullable().optional(),
   mergePolicy: z.enum(["manual", "auto"]).nullable().optional(),
   stackPolicy: z.enum(["independent", "together"]).nullable().optional(),
+  reviewPolicy: CodeReviewReviewPolicySchema.nullable().optional(),
   pullRequest: CodeReviewIntegrationPullRequestSchema.nullable(),
   stack: TaskStackSummarySchema.optional(),
   delivery: TaskPrDeliverySchema.optional(),

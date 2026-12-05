@@ -192,3 +192,11 @@ Keep source and docs in this one plugin package. Read [DESIGN.md](../../DESIGN.m
 The [roadmap](../../design/roadmap.md) and dated review files record plans and observations. Treat proposed work and environment-specific results as historical, not as release guarantees.
 
 - There is no source quarantine or source guard. Never add a host call scoped to a worktree location from an observation path: it boots the location. Read a location-scoped inventory only after `debug.location.list` shows it loaded, and identify a recorded workspace by path.
+
+### GitHub review and merge readiness
+
+The PR watch belongs to the landing task. Planning records the repository, merge choice, expected review apps, requested users or teams, named checks and minimum human approvals. The default merge choice is manual. The Architect can set auto-merge for a plan and override it per target. Legacy drafts keep their existing publication state.
+
+After a PR becomes ready, the scheduler allows four minutes for assignment, then polls GitHub without a model turn. A running Pullfrog check counts as review activity even when the GitHub reviewer list is empty. An actionable review, an edited reviewer comment or a failing job goes to the task’s bound Architect. Its disposition covers the observed feedback revision. A later edit opens new work. Outstanding GitHub change requests and unresolved threads continue to hold the merge.
+
+Human-review and manual-merge readiness generate user attention. Human approvals must come from distinct users on the current head. Each member of an authorized merge prefix must pass its own review policy. Only an observed GitHub merge closes delivery.

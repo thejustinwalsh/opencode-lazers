@@ -6,6 +6,12 @@ import {
   type StackHostCommand,
 } from "../stack-watch/host.ts"
 import type { PrDeliveryContainment, PrDeliveryObservation, PrDeliveryStack } from "./store.ts"
+import { observeGithubReview, type GithubReviewFacts } from "./github-review.ts"
+import {
+  enrollPullRequest as enrollGithubPullRequest,
+  type ReviewEnrollmentPolicy,
+  type ReviewEnrollmentResult,
+} from "./review-enrollment.ts"
 
 export type PrDeliveryHostInput = {
   directory: string
@@ -14,6 +20,7 @@ export type PrDeliveryHostInput = {
   pullRequestNumber: number
   expectedStackNumber?: number
   previousParent?: { number: number; branch: string }
+  includeReview?: boolean
 }
 
 export type PrDeliveryHost = {
@@ -21,6 +28,20 @@ export type PrDeliveryHost = {
     input: PrDeliveryHostInput,
     signal?: AbortSignal,
   ): Promise<PrDeliveryObservation>
+  enrollPullRequest?(
+    input: {
+      directory: string
+      remote: string
+      repository: string
+      pullRequestNumber: number
+      expectedHead: string
+      expectedBaseBranch: string
+      expectedBaseRevision: string
+      policy: ReviewEnrollmentPolicy
+      reviewedReviewers?: readonly string[]
+    },
+    signal?: AbortSignal,
+  ): Promise<ReviewEnrollmentResult>
 }
 
 type RemoteRepository = { full_name?: unknown; default_branch?: unknown }
@@ -259,8 +280,32 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
             }
         }
       }
+      let reviewProblem: string | undefined
+      const review: GithubReviewFacts | undefined =
+        input.includeReview && remote.state === "OPEN" && !remote.draft
+          ? await observeGithubReview({
+              command,
+              directory: input.directory,
+              host,
+              owner: path.slice(0, path.indexOf("/")),
+              name: path.slice(path.indexOf("/") + 1),
+              pullRequestNumber: remote.number,
+              head: remote.head,
+              expectedBase: { ref: remote.base, ...(remote.baseHead && { sha: remote.baseHead }) },
+              expectedState: remote.state,
+              signal,
+            }).catch((error: unknown) => {
+              signal?.throwIfAborted()
+              reviewProblem = (error instanceof Error ? error.message : String(error)).slice(
+                0,
+                1200,
+              )
+              return undefined
+            })
+          : undefined
       return {
         ...(landedParent && { landedParent }),
+        ...(reviewProblem && { reviewProblem }),
         repository,
         pullRequestNumber: remote.number,
         pullRequestURL: remote.url ?? `https://${repository}/pull/${remote.number}`,
@@ -275,8 +320,22 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         defaultBranch,
         containment,
         ...stack,
+        ...(review && { review }),
         authoritative: true,
       }
+    },
+    async enrollPullRequest(input, signal) {
+      return enrollGithubPullRequest(
+        {
+          ...input,
+          policy: {
+            ...input.policy,
+            ...(input.reviewedReviewers ? { reviewedReviewers: input.reviewedReviewers } : {}),
+          },
+        },
+        command,
+        signal,
+      )
     },
   }
 }

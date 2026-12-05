@@ -1,3 +1,5 @@
+import { reviewDDL } from "./review-watch.ts"
+import type { GithubReviewFacts } from "./github-review.ts"
 import { randomUUID } from "node:crypto"
 import type { Database } from "bun:sqlite"
 import { schemaModules } from "../../database-schema.ts"
@@ -57,6 +59,8 @@ export type PrDeliveryInput = {
 }
 
 export type PrDeliveryObservation = {
+  reviewProblem?: string
+  review?: GithubReviewFacts
   repository: string
   pullRequestID?: string
   pullRequestNumber: number
@@ -438,6 +442,7 @@ function updateRow(
 
 export function installPrDeliverySchema(db: Database): void {
   db.exec(deliveryDDL)
+  db.exec(reviewDDL)
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name='code_review_integration_targets'").get())
     return
   db.exec(`
@@ -838,7 +843,7 @@ export class PrDeliveryStore {
           current_merged_at: observation.mergedAt,
           current_merge_commit: observation.mergeCommit ?? null,
           last_observed_at: now,
-          observation_json: JSON.stringify(observation),
+          observation_json: JSON.stringify({ ...observation, review: undefined }),
         },
         now,
       )
