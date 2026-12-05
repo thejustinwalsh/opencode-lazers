@@ -153,6 +153,7 @@ test("Review's pre-release tables join startup installation without losing pinne
 
   repository.atomic((db) => {
     for (const extension of codeReviewInstallationExtensions) extension.install(db)
+    db.exec("DROP INDEX code_review_delivery_branch")
     for (const column of [
       "remote_name",
       "repository",
@@ -220,7 +221,7 @@ test("Review's pre-release tables join startup installation without losing pinne
         .all(),
     ),
   ).toEqual([
-    { module: "code-review", generation: 5 },
+    { module: "code-review", generation: 6 },
     { module: "code-review-discussions", generation: 1 },
     { module: "code-review-symbols", generation: 1 },
   ])

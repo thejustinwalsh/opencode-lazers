@@ -1,14 +1,33 @@
-import { normalizeRemote } from "../project-key.ts"
 import { gitRun } from "../runner/integration/git.ts"
 
 export function githubRepositoryFromRemote(url: string): string | undefined {
   if (url.includes("\n") || url.includes("\r")) return
+  let host: string
+  let path: string
   if (/^https?:\/\//i.test(url)) {
     const web = URL.parse(url)
-    if (!web || web.port || web.search || web.hash) return
-  } else if (!/^ssh:\/\//i.test(url) && !/^(?:[^@/\s]+@)?[\w.-]+:[\w.-]/.test(url)) return
-  const repo = normalizeRemote(url).toLowerCase()
-  return /^[a-z0-9][a-z0-9.-]*\/[\w.-]+\/[\w.-]+$/.test(repo) ? repo : undefined
+    if (!web || web.search || web.hash) return
+    host = web.host
+    path = web.pathname
+  } else if (/^ssh:\/\//i.test(url)) {
+    const ssh = URL.parse(url)
+    if (!ssh || ssh.search || ssh.hash) return
+    host = ssh.hostname
+    path = ssh.pathname
+  } else {
+    const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/.exec(url)
+    if (!scp) return
+    host = scp[1]!
+    path = scp[2]!
+  }
+  const normalizedHost = host.toLowerCase()
+  if (!/^[a-z0-9][a-z0-9._-]*(?::\d{1,5})?$/i.test(normalizedHost)) return
+  const parts = path
+    .replace(/^\/+|\/+$/g, "")
+    .replace(/\.git$/i, "")
+    .split("/")
+  if (parts.length !== 2 || parts.some((part) => !/^[\w.-]+$/.test(part))) return
+  return `${normalizedHost}/${parts.join("/")}`.toLowerCase()
 }
 
 export async function readGithubRepository(directory: string, remote: string) {

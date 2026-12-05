@@ -1,3 +1,4 @@
+import { TaskRepository } from "../../storage.ts"
 import { expect, test } from "bun:test"
 import { CodeReviewResolver } from "../../code-review/comparisons/resolver.ts"
 import { CodeReviewIntegrationStore } from "../../code-review/integrations/store.ts"
@@ -260,7 +261,14 @@ test("a selected feature target records its exact range and retained integrated 
 })
 
 test("a GitHub delivery target survives reopen and rejects identity drift", async () => {
-  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  let wakes = 0
+  const f = fixture({
+    delayed: true,
+    wakeScheduler: () => {
+      wakes++
+    },
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
   const planID = f.receipt.planID
   await runPlan(f)
   await drive(f.runtime, 2)
@@ -309,7 +317,9 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
       "owner",
     ),
   ).rejects.toThrow("repository")
+  const beforeEnrollment = wakes
   await f.runtime.command(target, "owner")
+  expect(wakes).toBeGreaterThan(beforeEnrollment)
   expect(
     new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(targetBranch),
   ).toMatchObject({
@@ -430,6 +440,87 @@ test("a legacy local target remains usable when a checkout has remotes", async (
       stackPolicy: "independent",
     },
   })
+})
+
+test("two checkouts sharing the service database cannot claim the same remote branch or PR", () => {
+  const f = fixture()
+  const first = new CodeReviewIntegrationTargetStore(f.repository)
+  const clone = new TaskRepository(f.repository.path, f.root + "-clone")
+  try {
+    const second = new CodeReviewIntegrationTargetStore(clone)
+    const task = f.tasks[0]!.id
+    const common = {
+      projectID: "project",
+      taskIDs: [task],
+      branch: "feat/shared",
+      baseBranch: "main",
+      baseRevision: f.base,
+      expectedHead: f.base,
+      currentHead: f.base,
+      remote: "github",
+      repository: "github.com/example/project",
+      landingTaskID: task,
+    }
+    const pr = {
+      id: "PR_first",
+      number: 12,
+      url: "https://github.com/example/project/pull/12",
+      title: "Shared work",
+    }
+    f.repository.atomic((db) => first.createOrExtendIn(db, { ...common, pullRequest: pr }))
+    expect(() => clone.atomic((db) => second.createOrExtendIn(db, common))).toThrow(
+      "owns this GitHub repository and head branch",
+    )
+    expect(() =>
+      clone.atomic((db) =>
+        second.createOrExtendIn(db, {
+          ...common,
+          branch: "feat/other",
+          pullRequest: { ...pr, id: "github:example/project#12" },
+        }),
+      ),
+    ).toThrow("already associated")
+  } finally {
+    clone.close()
+  }
+})
+
+test("a PR target cannot enroll multiple live task writers", async () => {
+  const f = fixture({
+    delayed: true,
+    independent: true,
+    taskFiles: [
+      { name: "first", path: "first.txt" },
+      { name: "second", path: "second.txt" },
+    ],
+  })
+  await runPlan(f)
+  await drive(f.runtime, 4)
+  const attempts = f.store.attempts(f.receipt.planID)
+  expect(attempts).toHaveLength(2)
+  expect(
+    attempts.every((attempt) => ["preparing", "running", "verifying"].includes(attempt.state)),
+  ).toBe(true)
+  git(f.root, ["branch", "feature/live-writers", f.base])
+  git(f.root, ["remote", "add", "github", "https://github.com/example/project.git"])
+  await expect(
+    f.runtime.command(
+      {
+        requestID: "reject-live-writer-group",
+        planID: f.receipt.planID,
+        action: "integration-target" as const,
+        targetBranch: "feature/live-writers",
+        expectedTargetHead: f.base,
+        targetBaseBranch: "main",
+        targetBaseRevision: f.base,
+        targetTaskIDs: [f.tasks[0]!.id, f.tasks[1]!.id],
+        targetRemote: "github",
+        landingTaskID: f.tasks[0]!.id,
+        reason: "Do not bind two active writers to one PR target.",
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("multiple live task writers")
 })
 
 test("a batch records one actual target range for each accepted task without claiming file authorship", async () => {

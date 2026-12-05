@@ -26,6 +26,8 @@
 
 Run `lz-project-profile` with `mode: "doctor"` after setup and after an access change. Doctor probes the service environment's Git and gh executables, the selected repository remote, gh authentication, repository read access and GitHub write permission. It reports each result separately. A missing executable, missing credentials, unreadable repository or read-only permission does not prevent local work. Retry doctor after restoring access before publishing.
 
+Doctor and the GitHub guide need a canonical GitHub host. An OpenSSH alias such as `git@work:org/repo.git` does not identify the GitHub host to `gh`; select an HTTPS remote or configure the remote with the actual GitHub or Enterprise hostname before enrollment. Enterprise HTTPS hosts may include a non-default port or an underscore, but `gh` and GitHub's PR URL validation remain authoritative: if either rejects that host form, doctor reports the repository as unavailable instead of claiming publication readiness.
+
 **Customize agent prompts.** In `show`, check `agentInstructionRevisions`.
 For each role with an unset supplement, use the project docs and tool catalog to
 identify a project-specific workflow, tool or handoff. Write a short supplement

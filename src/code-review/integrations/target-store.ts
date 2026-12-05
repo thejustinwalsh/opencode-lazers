@@ -54,15 +54,14 @@ function pullRequestAddress(
   pullRequest: CodeReviewIntegrationPullRequest,
 ): { repository: string; number: number } | undefined {
   const url = URL.parse(pullRequest.url)
-  if (!url || url.protocol !== "https:" || url.username || url.password || url.port)
-    return undefined
+  if (!url || url.protocol !== "https:" || url.username || url.password) return undefined
   if (url.search || url.hash) return undefined
   const match = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)\/?$/.exec(url.pathname)
   if (!match) return undefined
   const number = Number(match[3])
   if (!Number.isSafeInteger(number) || number < 1) return undefined
   return {
-    repository: `${url.hostname.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`,
+    repository: `${url.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`,
     number,
   }
 }
@@ -167,6 +166,42 @@ function assertTaskIDsAvailable(
   }
 }
 
+function assertNoLiveWritersInTarget(
+  db: Database,
+  repository: TaskRepository,
+  taskIDs: string[],
+): void {
+  const runnerTables =
+    db
+      .query<{ count: number }, []>(
+        "SELECT count(*) AS count FROM sqlite_master WHERE type='table' AND name IN ('runner_attempts','runner_plans','runner_effects')",
+      )
+      .get()?.count ?? 0
+  if (runnerTables < 2) return
+  const liveWriterPredicate =
+    runnerTables === 3
+      ? `(
+           a.state IN ('running','verifying') OR
+           (a.state='preparing' AND EXISTS (
+             SELECT 1 FROM runner_effects e
+             WHERE e.attempt_id=a.id AND e.kind='prompt' AND e.state<>'failed'
+               AND json_extract(e.payload,'$.messageID')=a.message_id
+           ))
+         )`
+      : "a.state IN ('running','verifying')"
+  const placeholders = taskIDs.map(() => "?").join(",")
+  const rows = db
+    .query<{ task_id: string; attempt_id: string }, [string, ...string[]]>(
+      `SELECT a.task_id,a.id AS attempt_id
+       FROM runner_attempts a JOIN runner_plans p ON p.id=a.plan_id
+       WHERE p.project_directory=? AND a.task_id IN (${placeholders})
+         AND ${liveWriterPredicate}
+       LIMIT 2`,
+    )
+    .all(repository.projectDirectory, ...taskIDs)
+  if (rows.length > 1) throw new Error("Cannot enroll multiple live task writers in one PR target")
+}
+
 function insertTargetTasks(
   db: Database,
   projectDirectory: string,
@@ -258,10 +293,22 @@ function updateTarget(
     suppliedPR && nextRepository ? enrolledPullRequest(suppliedPR, nextRepository) : suppliedPR
   if (target.pullRequest && nextRepository) {
     const original = enrolledPullRequest(target.pullRequest, nextRepository)
-    if (original.id !== nextPullRequest?.id || original.number !== nextPullRequest?.number)
+    if (
+      !nextPullRequest ||
+      original.id !== nextPullRequest.id ||
+      original.number !== nextPullRequest.number
+    )
       throw new Error("Integration target is already bound to a different pull request")
   }
-  if (nextPullRequest)
+  if (nextPullRequest && nextRepository)
+    assertPullRequestAvailable(
+      db,
+      repository.projectDirectory,
+      target.id,
+      nextPullRequest,
+      nextRepository,
+    )
+  else if (nextPullRequest)
     assertPullRequestAvailable(db, repository.projectDirectory, target.id, nextPullRequest)
   const changed =
     newTaskIDs.length > 0 ||
@@ -297,6 +344,10 @@ function extendTargetIn(
   now: number,
 ): { target: CodeReviewIntegrationTarget; created: false } {
   assertTargetCanExtend(existing, input)
+  if (input.remote || input.repository || existing.target.remote || existing.target.repository)
+    assertNoLiveWritersInTarget(db, repository, [
+      ...new Set([...existing.target.taskIDs, ...input.taskIDs]),
+    ])
   const newTaskIDs = addTargetTasks(db, repository, existing.target, input.taskIDs)
   updateTarget(db, repository, existing, input, newTaskIDs, now)
   return {
@@ -312,13 +363,22 @@ function createTargetIn(
   now: number,
 ): { target: CodeReviewIntegrationTarget; created: true } {
   assertTaskIDsAvailable(db, repository.projectDirectory, undefined, input.taskIDs)
+  if (input.remote || input.repository) assertNoLiveWritersInTarget(db, repository, input.taskIDs)
   const targetID = randomUUID()
   const suppliedPR = input.pullRequest
     ? CodeReviewIntegrationPullRequestSchema.parse(input.pullRequest)
     : null
   const pullRequest =
     suppliedPR && input.repository ? enrolledPullRequest(suppliedPR, input.repository) : suppliedPR
-  if (pullRequest)
+  if (pullRequest && input.repository)
+    assertPullRequestAvailable(
+      db,
+      repository.projectDirectory,
+      targetID,
+      pullRequest,
+      input.repository,
+    )
+  else if (pullRequest)
     assertPullRequestAvailable(db, repository.projectDirectory, targetID, pullRequest)
   db.query(
     `INSERT INTO code_review_integration_targets(
@@ -432,6 +492,15 @@ export class CodeReviewIntegrationTargetStore {
     if (input.expectedHead !== input.currentHead)
       throw new Error("Integration target head changed; re-inspect before updating it")
     const existing = targetByBranchIn(db, this.repository, input.branch)
+    const deliveryRepository = existing?.target.repository ?? input.repository
+    if (deliveryRepository)
+      assertDeliveryBranchAvailable(
+        db,
+        this.repository.projectDirectory,
+        existing?.target.id ?? "",
+        deliveryRepository,
+        input.branch,
+      )
     const now = input.now ?? Date.now()
     return existing
       ? extendTargetIn(db, this.repository, existing, input, now)
@@ -482,12 +551,57 @@ export class CodeReviewIntegrationTargetStore {
   }
 }
 
-function assertPullRequestAvailable(
+export function assertDeliveryBranchAvailable(
+  db: Database,
+  project: string,
+  targetID: string,
+  repository: string,
+  branch: string,
+): void {
+  if (
+    db
+      .query(
+        `SELECT 1 FROM code_review_integration_targets
+    WHERE repository=? COLLATE NOCASE AND branch=? AND NOT (project_directory=? AND target_id=?) LIMIT 1`,
+      )
+      .get(repository, branch, project, targetID)
+  )
+    throw new Error("Another landing task owns this GitHub repository and head branch")
+}
+
+export function assertPullRequestAvailable(
   db: Database,
   projectDirectory: string,
   targetID: string,
   pullRequest: CodeReviewIntegrationPullRequest,
+  enrolledRepository?: string,
 ) {
+  if (enrolledRepository) {
+    const enrolled = enrolledPullRequest(pullRequest, enrolledRepository)
+    const address = pullRequestAddress(enrolled)!
+    const duplicate = db
+      .query<{ one: number }, [string, string, string, string, number, string]>(
+        `SELECT 1 AS one FROM code_review_integration_targets
+         WHERE repository=? COLLATE NOCASE
+           AND NOT (project_directory=? AND target_id=?)
+           AND pull_request_json IS NOT NULL
+           AND (
+             lower(json_extract(pull_request_json,'$.url'))=? OR
+             CAST(json_extract(pull_request_json,'$.number') AS INTEGER)=? OR
+             json_extract(pull_request_json,'$.id')=?
+           ) LIMIT 1`,
+      )
+      .get(
+        enrolledRepository,
+        projectDirectory,
+        targetID,
+        `https://${enrolledRepository.toLowerCase()}/pull/${address.number}`,
+        address.number,
+        enrolled.id,
+      )
+    if (duplicate)
+      throw new Error("Pull request is already associated with another integration target")
+  }
   const duplicate = db
     .query<{ target_id: string }, [string, string, string, string]>(
       `SELECT target_id FROM code_review_integration_targets

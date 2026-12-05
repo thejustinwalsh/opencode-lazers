@@ -733,8 +733,14 @@ function commandWakesScheduler(command: PlanCommand, result: unknown): boolean {
   switch (command.action) {
     case "run":
       return status === "running"
+    case "integration-target":
+      return (
+        status === "integration-target-recorded" ||
+        status === "integration-target-updated" ||
+        status === "integration-target-reconciled"
+      )
     case "integrated":
-      return status === "cleanup-requested"
+      return status === "cleanup-requested" || status === "task-integration-recorded"
     case "reconcile":
       return status === "reconciling"
     case "cancel":

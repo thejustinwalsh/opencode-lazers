@@ -34,10 +34,11 @@ export async function reviewedParentBaseline(input: {
   prerequisites: string[]
   candidateBaseline?: string
   evidence: ArtifactEvidenceLookup
-}): Promise<IntegrationDecision> {
+}): Promise<IntegrationDecision | undefined> {
   const targets = new CodeReviewIntegrationTargetStore(input.store.repository)
   const child = targets.targetForTask(input.childID)?.target
   const parent = targets.targetForTask(input.parentID)?.target
+  if (!parent?.repository && !child?.repository) return undefined
   if (
     !parent ||
     !child ||
@@ -46,7 +47,9 @@ export async function reviewedParentBaseline(input: {
   ) {
     return {
       status: "waiting",
-      reason: "Bind the child PR to its immediate parent's branch in the same repository.",
+      reason: !parent?.repository
+        ? "Enroll the parent PR target and bind the child to its head branch in the same repository."
+        : "Bind the child PR to its immediate parent's branch in the same repository.",
     }
   }
   const rows = input.store.taskPrerequisiteIntegrationRows(input.planID, input.prerequisites)

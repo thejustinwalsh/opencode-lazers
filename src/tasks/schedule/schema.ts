@@ -213,8 +213,8 @@ type TriggerSpec = {
   columns?: readonly string[]
   /** Guard evaluated before the body, so hot tables cost nothing for irrelevant rows. */
   when?: string
-  /** Statements queuing work: `[kind, SQL expression over NEW/OLD, optional extra WHERE]`. */
-  queues: readonly (readonly [DirtyKind, string, string?])[]
+  /** Statements queuing work: `[kind, ref, optional WHERE, optional FROM]`. */
+  queues: readonly (readonly [DirtyKind, string, string?, string?])[]
 }
 
 const projectOfPlan = (plan: string) =>
@@ -327,6 +327,12 @@ export const SCHEDULE_TRIGGERS: readonly TriggerSpec[] = [
     when: "NEW.event IN ('SCOPE_AMENDED','PREREQUISITE_OBSERVED','TASK_INTEGRATION_RECORDED','INTEGRATION_TARGET_RECORDED') OR (NEW.event='EFFECT_COMPLETED' AND json_extract(NEW.payload,'$.kind')='scope-instruction')",
     queues: [
       ["task", "NEW.task_id", "NEW.task_id IS NOT NULL"],
+      [
+        "task",
+        "member.value",
+        "NEW.event='INTEGRATION_TARGET_RECORDED' AND member.value IS NOT NULL",
+        "json_each(NEW.payload,'$.target.taskIDs') AS member",
+      ],
       ["plan", "NEW.plan_id", "NEW.task_id IS NULL OR NEW.event='TASK_INTEGRATION_RECORDED'"],
       [
         "reservations",
@@ -399,8 +405,8 @@ const triggerName = (spec: TriggerSpec) =>
  * of the writing statement to its triggers' statements, so under a writer's UPSERT an `OR IGNORE`
  * insert of an entry already queued aborts the writer. The entry is inserted only when missing.
  */
-const queueStatement = ([kind, ref, where]: readonly [DirtyKind, string, string?]) =>
-  `INSERT INTO task_schedule_dirty(kind,ref) SELECT '${kind}',${ref} WHERE ${where ?? `${ref} IS NOT NULL`}
+const queueStatement = ([kind, ref, where, from]: readonly [DirtyKind, string, string?, string?]) =>
+  `INSERT INTO task_schedule_dirty(kind,ref) SELECT '${kind}',${ref}${from ? ` FROM ${from}` : ""} WHERE ${where ?? `${ref} IS NOT NULL`}
          AND NOT EXISTS (SELECT 1 FROM task_schedule_dirty WHERE kind='${kind}' AND ref=${ref});`
 
 const triggerSQL = (spec: TriggerSpec) => {

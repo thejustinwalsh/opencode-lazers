@@ -156,6 +156,9 @@ export function installCodeReviewSchema(db: Database): void {
   for (const [name, definition] of additions)
     if (!columns.has(name))
       db.exec(`ALTER TABLE code_review_integration_targets ADD COLUMN ${name} ${definition}`)
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS code_review_delivery_branch ON code_review_integration_targets(repository COLLATE NOCASE, branch) WHERE repository IS NOT NULL`,
+  )
 }
 
 export class CodeReviewStore {

@@ -245,8 +245,10 @@ export class Dispatch {
         candidateBaseline,
         evidence: this.artifactEvidence,
       })
-      this.observePrerequisites(plan.id, node.task_id, decision)
-      return decision
+      if (decision) {
+        this.observePrerequisites(plan.id, node.task_id, decision)
+        return decision
+      }
     }
     const target = await managedTaskPrerequisiteTarget({
       repository: this.store.repository,
