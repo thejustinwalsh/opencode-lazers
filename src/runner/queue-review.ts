@@ -164,13 +164,7 @@ export class QueueReview {
     )
     if (prior?.state === "pending") return
     const version = this.store.plan(anchor.planID)?.version
-    if (
-      prior?.state === "delivered" &&
-      prior.session_id === owner &&
-      prior.version === version &&
-      this.now() - prior.requestedAt < PROJECT_RECONCILIATION_INTERVAL_MS
-    )
-      return
+    if (prior && this.now() - prior.requestedAt < PROJECT_RECONCILIATION_INTERVAL_MS) return
     const needsReview = waiting.some((wait) => wait.state !== undefined)
     const reviewPlans = new Set(waiting.map((wait) => wait.planID))
     const dependencies = this.reviewDependencies(owner, waiting, waits)
