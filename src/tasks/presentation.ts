@@ -50,6 +50,10 @@ const reasonMap: ReadonlyArray<readonly [RegExp, string]> = [
     "Waiting for prerequisite work to be integrated. This starts once it lands.",
   ],
   [
+    /waiting for PR target|reserves this PR target/i,
+    "Another task is using this PR branch. Work resumes when it becomes available.",
+  ],
+  [
     /checkout or write scope|scopes are reserved|conflicting write scope/i,
     "Another task holds the files this one needs. This starts when they are free.",
   ],

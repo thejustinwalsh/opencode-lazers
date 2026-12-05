@@ -64,6 +64,7 @@ export class CommandsScope {
       shared: writers.some((attempt) => this.store.isPlanHomeWorkspace(planID, attempt.workspace)),
       scopes: additions,
       workspaceKey,
+      prTargetID: this.store.prTargetID(taskID),
     }
     const conflictingAttempt = this.store.activeProjectAttempts().find(
       (other) =>
@@ -74,6 +75,7 @@ export class CommandsScope {
           shared: this.store.isPlanHomeWorkspace(other.plan_id, other.workspace),
           scopes: this.store.effectiveReservationScope(other.task_id),
           workspaceKey: this.store.planWorkspaceKey(other.plan_id),
+          prTargetID: this.store.prTargetID(other.task_id),
         }),
     )
     if (conflictingAttempt)
@@ -83,6 +85,7 @@ export class CommandsScope {
         shared: false,
         scopes: this.store.effectiveReservationScope(adoption.task_id),
         workspaceKey: this.store.planWorkspaceKey(adoption.plan_id),
+        prTargetID: this.store.prTargetID(adoption.task_id),
       }),
     )
     if (conflictingAdoption)

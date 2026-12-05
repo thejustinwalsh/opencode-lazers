@@ -40,7 +40,12 @@ import type { ModelMappingResolver } from "../models/mapping-resolver.ts"
 import type { fallowConfigGate } from "../audit/fallow-gate.ts"
 import { planIs } from "./identity-read.ts"
 
-type PlanReservation = { shared: boolean; scopes: string[]; workspaceKey: string }
+type PlanReservation = {
+  shared: boolean
+  scopes: string[]
+  workspaceKey: string
+  prTargetID?: string
+}
 type WorkerDispatchRoute = {
   selectedAgent: WorkerAgent
   persona: NonNullable<PlanInput["nodes"][number]["persona"]> | undefined
@@ -364,6 +369,7 @@ export class Dispatch {
       shared: this.store.isPlanHomeWorkspace(attempt.plan_id, attempt.workspace),
       scopes: this.store.effectiveReservationScope(attempt.task_id),
       workspaceKey: this.store.planWorkspaceKey(attempt.plan_id),
+      prTargetID: this.store.prTargetID(attempt.task_id),
     }
   }
 
@@ -373,6 +379,7 @@ export class Dispatch {
         shared: false,
         scopes: this.store.effectiveReservationScope(adoption.task_id),
         workspaceKey: this.store.planWorkspaceKey(adoption.plan_id),
+        prTargetID: this.store.prTargetID(adoption.task_id),
       }),
     )
   }
@@ -507,6 +514,7 @@ export class Dispatch {
           shared: input.workspaceMode === "shared",
           scopes: this.store.effectiveReservationScope(task.id),
           workspaceKey,
+          prTargetID: this.store.prTargetID(task.id),
         })
       )
         throw new Error("A pending descendant adoption reserves this task's scope")

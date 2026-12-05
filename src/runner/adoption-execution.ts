@@ -207,11 +207,13 @@ export class AdoptionExecution {
             shared: false,
             scopes: this.runtime.store.effectiveReservationScope(adoption.task_id),
             workspaceKey: this.runtime.store.planWorkspaceKey(adoption.plan_id),
+            prTargetID: this.runtime.store.prTargetID(adoption.task_id),
           },
           {
             shared: false,
             scopes: this.runtime.store.effectiveReservationScope(item.task_id),
             workspaceKey: this.runtime.store.planWorkspaceKey(item.plan_id),
+            prTargetID: this.runtime.store.prTargetID(item.task_id),
           },
         ),
       )

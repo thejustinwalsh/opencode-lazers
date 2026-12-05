@@ -1,3 +1,4 @@
+import { prTargetIDForTask } from "./target-reservation.ts"
 import { settledPlanWorkStates } from "./plan-machine.ts"
 import { existsSync } from "node:fs"
 import { installProgressDisplayBackfill } from "../progress/display-backfill.ts"
@@ -3543,6 +3544,9 @@ export class RunnerStore {
       () => this.read((db) => narrowingDelivered(db, taskID)),
     )
   }
+  prTargetID(taskID: string): string | undefined {
+    return this.read((db) => prTargetIDForTask(db, this.repository.projectDirectory, taskID))
+  }
   planWorkspaceDirectory(planID: string): string {
     const plan = this.plan(planID)
     if (!plan) return this.repository.projectDirectory
@@ -3578,12 +3582,14 @@ export class RunnerStore {
         shared: this.isPlanHomeWorkspace(attempt.plan_id, attempt.workspace),
         scopes: this.effectiveReservationScope(attempt.task_id),
         workspaceKey: this.planWorkspaceKey(attempt.plan_id),
+        prTargetID: this.prTargetID(attempt.task_id),
       })),
       ...this.activeAdoptions().map((adoption) => ({
         taskID: adoption.task_id,
         shared: false,
         scopes: this.effectiveReservationScope(adoption.task_id),
         workspaceKey: this.planWorkspaceKey(adoption.plan_id),
+        prTargetID: this.prTargetID(adoption.task_id),
       })),
     ]
   }
@@ -4666,10 +4672,12 @@ export class RunnerStore {
       assertAdoptionReservationAvailable({
         db,
         projectDirectory: this.repository.projectDirectory,
+        taskID: input.taskID,
         workspaceKey: this.planWorkspaceKey(input.planID),
         writeScope: input.writeScope,
         activeAdoptions: this.activeAdoptions(),
         reservationScope: (taskID) => this.effectiveReservationScope(taskID),
+        prTargetID: (taskID) => this.prTargetID(taskID),
         workspaceKeyForPlan: (planID) => this.planWorkspaceKey(planID),
       })
       const now = Date.now()

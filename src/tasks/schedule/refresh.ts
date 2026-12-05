@@ -1,3 +1,4 @@
+import { prTargetIDForTask } from "../../runner/target-reservation.ts"
 import type { Database } from "bun:sqlite"
 import { comparePriority } from "../../runner/priority.ts"
 import { reservationPatterns } from "../../runner/scope.ts"
@@ -197,6 +198,7 @@ function activeAttemptReservations(
           shared: physicalWorkspaceKey(attempt.workspace) === plan.workspaceKey,
           scopes: reservationScope(db, attempt.task_id),
           workspaceKey: plan.workspaceKey,
+          prTargetID: prTargetIDForTask(db, project, attempt.task_id),
         },
         priority: plan.priority,
         planRowID: attempt.plan_rowid,
@@ -258,6 +260,7 @@ function activeAdoptionReservations(
           shared: false,
           scopes: reservationScope(db, adoption.task_id),
           workspaceKey: plan.workspaceKey,
+          prTargetID: prTargetIDForTask(db, project, adoption.task_id),
         },
         createdAt: adoption.created_at,
         id: adoption.id,
@@ -380,6 +383,7 @@ function taskEffectiveStatus(
     pause,
     planMode: plan.mode,
     workspaceKey: plan.workspaceKey,
+    prTargetID: prTargetIDForTask(db, project, taskID),
     scope: reserving ? reservationScope(db, taskID) : [],
     reservations,
     ...ownAttempt,

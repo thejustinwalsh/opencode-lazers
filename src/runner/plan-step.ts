@@ -697,6 +697,7 @@ export class PlanStep {
         taskID: node.task_id,
         scopes: this.store.effectiveReservationScope(node.task_id),
         workspaceKey: this.store.planWorkspaceKey(plan.id),
+        prTargetID: this.store.prTargetID(node.task_id),
       })),
       occupied as SchedulingReservation[],
     )
