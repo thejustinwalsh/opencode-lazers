@@ -57,7 +57,7 @@ function hostRecords({ tasks, f, workerSession }: Corpus) {
     id,
     projectID: "global",
     directory: "/worktree",
-    agent: "lazers-implementor",
+    agent: "implementor",
     metadata: { lazersAttemptID: attemptID },
     archived: false,
     busy: false,

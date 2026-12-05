@@ -16,7 +16,7 @@ export async function prepareCheckpointGambits(
     index,
     task,
     sessionID: command.source.sessionID,
-    agent: command.source.workerAgent ?? "lazers-implementor",
+    agent: command.source.workerAgent ?? "implementor",
     instructions: `${JSON.stringify(task.proposal)}\n${command.guidance ?? ""}`,
     failure: {
       text: command.guidance ?? "",

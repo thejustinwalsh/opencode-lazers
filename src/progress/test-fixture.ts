@@ -10,7 +10,7 @@ export function makeFixture(
     db
       .query(
         `UPDATE runner_attempts
-         SET policy=json_set(policy,'$.agent',COALESCE(json_extract(policy,'$.agent'),'lazers-implementor'))
+         SET policy=json_set(policy,'$.agent',COALESCE(json_extract(policy,'$.agent'),'implementor'))
          WHERE plan_id=?`,
       )
       .run(fixture.receipt.planID),

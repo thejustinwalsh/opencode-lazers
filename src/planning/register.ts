@@ -1,3 +1,4 @@
+import { registerNamedAgent } from "../agents/register-named.ts"
 import { Agent } from "@opencode/schema/agent"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Effect } from "effect"
@@ -8,17 +9,14 @@ import type { PlanningAgentId } from "./contract.ts"
 import { planningAgent } from "./index.ts"
 
 /** The one route subject the five planning agents share (the Models panel's Assignments row). */
-export const PLANNING_ROUTE_ID = "lazers-planning"
-
-/** The host agent name of a planning agent, beside `lazers-implementor`. */
-export const planningHostID = (id: PlanningAgentId) => `lazers-planning-${id}`
+export const PLANNING_ROUTE_ID = "planning"
 
 const LABELS: Record<PlanningAgentId, string> = {
-  comprehension: "Planning: comprehension",
-  grounding: "Planning: grounding",
-  readiness: "Planning: readiness",
-  critic: "Planning: critic",
-  "zoom-out": "Planning: zoom out",
+  comprehension: "Comprehension",
+  grounding: "Grounding",
+  readiness: "Readiness",
+  critic: "Critic",
+  "zoom-out": "Zoom Out",
 }
 
 type Rule = { action: string; resource: string; effect: "allow" | "deny" | "ask" }
@@ -55,7 +53,7 @@ export const PLANNING_PERMISSIONS: readonly Rule[] = [
 
 /**
  * Registers the five planning agents: hidden subagents with the composed prompt, read-only
- * permissions and the shared `lazers-planning` model route (else the Implementor's route, else
+ * permissions and the shared `planning` model route (else the Implementor's route, else
  * the native configuration). Nothing starts them yet; the runtime flow is separate work.
  */
 export function registerPlanningAgents(
@@ -65,13 +63,13 @@ export function registerPlanningAgents(
   return ctx.agent
     .transform((editor) =>
       PLANNING_AGENT_IDS.forEach((id) =>
-        editor.update(Agent.ID.make(planningHostID(id)), (agent) => {
+        registerNamedAgent(editor, id, (agent) => {
           agent.name = Agent.Name.make(LABELS[id])
           agent.description = planningAgent(id).useWhen
           agent.mode = "subagent"
           agent.hidden = true
           agent.system = planningAgent(id).prompt
-          const set = routes?.(PLANNING_ROUTE_ID) ?? routes?.("lazers-implementor")
+          const set = routes?.(PLANNING_ROUTE_ID) ?? routes?.("implementor")
           if (set) applyAgentRoute(agent, set.route)
           agent.permissions = PLANNING_PERMISSIONS.map((rule) => ({ ...rule }))
           delete agent.steps
