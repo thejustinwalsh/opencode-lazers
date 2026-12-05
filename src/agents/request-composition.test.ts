@@ -98,7 +98,7 @@ test("primary, generate and compaction request hooks all restore the packaged ba
     await Effect.runPromise(run(request))
     await Effect.runPromise(run(request))
     expect(request.system).toHaveLength(2)
-    expect(request.system[0]!.text).toContain(PACKAGED_AGENT_INSTRUCTIONS["lazers-implementor"])
+    expect(request.system[0]!.text).toContain(PACKAGED_AGENT_INSTRUCTIONS.implementor)
     expect(request.system[1]!.text).toBe("Native")
   }
 })

@@ -506,12 +506,12 @@ const SUBJECTS: { subject: ModelMappingSubject; label: string }[] = [
   { subject: "systems", label: "Systems" },
   { subject: "small-refactoring", label: "Small task / refactoring" },
   { subject: "architect", label: "Architect" },
-  { subject: "lazers-implementor", label: "Implementor" },
+  { subject: "implementor", label: "Implementor" },
   { subject: "auditor", label: "Auditor" },
 ]
 const AGENTS = [
   { agentID: "architect", label: "Architect", subject: "architect" },
-  { agentID: "lazers-implementor", label: "Implementor", subject: "lazers-implementor" },
+  { agentID: "implementor", label: "Implementor", subject: "implementor" },
   { agentID: "auditor", label: "Auditor", subject: "auditor" },
 ] as const
 

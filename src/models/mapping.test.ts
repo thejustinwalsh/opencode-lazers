@@ -37,6 +37,39 @@ function route(name: string) {
 
 const personas: WorkerPersona[] = ["ui", "systems", "small-refactoring"]
 
+test("a renamed agent keeps its model history and revision on upgrade", () => {
+  const repo = open(databasePath())
+  const service = new ModelSettingsService(repo)
+  const target = { scope: "shared" as const }
+  const previous = {
+    persona: "lazers-verifier",
+    target,
+    route: route("previous"),
+    revision: 1,
+    updatedAt: 1,
+    schemaVersion: 1,
+  }
+  service.mappings.history(target, "verifier")
+  repo.atomic((db) => {
+    db.query("INSERT INTO model_mappings VALUES('shared','','',?,'native-agent',1,?)").run(
+      previous.persona,
+      JSON.stringify(previous),
+    )
+    db.query("UPDATE schema_modules SET generation=3 WHERE module='model-mappings'").run()
+  })
+  expect(service.mappings.history(target, "verifier")).toMatchObject([
+    { persona: "verifier", revision: 1, route: previous.route },
+  ])
+  expect(
+    service.mappings.update({
+      persona: "verifier",
+      target,
+      route: route("next"),
+      expectedRevision: 1,
+    }),
+  ).toMatchObject({ status: "updated", mapping: { revision: 2 } })
+})
+
 test.each(personas)(
   "upgrades legacy %s history without merging the same-named native agent",
   (persona) => {
