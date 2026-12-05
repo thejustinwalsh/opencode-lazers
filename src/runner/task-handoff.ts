@@ -248,6 +248,13 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
       .get()
   )
     return undefined
+  const delivery = db
+    .query(
+      "SELECT 1 FROM pragma_table_info('code_review_integration_targets') WHERE name='landing_task_id'",
+    )
+    .get()
+    ? ", t.remote_name, t.repository, t.landing_task_id, t.merge_policy, t.stack_policy"
+    : ""
   const row = db
     .query<
       {
@@ -263,7 +270,8 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
       },
       [string, string]
     >(
-      `SELECT t.* FROM code_review_integration_target_tasks m JOIN code_review_integration_targets t
+      `SELECT t.target_id, t.branch, t.base_branch, t.pull_request_json${delivery}
+       FROM code_review_integration_target_tasks m JOIN code_review_integration_targets t
        ON t.project_directory=m.project_directory AND t.target_id=m.target_id
      WHERE m.project_directory=? AND m.task_id=?`,
     )
