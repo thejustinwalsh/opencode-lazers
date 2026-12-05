@@ -2,6 +2,7 @@ import type { SystemPart } from "@opencode/ai/effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Effect } from "effect"
 import { PACKAGED_AGENT_INSTRUCTIONS, type PackagedAgentID } from "./packaged-instructions.ts"
+import { currentAgentID } from "./names.ts"
 import { composePackagedAgentSystem } from "./system-composition.ts"
 
 /**
@@ -10,8 +11,9 @@ import { composePackagedAgentSystem } from "./system-composition.ts"
  * their provenance/cache metadata, or session instruction entries.
  */
 export function ensurePackagedAgentRequest(request: { agent: string; system: SystemPart[] }) {
-  if (!Object.hasOwn(PACKAGED_AGENT_INSTRUCTIONS, request.agent)) return
-  const id = request.agent as PackagedAgentID
+  const role = currentAgentID(request.agent)
+  if (!Object.hasOwn(PACKAGED_AGENT_INSTRUCTIONS, role)) return
+  const id = role as PackagedAgentID
   const packaged = composePackagedAgentSystem(id, PACKAGED_AGENT_INSTRUCTIONS[id], undefined)
   if (request.system.some((part) => part.text.includes(packaged))) return
   request.system.unshift({ type: "text", text: packaged })

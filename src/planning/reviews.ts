@@ -11,7 +11,6 @@ import { pathCheck } from "./checks.ts"
 import { privacyStats, safeText } from "../trajectory/privacy.ts"
 import type { ModelRef, PlanningHost } from "./host.ts"
 import { planningReviewMessage } from "./prompt.ts"
-import { planningHostID } from "./register.ts"
 import { renderBreakdown, renderFullPlan, type ReviewSummary } from "./render.ts"
 import type {
   FindingRow,
@@ -370,7 +369,7 @@ export class PlanningReviews {
       await host.create({
         id: run.sessionId!,
         parentID: selection.parentSessionID,
-        agent: planningHostID(run.agent as AgentID),
+        agent: run.agent,
         ...(this.deps.model?.() ? { model: this.deps.model() } : {}),
         directory: selection.directory,
         title: this.deps.title(run.agent as AgentID, review.revision),
