@@ -4,6 +4,7 @@ import { DateTime } from "effect"
 import { TaskRepository } from "../storage.ts"
 import { RunnerStore } from "../runner/store.ts"
 import { Tool } from "@opencode/schema/tool"
+import { removeProgressRecordingTime } from "../../test/trajectory/fixture.ts"
 import { makeFixture, firstAttemptID, secondAttemptID } from "./test-fixture.ts"
 import { ProgressRecorder } from "./recorder.ts"
 import { projectProgressFact } from "./projection.ts"
@@ -1592,7 +1593,7 @@ test("recorded-at migration preserves legacy progress identity and leaves legacy
         .get("legacy-progress-row")!
       // S2-4: the legacy layout also predates the runner generation record.
       db.query("DELETE FROM schema_modules WHERE module='runner'").run()
-      db.exec("ALTER TABLE runner_progress DROP COLUMN recorded_at")
+      removeProgressRecordingTime(db)
       return row.seq
     })
 

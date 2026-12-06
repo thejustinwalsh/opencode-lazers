@@ -2,7 +2,13 @@ import { expect, test } from "bun:test"
 import { Schema } from "effect"
 import { inspectTrajectory } from "./read.ts"
 import { InspectTrajectoryInput } from "./schema.ts"
-import { makeFixture, cursorSecret, taskID, firstAttemptID } from "../../test/trajectory/fixture.ts"
+import {
+  makeFixture,
+  cursorSecret,
+  taskID,
+  firstAttemptID,
+  removeProgressRecordingTime,
+} from "../../test/trajectory/fixture.ts"
 import { HandoffStore } from "../recovery/handoff/store.ts"
 import { DETECTOR_ACTOR } from "../recovery/detector.ts"
 import { ProgressRecorder } from "../progress/recorder.ts"
@@ -500,7 +506,7 @@ test("read-only trajectory access tolerates a pre-recorded_at progress table wit
         "legacy-readonly-row",
         '{"text":"legacy note"}',
       )
-      db.exec("ALTER TABLE runner_progress DROP COLUMN recorded_at")
+      removeProgressRecordingTime(db)
     })
 
     const connection = openReadOnlyTrajectoryStore(
