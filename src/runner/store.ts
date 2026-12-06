@@ -958,7 +958,7 @@ function writeReviewedParentRefs(db: Database, project: string, planID: string, 
 }
 
 /** Rebuild the indexed stack edges once when an older runner schema is upgraded. */
-export function backfillReviewedParentRefs(db: Database) {
+function backfillReviewedParentRefs(db: Database) {
   db.exec(`
     INSERT OR IGNORE INTO runner_reviewed_parent_refs
       (project_directory,parent_task_id,child_task_id,child_plan_id,created_at)
@@ -1006,7 +1006,7 @@ export class RunnerStore {
       "runner",
       schemaModules.runner.generation,
       schemaModules.runner.tables,
-      (db) => {
+      (db, previousGeneration) => {
         retireConflictScans(db)
         retireUnusedIndexes(db)
         installIdentityKeys(db)
@@ -1516,7 +1516,7 @@ export class RunnerStore {
         // Generation 12: retained verification is one call; its generations and bindings are gone.
         retireRetainedVerificationGates(db)
         installTaskPhases(db)
-        backfillReviewedParentRefs(db)
+        if (previousGeneration < 34) backfillReviewedParentRefs(db)
       },
     )
     installPrioritySchema(repository)
