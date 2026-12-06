@@ -182,7 +182,7 @@ function fixture(options: FixtureOptions = {}) {
         ownerReadDuringWait = true
         if (options.repairRace) {
           const worker = [...sessions.values()].find(
-            (candidate) => candidate.agent === "lazers-implementor",
+            (candidate) => candidate.agent === "implementor",
           )
           if (worker) worker.turn = { inputID: "msg_foreign_race", state: "completed" }
         }
