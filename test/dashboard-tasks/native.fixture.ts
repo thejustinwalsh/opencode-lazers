@@ -31,8 +31,15 @@ await gitAsync(project, ["switch", "-c", branch])
 const repository = new TaskRepository(join(root, "tasks.sqlite"), project)
 const contexts = new Map<string, Plugin.Context>()
 const nativeScope = Effect.runSync(Scope.make())
+const hostErrors: unknown[] = []
 const embedded = await Effect.runPromise(
   EmbeddedHost.create({
+    log: {
+      level: "error",
+      emit: (entry) => {
+        hostErrors.push(entry)
+      },
+    },
     app: { version: "2.4.2" },
     database: { path: join(root, "native.sqlite") },
     config: {
@@ -251,6 +258,9 @@ try {
   )
   assert.equal(await gitAsync(project, ["branch", "--show-current"]), branch)
   console.log("PASS native sessionless source choice, admission, replay and lost worktree ACK")
+} catch (error) {
+  for (const entry of hostErrors) console.error(entry)
+  throw error
 } finally {
   await runtime?.stop()
   await releaseProvider?.()
