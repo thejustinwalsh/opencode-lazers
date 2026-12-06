@@ -143,6 +143,7 @@ async function setup(
   const reviewInputs: unknown[] = []
   const messages = new Map<string, Array<{ id: string; type: string }>>()
   let insertedDuringRead = false
+  let replacementAttemptID: string | undefined
   const editor: ToolEditor = {
     add: (tool) => tools.set(tool.name, tool),
     list: () => [],
@@ -187,15 +188,7 @@ async function setup(
       get: ({ sessionID }: { sessionID: string }) => {
         if (options.replaceDuringSessionRead && !insertedDuringRead) {
           insertedDuringRead = true
-          fixture.store.atomic((db) => {
-            db.query(
-              `INSERT INTO runner_attempts
-               (id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,
-                started_at,token_count,tool_count,retry_count,cost)
-               SELECT ?,plan_id,task_id,number+1,?,?,workspace,base_commit,policy,'running',
-                      started_at+1,0,0,0,NULL FROM runner_attempts WHERE id=?`,
-            ).run(crypto.randomUUID(), "ses-race-replacement", "msg-race", secondAttemptID)
-          })
+          replacementAttemptID = replaceRunningAttempt(fixture, "ses-race-replacement", "msg-race")
         }
         return Effect.succeed({
           id: String(sessionID),
@@ -279,6 +272,7 @@ async function setup(
     messages,
     listCalls,
     wakes,
+    replacementAttemptID: () => replacementAttemptID,
     register,
     invoke: async <T = unknown>(
       name: string,
@@ -304,6 +298,40 @@ async function setup(
       return result.output as T
     },
   }
+}
+
+function replaceRunningAttempt(
+  fixture: ReturnType<typeof makeFixture>,
+  sessionID: string,
+  messageID: string,
+) {
+  const attemptID = crypto.randomUUID()
+  fixture.store.atomic((db) => {
+    db.query("UPDATE runner_attempts SET state='failed' WHERE id=?").run(secondAttemptID)
+    db.query(
+      `INSERT INTO runner_attempts
+       (id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,
+        started_at,token_count,tool_count,retry_count,cost)
+       SELECT ?,plan_id,task_id,number+1,?,?,workspace,base_commit,policy,'running',
+              started_at+1,0,0,0,NULL FROM runner_attempts WHERE id=?`,
+    ).run(attemptID, sessionID, messageID, secondAttemptID)
+  })
+  return attemptID
+}
+
+function expectReplacementOwnsTask(fixture: ReturnType<typeof makeFixture>, attemptID: string) {
+  const assignment = fixture.store.read((db) => ({
+    attempt: db
+      .query<{ state: string }, [string]>("SELECT state FROM runner_attempts WHERE id=?")
+      .get(attemptID),
+    phase: db
+      .query<{ phase: string; operation_id: string }, [string]>(
+        "SELECT phase,operation_id FROM runner_task_phases WHERE operation_id=?",
+      )
+      .get(attemptID),
+  }))
+  expect(assignment.attempt?.state).toBe("running")
+  expect(assignment.phase).toEqual({ phase: "implementation", operation_id: attemptID })
 }
 
 const architect = (suffix: string) => toolContext("ses-owner", "architect", suffix)
@@ -1404,8 +1432,11 @@ test("a replacement racing native session lookup is rechecked before synthetic s
     },
     architect("race-checkpoint"),
   )
+  const replacementAttemptID = f.replacementAttemptID()
+  if (!replacementAttemptID) throw new Error("The replacement attempt was not created")
+  expectReplacementOwnsTask(f.fixture, replacementAttemptID)
   expect(result.delivery.status).toBe("unknown")
-  expect(result.delivery.detail).toContain("replaced")
+  expect(result.delivery.detail).toContain("running attempt")
   expect(f.syntheticCalls).toHaveLength(0)
 })
 
@@ -1442,18 +1473,15 @@ test("stale concern versions, foreign workers, and replacement attempts cannot s
       toolContext("ses-other", "architect", "foreign-owner"),
     ),
   ).rejects.toThrow("current owner")
-  f.fixture.store.atomic((db) => {
-    db.query(
-      `INSERT INTO runner_attempts
-         (id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,
-          started_at,token_count,tool_count,retry_count,cost)
-         SELECT ?,plan_id,task_id,number+1,?,?,workspace,base_commit,policy,'running',
-                started_at+1,0,0,0,NULL FROM runner_attempts WHERE id=?`,
-    ).run(crypto.randomUUID(), "ses-replacement", "msg-replacement", secondAttemptID)
-  })
+  const replacementAttemptID = replaceRunningAttempt(
+    f.fixture,
+    "ses-replacement",
+    "msg-replacement",
+  )
+  expectReplacementOwnsTask(f.fixture, replacementAttemptID)
   await expect(
     f.invoke("lz-checkpoint-recovery-worker", checkpointInput, architect("replacement-try")),
-  ).rejects.toThrow("replaced")
+  ).rejects.toThrow("running attempt")
   expect(f.syntheticCalls).toHaveLength(0)
 })
 
