@@ -543,12 +543,11 @@ export async function linkStack(
   return observed.snapshot
 }
 
-export async function mergeStack(
+async function mergePreflight(
   input: StackMergeInput,
-  command?: StackHostCommand,
-): Promise<StackSnapshot | undefined> {
-  const run = command ?? boundDefaultCommand(input.repository)
-  const expected = { ...input.expected, stackNumber: input.stackNumber }
+  run: StackHostCommand,
+  expected: StackExpectation,
+): Promise<StackSnapshot> {
   input.signal?.throwIfAborted()
   const before = await observeStack(
     { ...input, expected: { ...expected, members: undefined } },
@@ -557,15 +556,66 @@ export async function mergeStack(
   )
   input.signal?.throwIfAborted()
   if (before.status !== "observed") fail(before.reason)
-  if (input.expectedTrunk !== undefined && before.snapshot.trunk !== input.expectedTrunk)
+  return before.snapshot
+}
+
+async function assertMergeTargetIsUnambiguous(
+  input: StackMergeInput,
+  snapshot: StackSnapshot,
+  target: StackMember,
+  run: StackHostCommand,
+) {
+  await assertNoStackNumberCollision(input, snapshot.repository, target.number, run, input.signal)
+  input.signal?.throwIfAborted()
+}
+
+async function submitStackMerge(
+  input: StackMergeInput,
+  run: StackHostCommand,
+  targetArg: string,
+): Promise<StackHostCommandResult> {
+  input.signal?.throwIfAborted()
+  const result = await run(
+    input.directory,
+    "gh",
+    ["stack", "merge", targetArg, "--yes", `--${input.mergeMethod}`],
+    input.signal,
+  )
+  input.signal?.throwIfAborted()
+  return result
+}
+
+async function observeSubmittedStackMerge(
+  input: StackMergeInput,
+  run: StackHostCommand,
+): Promise<StackSnapshot> {
+  const after = await observeStack(
+    { ...input, expected: { ...input.expected, stackNumber: input.stackNumber } },
+    run,
+    input.signal,
+  )
+  input.signal?.throwIfAborted()
+  if (after.status === "unavailable")
+    fail("Merge was submitted but GitHub confirmation failed; do not retry automatically")
+  return after.snapshot
+}
+
+export async function mergeStack(
+  input: StackMergeInput,
+  command?: StackHostCommand,
+): Promise<StackSnapshot | undefined> {
+  const run = command ?? boundDefaultCommand(input.repository)
+  const expected = { ...input.expected, stackNumber: input.stackNumber }
+  const before = await mergePreflight(input, run, expected)
+  if (input.expectedTrunk !== undefined && before.trunk !== input.expectedTrunk)
     fail(
-      `The stack destination changed from ${input.expectedTrunk} to ${before.snapshot.trunk}; select the destination again before merging`,
+      `The stack destination changed from ${input.expectedTrunk} to ${before.trunk}; select the destination again before merging`,
     )
   const target = input.targetPullRequest
   const targetIndex =
     target === undefined
-      ? before.snapshot.members.length - 1
-      : before.snapshot.members.findIndex((member) => member.number === target)
+      ? before.members.length - 1
+      : before.members.findIndex((member) => member.number === target)
   if (targetIndex < 0) fail("The requested merge pull request is not in the recorded stack")
   const recordedTargetIndex =
     target === undefined
@@ -586,52 +636,29 @@ export async function mergeStack(
   )
     fail("Each selected merge member requires its recorded branch and head")
   assertStackTarget(
-    { ...before.snapshot, members: before.snapshot.members.slice(0, targetIndex + 1) },
+    { ...before, members: before.members.slice(0, targetIndex + 1) },
     selectedExpected,
   )
-  const targetMember = before.snapshot.members[targetIndex]!
+  const targetMember = before.members[targetIndex]!
   if (
     targetMember.state !== "OPEN" ||
-    before.snapshot.members
+    before.members
       .slice(0, targetIndex + 1)
       .some((member) => member.state !== "MERGED" && (member.state !== "OPEN" || member.draft))
   )
     fail("The requested merge prefix contains a draft or closed unmerged pull request")
   let previousOpenBranch: string | undefined
-  for (const member of before.snapshot.members.slice(0, targetIndex + 1)) {
+  for (const member of before.members.slice(0, targetIndex + 1)) {
     if (member.state === "MERGED") continue
-    const expectedBase = previousOpenBranch ?? before.snapshot.trunk
+    const expectedBase = previousOpenBranch ?? before.trunk
     if (member.base !== expectedBase)
       fail("The requested merge span contains a pull request retargeted outside the stack")
     previousOpenBranch = member.branch
   }
-  await assertNoStackNumberCollision(
-    input,
-    before.snapshot.repository,
-    targetMember.number,
-    run,
-    input.signal,
-  )
-  input.signal?.throwIfAborted()
+  await assertMergeTargetIsUnambiguous(input, before, targetMember, run)
   const targetArg = String(targetMember.number)
   input.beforeSubmit?.()
-  input.signal?.throwIfAborted()
-  const result = await run(
-    input.directory,
-    "gh",
-    ["stack", "merge", targetArg, "--yes", `--${input.mergeMethod}`],
-    input.signal,
-  )
-  input.signal?.throwIfAborted()
+  const result = await submitStackMerge(input, run, targetArg)
   if (result.code !== 0) fail(result.stderr || "gh stack merge failed")
-  const after = await observeStack(
-    { ...input, expected: { stackNumber: input.stackNumber } },
-    run,
-    input.signal,
-  )
-  input.signal?.throwIfAborted()
-  if (after.status === "unavailable") {
-    fail("Merge was submitted but GitHub confirmation failed; do not retry automatically")
-  }
-  return after.snapshot
+  return observeSubmittedStackMerge(input, run)
 }

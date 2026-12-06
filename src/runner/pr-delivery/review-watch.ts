@@ -912,6 +912,88 @@ function reviewActionLease(
   return { signal, assertCurrent, dispose: () => clearTimeout(timeout) }
 }
 
+function currentFeedbackWatchIn(
+  db: Database,
+  project: string,
+  action: PrReviewAction,
+  owner: string,
+  leaseUntil: number,
+  now: number,
+) {
+  if (!reviewActionClaimCurrentIn(db, action, owner, leaseUntil, now)) return
+  const watch = readReviewWatchIn(db, project, action.targetID)
+  return watch?.state === "feedback" && watch.actionID === action.id && watch.head === action.head
+    ? watch
+    : undefined
+}
+
+function feedbackDecisionReason(
+  action: PrReviewAction,
+  watch: PrReviewWatch,
+  cutoff: number | null,
+  canJudge: boolean,
+) {
+  if (action.bypassReason) return action.bypassReason
+  if (watch.unresolvedThreads) return "unresolved-thread"
+  if (watch.reviewDecision === "CHANGES_REQUESTED") return "changes-requested"
+  if (cutoff === null) return "disabled"
+  return canJudge ? "interrupted" : "unavailable"
+}
+
+function resumeInterruptedDecisionIn(
+  db: Database,
+  action: PrReviewAction,
+  cutoff: number | null,
+  reason: string,
+): boolean {
+  const decision = db
+    .query<{ cutoff: number | null; decision: string; reason: string }, [string]>(
+      "SELECT cutoff,decision,reason FROM runner_pr_comment_decisions WHERE action_id=?",
+    )
+    .get(action.id)
+  if (decision?.decision !== "wake" || decision.reason !== "interrupted") return false
+  if (reason === "interrupted" && cutoff !== null && decision.cutoff === cutoff) return true
+  db.query(
+    "UPDATE runner_pr_comment_decisions SET decision='wake',reason=? WHERE action_id=? AND decision='wake' AND reason='interrupted'",
+  ).run(reason === "interrupted" ? "policy-or-review-changed" : reason, action.id)
+  return false
+}
+
+function prepareFeedbackDecisionIn(
+  db: Database,
+  project: string,
+  action: PrReviewAction,
+  owner: string,
+  leaseUntil: number,
+  now: number,
+  canJudge: boolean,
+): { cutoff: number } | undefined {
+  const watch = currentFeedbackWatchIn(db, project, action, owner, leaseUntil, now)
+  if (!watch) return
+  const configuredCutoff = repositoryReviewIn(db, project).commentSkipConfidence
+  const cutoff = configuredCutoff === undefined ? defaultCommentSkipConfidence : configuredCutoff
+  const reason = feedbackDecisionReason(action, watch, cutoff, canJudge)
+  db.query(
+    `INSERT OR IGNORE INTO runner_pr_comment_decisions(action_id,project_directory,target_id,repository,pr,head,created_at,cutoff,items,brief,decision,reason)
+     SELECT ?,project_directory,target_id,repository,?,?,?,?,?,?,'wake',? FROM runner_pr_deliveries WHERE project_directory=? AND target_id=? AND reviewed_head=current_head AND reviewed_head=?`,
+  ).run(
+    action.id,
+    action.pullRequestNumber,
+    action.head,
+    now,
+    cutoff,
+    JSON.stringify(watch.items),
+    action.brief,
+    reason,
+    project,
+    action.targetID,
+    action.head,
+  )
+  const resume = resumeInterruptedDecisionIn(db, action, cutoff, reason)
+  if (!resume || cutoff === null) return
+  return { cutoff }
+}
+
 async function triageFeedback(
   repository: TaskRepository,
   action: PrReviewAction,
@@ -926,58 +1008,19 @@ async function triageFeedback(
     const setting = repositoryReviewIn(db, project).commentSkipConfidence
     return setting === undefined ? defaultCommentSkipConfidence : setting
   }
-  const currentWatch = (db: Database) => {
-    if (!reviewActionClaimCurrentIn(db, action, owner, leaseUntil, now())) return
-    const watch = readReviewWatchIn(db, project, action.targetID)
-    return watch?.state === "feedback" && watch.actionID === action.id && watch.head === action.head
-      ? watch
-      : undefined
-  }
-  const pending = repository.atomic((db) => {
-    const watch = currentWatch(db)
-    if (!watch) return
-    const cutoff = limits(db)
-    const reason =
-      action.bypassReason ??
-      (watch.unresolvedThreads
-        ? "unresolved-thread"
-        : watch.reviewDecision === "CHANGES_REQUESTED"
-          ? "changes-requested"
-          : cutoff === null
-            ? "disabled"
-            : !judge || !action.commentBatch
-              ? "unavailable"
-              : "interrupted")
-    db.query(
-      `INSERT OR IGNORE INTO runner_pr_comment_decisions(action_id,project_directory,target_id,repository,pr,head,created_at,cutoff,items,brief,decision,reason)
-      SELECT ?,project_directory,target_id,repository,?,?,?,?,?,?,'wake',? FROM runner_pr_deliveries WHERE project_directory=? AND target_id=? AND reviewed_head=current_head AND reviewed_head=?`,
-    ).run(
-      action.id,
-      action.pullRequestNumber,
-      action.head,
-      now(),
-      cutoff,
-      JSON.stringify(watch.items),
-      action.brief,
-      reason,
+  const currentWatch = (db: Database) =>
+    currentFeedbackWatchIn(db, project, action, owner, leaseUntil, now())
+  const pending = repository.atomic((db) =>
+    prepareFeedbackDecisionIn(
+      db,
       project,
-      action.targetID,
-      action.head,
-    )
-    const decision = db
-      .query<{ cutoff: number | null; decision: string; reason: string }, [string]>(
-        "SELECT cutoff,decision,reason FROM runner_pr_comment_decisions WHERE action_id=?",
-      )
-      .get(action.id)
-    if (decision?.decision !== "wake" || decision.reason !== "interrupted") return
-    if (reason !== "interrupted" || cutoff === null || decision.cutoff !== cutoff) {
-      db.query(
-        "UPDATE runner_pr_comment_decisions SET decision='wake',reason=? WHERE action_id=? AND decision='wake' AND reason='interrupted'",
-      ).run(reason === "interrupted" ? "policy-or-review-changed" : reason, action.id)
-      return
-    }
-    return { cutoff }
-  })
+      action,
+      owner,
+      leaseUntil,
+      now(),
+      Boolean(judge && action.commentBatch),
+    ),
+  )
   if (!pending) return false
   if (!judge || !action.commentBatch) {
     repository.atomic((db) => {
@@ -1035,21 +1078,158 @@ async function triageFeedback(
   })
 }
 
+type ReviewActionClaim = {
+  id: string
+  action_json: string
+  disposition: string | null
+  attempts: number
+  lease_until: number
+}
+
+type ReviewActionDelivery = (
+  action: PrReviewAction,
+  signal: AbortSignal,
+  lease: PrReviewActionLease,
+) => Promise<"delivered" | "retry">
+type ReviewActionPreparation = (
+  action: PrReviewAction,
+  lease: PrReviewActionLease,
+) => Promise<"submitted" | "manual" | "retry" | void>
+
+function retryMalformedActionClaim(
+  repository: TaskRepository,
+  project: string,
+  claim: ReviewActionClaim,
+  owner: string,
+  now: () => number,
+) {
+  repository.atomic((db) =>
+    db
+      .query(
+        "UPDATE runner_pr_review_actions SET attempts=attempts+1,due_at=?,lease_until=NULL,lease_owner=NULL WHERE id=? AND project_directory=? AND lease_owner=? AND lease_until=? AND lease_until>?",
+      )
+      .run(now() + 60_000, claim.id, project, owner, claim.lease_until, now()),
+  )
+}
+
+async function prepareMergeAction(
+  repository: TaskRepository,
+  action: PrReviewAction,
+  claim: ReviewActionClaim,
+  owner: string,
+  lease: PrReviewActionLease,
+  now: () => number,
+  shutdown: AbortSignal,
+  prepare: ReviewActionPreparation,
+): Promise<"submitted" | "manual" | "retry" | void> {
+  let preparation: "submitted" | "manual" | "retry" | void
+  try {
+    lease.assertCurrent()
+    preparation = await prepare(action, lease)
+    lease.assertCurrent()
+  } catch (error) {
+    shutdown.throwIfAborted()
+    lease.signal.throwIfAborted()
+    preparation = "retry"
+    action.brief = "Automatic merge could not be confirmed. " + String(error).slice(0, 400)
+  }
+  if (preparation === "retry" && claim.attempts >= 2) {
+    preparation = "manual"
+    action.brief =
+      "Automatic merge could not be confirmed after three attempts. Inspect the PR on GitHub before merging. " +
+      action.brief
+  }
+  if (preparation === "manual" || preparation === "submitted")
+    repository.atomic((db) => {
+      if (!reviewActionClaimCurrentIn(db, action, owner, claim.lease_until, now())) return
+      db.query(
+        "UPDATE runner_pr_review_actions SET disposition=?,action_json=? WHERE id=? AND lease_owner=? AND lease_until=? AND lease_until>?",
+      ).run(preparation, JSON.stringify(action), claim.id, owner, claim.lease_until, now())
+    })
+  return preparation
+}
+
+function finishReviewActionClaim(
+  repository: TaskRepository,
+  action: PrReviewAction,
+  claim: ReviewActionClaim,
+  owner: string,
+  now: () => number,
+  done: boolean,
+  lease: PrReviewActionLease & { dispose(): void },
+) {
+  try {
+    repository.atomic((db) => {
+      if (!reviewActionClaimCurrentIn(db, action, owner, claim.lease_until, now(), false)) return
+      db.query(
+        "UPDATE runner_pr_review_actions SET attempts=attempts+1,due_at=CASE WHEN due_at IS NULL THEN NULL ELSE ? END,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=? AND lease_until=? AND lease_until>?",
+      ).run(done ? null : now() + 60_000, claim.id, owner, claim.lease_until, now())
+    })
+  } finally {
+    lease.dispose()
+  }
+}
+
+async function deliverReviewActionClaim(
+  repository: TaskRepository,
+  action: PrReviewAction,
+  claim: ReviewActionClaim,
+  owner: string,
+  now: () => number,
+  signal: AbortSignal,
+  deliver: ReviewActionDelivery,
+  prepare?: ReviewActionPreparation,
+  judge?: CommentJudge,
+): Promise<void> {
+  let done = false
+  const lease = reviewActionLease(repository, action, owner, claim.lease_until, now, signal)
+  try {
+    lease.assertCurrent()
+    if (
+      action.kind === "feedback" &&
+      (await triageFeedback(repository, action, owner, claim.lease_until, now, lease, judge))
+    ) {
+      done = true
+      return
+    }
+    if (claim.disposition === "submitted") {
+      done = true
+      return
+    }
+    if (!claim.disposition && prepare && action.kind === "mergeReady") {
+      const preparation = await prepareMergeAction(
+        repository,
+        action,
+        claim,
+        owner,
+        lease,
+        now,
+        signal,
+        prepare,
+      )
+      if (preparation === "submitted") {
+        done = true
+        return
+      }
+      if (preparation === "retry") return
+    }
+    lease.assertCurrent()
+    done = (await deliver(action, lease.signal, lease)) === "delivered"
+  } catch {
+    signal.throwIfAborted()
+  } finally {
+    finishReviewActionClaim(repository, action, claim, owner, now, done, lease)
+  }
+}
+
 export async function deliverDueReviewActions(
   repository: TaskRepository,
   now: () => number,
   owner: string,
   leaseMs: number,
   signal: AbortSignal,
-  deliver: (
-    action: PrReviewAction,
-    signal: AbortSignal,
-    lease: PrReviewActionLease,
-  ) => Promise<"delivered" | "retry">,
-  beforeDeliver?: (
-    action: PrReviewAction,
-    lease: PrReviewActionLease,
-  ) => Promise<"submitted" | "manual" | "retry" | void>,
+  deliver: ReviewActionDelivery,
+  beforeDeliver?: ReviewActionPreparation,
   judge?: CommentJudge,
 ) {
   const project = repository.projectDirectory
@@ -1057,16 +1237,7 @@ export async function deliverDueReviewActions(
   const leaseUntil = claimedAt + leaseMs
   const claims = repository.atomic((db) =>
     db
-      .query<
-        {
-          id: string
-          action_json: string
-          disposition: string | null
-          attempts: number
-          lease_until: number
-        },
-        [string, number, string, number, number]
-      >(
+      .query<ReviewActionClaim, [string, number, string, number, number]>(
         `UPDATE runner_pr_review_actions SET lease_owner=?,lease_until=? WHERE id IN (
       SELECT a.id FROM runner_pr_review_actions a JOIN runner_pr_deliveries d USING(project_directory,target_id)
       WHERE a.project_directory=? AND a.due_at<=? AND coalesce(a.lease_until,0)<=? AND d.reason IS NULL
@@ -1076,78 +1247,24 @@ export async function deliverDueReviewActions(
       .all(owner, leaseUntil, project, claimedAt, claimedAt),
   )
   for (const claim of claims) {
-    let done = false
     let action: PrReviewAction
     try {
       action = JSON.parse(claim.action_json) as PrReviewAction
       if (!action.projectDirectory) action.projectDirectory = project
     } catch {
-      repository.atomic((db) =>
-        db
-          .query(
-            "UPDATE runner_pr_review_actions SET attempts=attempts+1,due_at=?,lease_until=NULL,lease_owner=NULL WHERE id=? AND project_directory=? AND lease_owner=? AND lease_until=? AND lease_until>?",
-          )
-          .run(now() + 60_000, claim.id, project, owner, claim.lease_until, now()),
-      )
+      retryMalformedActionClaim(repository, project, claim, owner, now)
       continue
     }
-    const lease = reviewActionLease(repository, action, owner, claim.lease_until, now, signal)
-    try {
-      lease.assertCurrent()
-      if (
-        action.kind === "feedback" &&
-        (await triageFeedback(repository, action, owner, claim.lease_until, now, lease, judge))
-      ) {
-        done = true
-        continue
-      }
-      if (claim.disposition === "submitted") {
-        done = true
-        continue
-      }
-      if (!claim.disposition && beforeDeliver && action.kind === "mergeReady") {
-        let preparation
-        try {
-          lease.assertCurrent()
-          preparation = await beforeDeliver(action, lease)
-          lease.assertCurrent()
-        } catch (error) {
-          signal.throwIfAborted()
-          lease.signal.throwIfAborted()
-          preparation = "retry"
-          action.brief = "Automatic merge could not be confirmed. " + String(error).slice(0, 400)
-        }
-        if (preparation === "retry" && claim.attempts >= 2) {
-          preparation = "manual"
-          action.brief =
-            "Automatic merge could not be confirmed after three attempts. Inspect the PR on GitHub before merging. " +
-            action.brief
-        }
-        if (preparation === "manual" || preparation === "submitted")
-          repository.atomic((db) => {
-            if (!reviewActionClaimCurrentIn(db, action, owner, claim.lease_until, now())) return
-            db.query(
-              "UPDATE runner_pr_review_actions SET disposition=?,action_json=? WHERE id=? AND lease_owner=? AND lease_until=? AND lease_until>?",
-            ).run(preparation, JSON.stringify(action), claim.id, owner, claim.lease_until, now())
-          })
-        if (preparation === "submitted") {
-          done = true
-          continue
-        }
-        if (preparation === "retry") continue
-      }
-      lease.assertCurrent()
-      done = (await deliver(action, lease.signal, lease)) === "delivered"
-    } catch {
-      signal.throwIfAborted()
-    } finally {
-      repository.atomic((db) => {
-        if (!reviewActionClaimCurrentIn(db, action, owner, claim.lease_until, now(), false)) return
-        db.query(
-          "UPDATE runner_pr_review_actions SET attempts=attempts+1,due_at=CASE WHEN due_at IS NULL THEN NULL ELSE ? END,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=? AND lease_until=? AND lease_until>?",
-        ).run(done ? null : now() + 60_000, claim.id, owner, claim.lease_until, now())
-      })
-      lease.dispose()
-    }
+    await deliverReviewActionClaim(
+      repository,
+      action,
+      claim,
+      owner,
+      now,
+      signal,
+      deliver,
+      beforeDeliver,
+      judge,
+    )
   }
 }

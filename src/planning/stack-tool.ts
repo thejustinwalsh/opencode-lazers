@@ -338,7 +338,6 @@ export class StackControls {
     let watch = initialWatch
     const claimID = crypto.randomUUID()
     let submitted = false
-    let requestedMerge: StackMergeResult | undefined
     try {
       if (input.action === "replan") {
         if (!membership) throw new Error("The PR membership is unavailable")
@@ -513,29 +512,14 @@ export class StackControls {
         }
       const selectedTrunk = watch.selectedTrunk
       if (this.reconcileTaskPR) {
-        for (const member of current.snapshot.members.filter((candidate) =>
-          approved.some((selected) => selected.number === candidate.number),
-        )) {
-          if (member.state === "MERGED") continue
-          const memberTargetID = this.targetIDForPullRequest(target.repository, member.number)
-          if (!memberTargetID)
-            return {
-              status: "unavailable",
-              reason: `PR #${member.number} has no enrolled task target to reconcile before merge.`,
-            }
-          const row = await this.reconcileTaskPR(memberTargetID, signal)
-          actionLease?.assertCurrent()
-          if (
-            row.state !== "stacked" ||
-            row.currentHead !== member.head ||
-            row.currentBaseBranch !== member.base ||
-            (member.baseHead !== undefined && row.currentBaseRevision !== member.baseHead)
-          )
-            return {
-              status: "unavailable",
-              reason: `PR #${member.number} changed during pre-merge reconciliation. Re-inspect the stack.`,
-            }
-        }
+        const reconciliationIssue = await this.reconcileSelectedMergeMembers(
+          target.repository,
+          current.snapshot.members,
+          approved,
+          signal,
+          actionLease,
+        )
+        if (reconciliationIssue) return { status: "unavailable", reason: reconciliationIssue }
       }
       if (this.reviewGate) {
         const review = await this.reviewGate({
@@ -589,20 +573,15 @@ export class StackControls {
         null,
       )
       submitted = false
-      requestedMerge = {
+      const merge: StackMergeResult = {
         targetID: target.id,
         selection,
         status: "started",
         ...(merged ? { snapshot: merged } : {}),
       }
-      await this.reconcileTaskPR?.(target.id, signal)
-      actionLease?.assertCurrent()
-      return {
-        status: "merge-requested",
-        merge: requestedMerge,
-      }
+      await this.reconcileSubmittedMerge(target.id, signal, actionLease)
+      return { status: "merge-requested", merge }
     } catch (error) {
-      if (requestedMerge) return { status: "merge-requested", merge: requestedMerge }
       let reason = error instanceof Error ? error.message : String(error)
       if (submitted)
         this.watches.finishMerge(
@@ -640,6 +619,44 @@ export class StackControls {
           )
           .get(this.repository.projectDirectory, repository, number)?.targetID,
     )
+  }
+
+  private async reconcileSelectedMergeMembers(
+    repository: string,
+    currentMembers: StackSnapshot["members"],
+    approved: NonNullable<StackWatchRow["selectedMembers"]>,
+    signal?: AbortSignal,
+    actionLease?: PrReviewActionLease,
+  ): Promise<string | undefined> {
+    for (const member of currentMembers) {
+      if (!approved.some((selected) => selected.number === member.number)) continue
+      if (member.state === "MERGED") continue
+      const memberTargetID = this.targetIDForPullRequest(repository, member.number)
+      if (!memberTargetID)
+        return `PR #${member.number} has no enrolled task target to reconcile before merge.`
+      const row = await this.reconcileTaskPR!(memberTargetID, signal)
+      actionLease?.assertCurrent()
+      if (
+        row.state !== "stacked" ||
+        row.currentHead !== member.head ||
+        row.currentBaseBranch !== member.base ||
+        (member.baseHead !== undefined && row.currentBaseRevision !== member.baseHead)
+      )
+        return `PR #${member.number} changed during pre-merge reconciliation. Re-inspect the stack.`
+    }
+  }
+
+  private async reconcileSubmittedMerge(
+    targetID: string,
+    signal?: AbortSignal,
+    actionLease?: PrReviewActionLease,
+  ): Promise<void> {
+    try {
+      await this.reconcileTaskPR?.(targetID, signal)
+      actionLease?.assertCurrent()
+    } catch {
+      // The submitted merge remains recorded for the stack watcher to reconcile.
+    }
   }
 
   private view(
