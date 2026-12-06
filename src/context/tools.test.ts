@@ -134,25 +134,28 @@ async function submit(f: Fixture, key = "one-fetch", reference = "README.md:1") 
 }
 
 /** A real plan over the task, with one attempt per named worker session. */
-function plan(f: Fixture, taskID: string, ...sessions: string[]) {
+function plan(f: Fixture, ...assignments: [string, string][]) {
   const runner = new RunnerStore(f.repository)
+  const taskIDs = assignments.map(([taskID]) => taskID)
   const { planID } = runner.submit(
     {
-      requestID: `plan-${taskID}`,
+      requestID: `plan-${taskIDs[0]}`,
       objective: "Map delivery.",
       baseCommit: "a".repeat(40),
-      nodes: [{ taskID, revision: 1 }],
+      nodes: taskIDs.map((taskID) => ({ taskID, revision: 1 })),
       dependencies: [],
-      integrationOrder: [taskID],
+      integrationOrder: taskIDs,
       verification: validProposal().verification,
       acceptance: validProposal().acceptance,
     },
     "architect",
   )
-  runner.move(planID, taskID, "READY")
-  runner.move(planID, taskID, "DISPATCH")
+  for (const taskID of taskIDs) {
+    runner.move(planID, taskID, "READY")
+    runner.move(planID, taskID, "DISPATCH")
+  }
   f.repository.atomic((db) => {
-    sessions.forEach((session, index) =>
+    assignments.forEach(([taskID, session]) =>
       db
         .query(
           `INSERT INTO runner_attempts(id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,started_at)
@@ -162,7 +165,7 @@ function plan(f: Fixture, taskID: string, ...sessions: string[]) {
           crypto.randomUUID(),
           planID,
           taskID,
-          index + 1,
+          1,
           session,
           `${session}-m`,
           "/",
@@ -188,7 +191,7 @@ const sessionOf = (value: string) =>
 test("one canonical worker fetch delivers task, the plan's map, then the named source read live", async () => {
   const f = await setup()
   const taskID = await submit(f)
-  const planID = plan(f, taskID, "worker-1")
+  const planID = plan(f, [taskID, "worker-1"])
   f.assertions.length = 0
   writeFileSync(join(f.root, "README.md"), "live checkout text")
   const result = await fetchAs(f, taskID, "worker-1")
@@ -226,13 +229,14 @@ test("every worker of a plan gets the same map bytes; a new plan gets a fresh on
   const f = await setup()
   const taskID = await submit(f)
   const otherID = await submit(f, "second")
-  plan(f, taskID, "worker-a", "worker-b")
-  plan(f, otherID, "worker-c")
+  const sibling = await submit(f, "sibling")
+  plan(f, [taskID, "worker-a"], [sibling, "worker-b"])
+  plan(f, [otherID, "worker-c"])
   const block = (text: string) =>
     text.slice(text.indexOf("## Repository map"), text.indexOf("## Source context"))
   const first = block(String((await fetchAs(f, taskID, "worker-a")).output))
   writeFileSync(join(f.root, "src", "added.ts"), "export const added = 1\n")
-  const second = block(String((await fetchAs(f, taskID, "worker-b")).output))
+  const second = block(String((await fetchAs(f, sibling, "worker-b")).output))
   const next = block(String((await fetchAs(f, otherID, "worker-c")).output))
   expect(second).toBe(first)
   expect(first).not.toContain("src/added.ts")
@@ -251,12 +255,12 @@ test("every worker of a plan gets the same map bytes; a new plan gets a fresh on
 test("named code files arrive as outlines, cited line ranges as exact lines", async () => {
   const f = await setup()
   const outline = await submit(f, "outline", "src/feature.ts")
-  plan(f, outline, "worker-o")
+  plan(f, [outline, "worker-o"])
   const text = String((await fetchAs(f, outline, "worker-o")).output)
   expect(text).toContain("### src/feature.ts (outline)")
   expect(text).toContain("export function run")
   const ranged = await submit(f, "ranged", "src/feature.ts:2")
-  plan(f, ranged, "worker-r")
+  plan(f, [ranged, "worker-r"])
   const rangedText = String((await fetchAs(f, ranged, "worker-r")).output)
   expect(rangedText).toContain("[Lines 2-2]\nexport type Options = {}")
   expect(rangedText).not.toContain("export function run() {}")
