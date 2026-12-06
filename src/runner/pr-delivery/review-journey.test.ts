@@ -1,85 +1,32 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
-import { join } from "node:path"
-import { tmpdir } from "node:os"
+import { fixture, useRuntimeFixtureCleanup } from "../runtime.fixture.ts"
+import { RunnerStore } from "../store.ts"
+import { deliverReviewAction } from "./review-action-delivery.ts"
 import type { FeedbackResponses } from "./feedback-responses.ts"
 import { projectsOperations } from "../../projects/rpc.ts"
 import { registerProject } from "../../project-key.ts"
 import { setProjectSetting, setGlobalSetting } from "../../projects/settings.ts"
 import { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
-import { installPublication } from "../publication/store.ts"
+import { enrollPullRequest } from "./review-enrollment.ts"
+import { installPublication, PublicationStore } from "../publication/store.ts"
 import { PrDeliveryService } from "./service.ts"
 import { acknowledgePrFeedback, type PrReviewAction } from "./review-watch.ts"
-import { installPrDelivery, type PrDeliveryObservation } from "./store.ts"
-import type { GithubReviewFacts } from "./github-review.ts"
+import { installPrDelivery } from "./store.ts"
 import type { PrDeliveryHost } from "./host.ts"
 
-const head = (digit: string) => digit.repeat(40)
+import { factsFor, head, observation, review } from "./review.fixture.ts"
 
-function factsFor(revision: string, overrides: Partial<GithubReviewFacts> = {}): GithubReviewFacts {
-  return {
-    head: revision,
-    authorLogin: "owner",
-    decision: null,
-    mergeable: "MERGEABLE",
-    mergeStateStatus: "CLEAN",
-    autoMergeAllowed: true,
-    autoMergeEnabled: false,
-    requestedUsers: [],
-    requestedTeams: [],
-    requestedBots: [],
-    reviews: [],
-    threads: [],
-    comments: [],
-    checks: [],
-    complete: true,
-    ...overrides,
-  }
-}
-
-function review(id: number, author: string, state: string, revision: string, body = "") {
-  return {
-    id,
-    author,
-    authorType: author === "patch-review" ? ("Bot" as const) : ("User" as const),
-    state,
-    body,
-    submittedAt: "2026-12-05T00:00:00Z",
-    updatedAt: "2026-12-05T00:00:00Z",
-    commit: revision,
-  }
-}
-
-function observation(
-  revision: string,
-  reviewFacts: GithubReviewFacts,
-  state: "OPEN" | "MERGED" = "OPEN",
-): PrDeliveryObservation {
-  return {
-    repository: "github.com/acme/review",
-    pullRequestNumber: 73,
-    pullRequestURL: "https://github.com/acme/review/pull/73",
-    branch: "feature/review",
-    head: revision,
-    base: "main",
-    baseRevision: head("b"),
-    defaultBranch: "main",
-    state,
-    draft: false,
-    mergedAt: state === "MERGED" ? "2026-12-05T01:00:00Z" : null,
-    mergeCommit: state === "MERGED" ? head("e") : null,
-    stackStatus: "standalone",
-    authoritative: true,
-    review: reviewFacts,
-  }
-}
+useRuntimeFixtureCleanup()
 
 test("PR Watch survives restart, delivers each current action once, and closes after merge", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "lazers-review-journey-"))
-  const database = join(directory, "tasks.sqlite")
+  const f = fixture()
+  const directory = f.root,
+    database = f.repository.path
+  f.sessions.set("other-architect", { ...f.sessions.get("owner")!, id: "other-architect" })
+  await f.runtime.stop()
   const targetID = crypto.randomUUID()
-  const taskID = crypto.randomUUID()
+  const taskID = f.tasks[0]!.id
   const reviewed = head("a")
   let now = 1_000
   let remote = observation(
@@ -98,10 +45,45 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       ],
     }),
   )
+  remote.draft = true
+  const promotions: string[] = []
   const delivered: PrReviewAction[] = []
   const wakes: number[] = []
   const retries: string[] = []
   const host: PrDeliveryHost = {
+    enrollPullRequest(input, signal) {
+      return enrollPullRequest(
+        input,
+        async (_dir, _exe, args) => {
+          if (args[0] === "pr" && args[1] === "ready") {
+            promotions.push(remote.head!)
+            remote = { ...remote, draft: false }
+            throw new Error("Lost response to gh pr ready")
+          }
+          if (args[0] === "pr" && args[1] === "checks") {
+            const checks = remote.review!.checks.map((c) => ({
+              name: c.name,
+              state: c.conclusion ?? c.status,
+            }))
+            return { code: 0, stdout: JSON.stringify(checks), stderr: "" }
+          }
+          if (args[0] !== "api" || !args.includes("repos/acme/review/pulls/73"))
+            throw Error("Unexpected gh invocation: " + args.join(" "))
+          return {
+            code: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              number: 73,
+              state: "open",
+              draft: remote.draft,
+              head: { sha: remote.head },
+              base: { ref: remote.base, sha: remote.baseRevision },
+            }),
+          }
+        },
+        signal,
+      )
+    },
     async retryTestJob(_input, _head, job) {
       retries.push(job.jobID)
     },
@@ -113,8 +95,9 @@ test("PR Watch survives restart, delivers each current action once, and closes a
   let autoAttempts = 0
   let holdNotification = true
   const judged: string[][] = []
-  const start = (repository: TaskRepository) =>
-    new PrDeliveryService({
+  const start = (repository: TaskRepository) => {
+    const store = new RunnerStore(repository)
+    return new PrDeliveryService({
       repository,
       directory,
       host,
@@ -131,13 +114,28 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         autoAttempts++
         throw Error("Merge queue unavailable")
       },
-      deliverReviewAction: async (action) => {
+      deliverReviewAction: async (action, signal) => {
         if (action.kind === "mergeReady" && holdNotification) return "retry"
-        delivered.push(action)
-        return "delivered"
+        const result = await deliverReviewAction(
+          {
+            directory,
+            projectID: "project",
+            store,
+            host: f.host,
+            validArchitect: (session) =>
+              session?.projectID === "project" &&
+              session.agent === "architect" &&
+              !session.archived,
+          },
+          action,
+          signal,
+        )
+        if (result === "delivered") delivered.push(action)
+        return result
       },
     })
-  let repository = new TaskRepository(database, directory)
+  }
+  let repository = f.repository
   const { key } = await registerProject(repository, { directory, opencodeProjectID: "project" })
   setProjectSetting(repository, key, "repositoryReview", {
     requiredHumanApprovals: 2,
@@ -166,6 +164,8 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       "manual",
       "independent",
       JSON.stringify({
+        promoteDraft: true,
+        draftChecks: ["build"],
         requiredReviewers: [],
         requiredChecks: ["build"],
         requiredHumanApprovals: 0,
@@ -191,13 +191,46 @@ test("PR Watch survives restart, delivers each current action once, and closes a
   const tick = async (at = now) => {
     now = at
     await service.tick()
-    return service.store.read(directory, targetID)!
+    const row = service.store.read(directory, targetID)!
+    if (row.state === "merged") expect(row.nextWakeAt).toBeNull()
+    else expect(typeof row.nextWakeAt, "Unmerged task has a scheduled poll").toBe("number")
+    return row
   }
   try {
     let row = await tick()
     expect(row.state).toBe("standalone")
-    expect(delivered).toHaveLength(0)
+    expect(delivered).toEqual([])
 
+    expect(row.nextWakeAt).toBeGreaterThan(now)
+    const publication = new PublicationStore(repository)
+    publication.enqueue(
+      {
+        projectDirectory: directory,
+        taskID,
+        targetID,
+        remote: "github",
+        repository: remote.repository,
+        headBranch: remote.branch!,
+        baseBranch: "main",
+        reviewedCommit: reviewed,
+      },
+      now,
+    )
+    const build = remote.review!.checks[0]!
+    build.name = "build"
+    await tick(row.nextWakeAt!)
+    expect(promotions).toEqual([])
+    build.status = "COMPLETED"
+    build.conclusion = "SUCCESS"
+    await tick(now + 90_000)
+    expect(promotions).toEqual([reviewed])
+    await service.stop()
+    repository.close()
+    repository = new TaskRepository(database, directory)
+    service = start(repository)
+    row = await tick(now + 90_000)
+    expect(row.observation?.draft).toBe(false)
+    expect(promotions).toEqual([reviewed])
     expect(row.nextWakeAt).toBeGreaterThan(now)
     repository.atomic((db) => {
       db.exec(
@@ -238,7 +271,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       factsFor(reviewed, { requestedBots: ["patch-review"], checks: [passingBuild] }),
     )
     await tick(now + 4 * 60_000)
-    expect(delivered).toHaveLength(0)
+    expect(delivered).toEqual([])
     const visitorComment = {
       id: 90,
       author: "visitor",
@@ -319,13 +352,13 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       }),
     )
     row = await tick(now + 4 * 60_000)
-    expect(delivered).toHaveLength(0)
+    expect(delivered).toEqual([])
     expect(row.nextWakeAt).toBe(now + 60_000)
     await tick(now + 59_999)
-    expect(delivered).toHaveLength(0)
+    expect(delivered).toEqual([])
     remote.review!.comments.push({ ...visitorComment, id: 93, body: "One more question" })
     await tick(now + 1)
-    expect(delivered).toHaveLength(0)
+    expect(delivered).toEqual([])
     await service.stop()
     repository.close()
     repository = new TaskRepository(database, directory)
@@ -338,7 +371,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     })
     remote.review!.reviews.push(review(22, "Owner", "COMMENTED", reviewed, "My own review summary"))
     await tick(now + 59_999)
-    expect(delivered).toHaveLength(0)
+    expect(delivered).toEqual([])
     await tick(now + 1)
     expect(delivered).toHaveLength(1)
     expect(delivered[0]?.kind).toBe("feedback")
@@ -634,6 +667,15 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     await tick(now + 60_000)
     expect(autoAttempts).toBe(3)
     expect(delivered.at(-1)?.kind).toBe("mergeReady")
+    expect(f.notifications).toEqual(
+      delivered.map((action) =>
+        expect.objectContaining({
+          sessionID: "owner",
+          id: "msg_lazers_review_" + action.id,
+          resume: action.kind !== "humanReviewReady" && action.kind !== "mergeReady",
+        }),
+      ),
+    )
     const beforeMergeActions = delivered.length
     row = await tick()
     expect(delivered).toHaveLength(beforeMergeActions)
@@ -665,10 +707,10 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     remote = observation(reviewed, factsFor(reviewed), "MERGED")
     row = await service.reconcileTaskPR(targetID)
     expect(row.state).toBe("merged")
+    expect(row.nextWakeAt).toBeNull()
     expect(wakes.length).toBeGreaterThan(0)
   } finally {
     await service.stop()
     repository.close()
-    rmSync(directory, { recursive: true, force: true })
   }
 })

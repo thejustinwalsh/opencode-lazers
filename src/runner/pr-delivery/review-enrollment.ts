@@ -89,10 +89,23 @@ function reviewerKey(value: string): { kind: "user" | "team"; name: string } {
   return { kind: team ? "team" : "user", name: team ? value.slice(5) : value }
 }
 
+function activeReviewers(facts: PullRequestFacts) {
+  return new Set([
+    ...(facts.requested_reviewers ?? []).flatMap((reviewer) =>
+      reviewer.login ? [`user:${reviewer.login}`] : [],
+    ),
+    ...(facts.requested_teams ?? []).flatMap((team) => {
+      const name = team.slug ?? team.name
+      return name ? [`team:${name}`] : []
+    }),
+  ])
+}
+
 function assertFacts(value: unknown, expected: ReviewEnrollmentInput): PullRequestFacts {
   if (!value || typeof value !== "object")
     throw new Error("GitHub returned invalid pull request facts")
   const facts = value as PullRequestFacts
+  if (typeof facts.draft !== "boolean") throw new Error("GitHub returned invalid PR draft status")
   if (facts.number !== expected.pullRequestNumber || facts.state !== "open")
     throw new Error("The bound pull request is no longer open")
   if (facts.head?.sha !== expected.expectedHead)
@@ -179,14 +192,25 @@ export async function enrollPullRequest(
     }
   }
   if (canPromote && facts.draft) {
-    const result = await command(
-      input.directory,
-      "gh",
-      ["pr", "ready", String(input.pullRequestNumber), "--repo", repositoryName(input.repository)],
-      signal,
-    )
-    if (result.code !== 0)
-      throw new Error(result.stderr || "GitHub could not promote the pull request")
+    try {
+      const result = await command(
+        input.directory,
+        "gh",
+        [
+          "pr",
+          "ready",
+          String(input.pullRequestNumber),
+          "--repo",
+          repositoryName(input.repository),
+        ],
+        signal,
+      )
+      if (result.code !== 0)
+        throw new Error(result.stderr || "GitHub could not promote the pull request")
+    } catch (error) {
+      signal?.throwIfAborted()
+      if ((await readFacts()).draft) throw error
+    }
     promoted = true
   }
   if (facts.draft) {
@@ -211,15 +235,7 @@ export async function enrollPullRequest(
     reason: "The pull request became draft before reviewer enrollment",
   })
   if (facts.draft) return backToDraft()
-  const active = new Set([
-    ...(facts.requested_reviewers ?? []).flatMap((reviewer) =>
-      reviewer.login ? [`user:${reviewer.login}`] : [],
-    ),
-    ...(facts.requested_teams ?? []).flatMap((team) => {
-      const name = team.slug ?? team.name
-      return name ? [`team:${name}`] : []
-    }),
-  ])
+  const active = activeReviewers(facts)
   for (const reviewer of input.policy.reviewedReviewers ?? []) {
     const parsed = reviewerKey(reviewer)
     if (parsed.name) active.add(`${parsed.kind}:${parsed.name}`)
@@ -246,15 +262,7 @@ export async function enrollPullRequest(
   if (toRequest.size) {
     facts = await readFacts()
     if (facts.draft) return backToDraft()
-    const currentActive = new Set([
-      ...(facts.requested_reviewers ?? []).flatMap((reviewer) =>
-        reviewer.login ? [`user:${reviewer.login}`] : [],
-      ),
-      ...(facts.requested_teams ?? []).flatMap((team) => {
-        const name = team.slug ?? team.name
-        return name ? [`team:${name}`] : []
-      }),
-    ])
+    const currentActive = activeReviewers(facts)
     const users = (toRequest.get("user") ?? []).filter((name) => !currentActive.has(`user:${name}`))
     const teams = (toRequest.get("team") ?? []).filter((name) => !currentActive.has(`team:${name}`))
     const requested = [
@@ -263,21 +271,34 @@ export async function enrollPullRequest(
     ]
     if (requested.length) {
       requestedReviewers.push(...users, ...teams.map((name) => `team:${name}`))
-      const result = await command(
-        input.directory,
-        "gh",
-        [
-          "api",
-          "--hostname",
-          host,
-          "--method",
-          "POST",
-          `repos/${path}/pulls/${input.pullRequestNumber}/requested_reviewers`,
-          ...requested.flatMap((value) => ["-f", value]),
-        ],
-        signal,
-      )
-      if (result.code !== 0) throw new Error(result.stderr || "GitHub could not request reviewers")
+      try {
+        const result = await command(
+          input.directory,
+          "gh",
+          [
+            "api",
+            "--hostname",
+            host,
+            "--method",
+            "POST",
+            `repos/${path}/pulls/${input.pullRequestNumber}/requested_reviewers`,
+            ...requested.flatMap((value) => ["-f", value]),
+          ],
+          signal,
+        )
+        if (result.code !== 0)
+          throw new Error(result.stderr || "GitHub could not request reviewers")
+      } catch (error) {
+        signal?.throwIfAborted()
+        const observed = await readFacts()
+        if (observed.draft) return backToDraft()
+        const active = activeReviewers(observed)
+        if (
+          users.some((name) => !active.has("user:" + name)) ||
+          teams.some((name) => !active.has("team:" + name))
+        )
+          throw error
+      }
     }
   }
   return {

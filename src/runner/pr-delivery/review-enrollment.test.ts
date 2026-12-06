@@ -211,3 +211,68 @@ test("refuses a remote base revision that moved before enrollment", async () => 
   ).rejects.toThrow("base revision changed")
   expect(calls.some((call) => call.includes("POST"))).toBe(false)
 })
+
+test("a lost ready response can only be confirmed by the same open PR comparison", async () => {
+  for (const [name, change, failure] of [
+    ["still draft", {}, "response lost"],
+    ["closed", { state: "closed", draft: false }, "no longer open"],
+    ["head changed", { draft: false, head: { sha: "c".repeat(40) } }, "head changed"],
+    [
+      "base changed",
+      { draft: false, base: { ref: "main", sha: "c".repeat(40) } },
+      "base revision changed",
+    ],
+    ["missing draft state", { draft: null }, "invalid"],
+  ] as const) {
+    const calls: string[][] = []
+    const original = commandFor(true, calls)
+    let readyCalls = 0
+    const command: StackHostCommand = async (dir, exe, args, signal) => {
+      if (args.includes("ready")) {
+        readyCalls++
+        return { code: 1, stderr: "response lost", stdout: "" }
+      }
+      const result = await original(dir, exe, args, signal)
+      if (readyCalls)
+        return { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), ...change }) }
+      return result
+    }
+    await expect(
+      enrollPullRequest({ ...input, policy: { promoteDraft: true } }, command),
+    ).rejects.toThrow(failure)
+    expect(readyCalls, name).toBe(1)
+  }
+})
+
+test("a lost reviewer response retries only the missing assignment on the next poll", async () => {
+  for (const partial of [false, true]) {
+    const posts: string[][] = []
+    const command: StackHostCommand = async (dir, exe, args, signal) => {
+      if (args.includes("POST")) {
+        posts.push(
+          args.filter(
+            (arg) => arg.startsWith("reviewers[]=") || arg.startsWith("team_reviewers[]="),
+          ),
+        )
+        return { code: 1, stderr: "lost POST acknowledgement", stdout: "" }
+      }
+      const result = await commandFor(false, [])(dir, exe, args, signal)
+      const facts = JSON.parse(result.stdout)
+      if (posts.length) facts.requested_reviewers = [{ login: "alice" }]
+      if (posts.length > (partial ? 1 : 0)) facts.requested_teams = [{ slug: "platform" }]
+      return { ...result, stdout: JSON.stringify(facts) }
+    }
+    const run = () =>
+      enrollPullRequest({ ...input, policy: { reviewers: ["alice", "team:platform"] } }, command)
+    if (partial) await expect(run()).rejects.toThrow("lost POST acknowledgement")
+    expect((await run()).requestedReviewers).toEqual(
+      partial ? ["team:platform"] : ["alice", "team:platform"],
+    )
+    expect((await run()).requestedReviewers).toEqual([])
+    expect(posts).toEqual(
+      partial
+        ? [["reviewers[]=alice", "team_reviewers[]=platform"], ["team_reviewers[]=platform"]]
+        : [["reviewers[]=alice", "team_reviewers[]=platform"]],
+    )
+  }
+})
