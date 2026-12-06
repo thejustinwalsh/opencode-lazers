@@ -12,6 +12,7 @@ export type TasksLayout = {
   itemHeights: Record<string, number>
   /** Height of the whole panel; 0 leaves the list/inspector split at its default share. */
   paneHeight: number
+  deferScrollEvent?: boolean
 }
 
 const defaultTasksLayout: TasksLayout = {
@@ -71,13 +72,23 @@ export function installTasksLayout(dom: Window, overrides: Partial<TasksLayout> 
     },
   })
   // The browser clamps and announces programmatic scrolls; Happy DOM only stores scrollTop.
+  const pendingScroll = new WeakSet<HTMLElement>()
   override(proto, "scrollTo", {
     writable: true,
     value(this: HTMLElement, options?: ScrollToOptions | number) {
       if (!isList(this)) return
       const top = typeof options === "number" ? options : (options?.top ?? this.scrollTop)
+      const previous = this.scrollTop
       this.scrollTop = Math.max(0, Math.min(top, this.scrollHeight - this.clientHeight))
-      this.dispatchEvent(new dom.window.Event("scroll") as unknown as Event)
+      const notify = () => this.dispatchEvent(new dom.window.Event("scroll") as unknown as Event)
+      if (!layout.deferScrollEvent) notify()
+      else if (previous !== this.scrollTop && !pendingScroll.has(this)) {
+        pendingScroll.add(this)
+        dom.window.requestAnimationFrame(() => {
+          pendingScroll.delete(this)
+          if (this.isConnected) notify()
+        })
+      }
     },
   })
   // Browsers report an element's size when it starts being observed; Happy DOM never does.

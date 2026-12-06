@@ -302,6 +302,7 @@ function sharedDom() {
     viewportHeight: 320,
     headHeight: 0,
     itemHeights: { task: ROW, loader: ROW },
+    deferScrollEvent: true,
   })
   const previous = new Map<string, PropertyDescriptor | undefined>()
   for (const name of globalNames) {
@@ -1221,6 +1222,7 @@ test("the state menu marks the current chip and shows the stored counts", async 
 
 test("the list remembers the first row in view and reopens around it", async () => {
   const open = "retired=0 AND bucket IN ('running','queued','paused','blocked','open')"
+  const order = storedOrder(open)
   let remembered: string | undefined
   await withPanel(async (h) => {
     await until(() => h.topLevel().length > 0)
@@ -1229,18 +1231,32 @@ test("the list remembers the first row in view and reopens around it", async () 
       await settle(30)
       const stored = (h.taskStore.value as { projects: Record<string, { anchorTaskID?: string }> })
         .projects[PROJECT]!.anchorTaskID
-      if (stored && storedOrder(open).indexOf(stored) > 40) remembered = stored
+      if (stored && order.indexOf(stored) > 40) remembered = stored
     }
     expect(remembered).toBeDefined()
   })
+  const selectedID = order[order.indexOf(remembered!) + 20]!
   await withPanel(
     async (h) => {
       await until(() => Boolean(h.row(remembered!)))
+      await settle()
       expect(h.slides).toHaveLength(0)
-      expect(h.row(storedOrder(open)[0]!)).toBeNull()
-      expect(h.list().scrollTop).toBeGreaterThanOrEqual(0)
+      expect(h.row(order[0]!)).toBeNull()
+      expect(h.row(remembered!)).not.toBeNull()
+      expect(Math.abs(h.rowTop(remembered!))).toBeLessThan(2)
     },
-    { view: { anchorTaskID: remembered } },
+    { view: { anchorTaskID: remembered, selectedID } },
+  )
+  // An explicit link to the already-selected task takes precedence over the saved viewport.
+  await withPanel(
+    async (h) => {
+      await until(() => !h.taskStore.value.projects[PROJECT]?.revealTaskID)
+      await settle()
+      expect(h.dom.document.activeElement as unknown as HTMLElement).toBe(h.row(selectedID)!)
+      expect(h.rowTop(selectedID)).toBeGreaterThanOrEqual(0)
+      expect(h.rowTop(selectedID) + ROW).toBeLessThanOrEqual(h.list().clientHeight)
+    },
+    { view: { anchorTaskID: remembered, selectedID, revealTaskID: selectedID } },
   )
   // A task the chip does not list cannot anchor: the list opens at its head.
   await withPanel(

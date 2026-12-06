@@ -835,6 +835,7 @@ export function TasksSurface(props: {
       else next.delete(key)
       return next
     })
+  const [anchoredList, setAnchoredList] = createSignal("")
   let handledReveal = ""
   createEffect(() => {
     const taskID = prefs().revealTaskID ?? ""
@@ -843,7 +844,9 @@ export function TasksSurface(props: {
       handledReveal = ""
       return
     }
-    if (!value || !taskList()?.loaded() || handledReveal === taskID) return
+    // A link takes precedence over the saved viewport, so reveal it after restoration.
+    if (!value || anchoredList() !== listKey() || !taskList()?.loaded() || handledReveal === taskID)
+      return
     handledReveal = taskID
     save({ revealTaskID: "", open: true })
     if (value.selectedID === taskID) {
@@ -852,7 +855,6 @@ export function TasksSurface(props: {
     } else selectTask(taskID)
   })
   // A list starts at its top; a window slides, so a stored offset means nothing in a new one.
-  const [anchoredList, setAnchoredList] = createSignal("")
   createEffect(() => {
     const value = visible()
     const key = listKey()
@@ -1640,14 +1642,18 @@ export function TasksSurface(props: {
    * end, and the end row takes focus and selection once its frame lands.
    */
   const [edgeKey, setEdgeKey] = createSignal<"Home" | "End">()
-  createEffect(() => {
+  const reachedEdge = () => {
     const key = edgeKey()
     const list = taskList()
-    if (!key || !list) return
-    if ((key === "Home" ? list.before() : list.after()) !== 0) return
+    if (!key || !list?.loaded()) return
+    if ((key === "Home" ? list.before() : list.after()) === 0) return key
+  }
+  createEffect(() => {
+    const key = reachedEdge()
+    if (!key) return
     const tree = taskItems(items())
-    setEdgeKey(undefined)
     goTo(key === "Home" ? tree[0] : tree.at(-1))
+    setEdgeKey(undefined)
   })
   const rowKey = (
     event: KeyboardEvent & { currentTarget: HTMLDivElement; target: Element },
@@ -1826,7 +1832,11 @@ export function TasksSurface(props: {
     void virtualRows().length
     const count = items().length
     const range = virtualizer.range
-    if (!current?.loaded() || !range || anchoredList() !== listKey()) return
+    if (!current?.loaded() || !range || !list || anchoredList() !== listKey()) return
+    // Give a requested Home/End landing to keyboard navigation before sliding away from it.
+    if (reachedEdge()) return
+    // The browser applies a scroll write before the virtualizer receives the scroll event.
+    if (Math.abs(list.scrollTop - (virtualizer.scrollOffset ?? 0)) > 1) return
     if (current.after() !== 0 && count - 1 - range.endIndex < SLIDE_TRIGGER)
       current.slide(SLIDE_ROWS)
     else if (current.before() !== 0 && range.startIndex < SLIDE_TRIGGER) current.slide(-SLIDE_ROWS)
