@@ -1,3 +1,4 @@
+import { GambitStore } from "../gambits/store.ts"
 import { afterEach, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -644,7 +645,13 @@ test("setupStatus reports an active profile", async () => {
   })
   const withWorkspace = f.ops
   await withWorkspace.saveProfile({ key: f.key, profile: goodProfile, reason: "x" })
-  expect(await ops.setupStatus("s")).toMatchObject({ state: "active" })
+  expect(await ops.setupStatus("s")).toMatchObject({ state: "active", skillReviewDue: true })
+  new GambitStore(f.repository).saveSkillMap(0, [])
+  expect(await ops.setupStatus("s")).toMatchObject({ skillReviewDue: false })
+  f.repository.atomic((db) =>
+    db.query("UPDATE gambit_skill_maps SET reviewed_at=1 WHERE checkout=?").run(f.directory),
+  )
+  expect(await ops.setupStatus("s")).toMatchObject({ skillReviewDue: true })
 })
 
 test("saving a profile drops the stored source filter of every checkout, in one transaction", async () => {

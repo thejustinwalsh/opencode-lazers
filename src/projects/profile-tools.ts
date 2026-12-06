@@ -1,4 +1,6 @@
 import type { Plugin } from "@opencode/plugin/effect"
+import { GambitStore } from "../gambits/store.ts"
+import { eligibleCatalog, skillRules, validateRules } from "../gambits/skills/project-map.ts"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
 import { existsSync } from "node:fs"
@@ -77,7 +79,7 @@ const runningByProject = new WeakMap<TaskRepository, Set<RunningProof>>()
  * it afterwards in Settings. There is no approval step.
  */
 export function registerProfileTools(
-  ctx: Pick<Plugin.Context, "tool" | "permission" | "location">,
+  ctx: Pick<Plugin.Context, "tool" | "permission" | "location" | "skill">,
   repository: TaskRepository,
   deps: {
     workspace: ProofWorkspace
@@ -91,7 +93,7 @@ export function registerProfileTools(
     editor.add({
       name: "lz-project-profile",
       description:
-        "Show, diagnose or set this project's verification profile. Mode show returns the active profile and any running proof's current step and latest output. Mode doctor probes Git, gh, authentication and the selected repository in the OpenCode service environment, reporting local-only and retryable outcomes. Mode set validates the profile, proves its commands in a separate worktree and saves their results. Use proofTargets to prove a test command with a small sample. Mode guide returns the setup runbook. For set or agent-instructions, agentInstructions supplies project-specific defaults for unset agent supplements.",
+        "Show, diagnose or set this project's verification profile. Mode show returns the active profile and any running proof's current step and latest output. Mode doctor probes Git, gh, authentication and the selected repository in the OpenCode service environment, reporting local-only and retryable outcomes. Mode set validates the profile, proves its commands in a separate worktree and saves their results. Use proofTargets to prove a test command with a small sample. Mode skill-map reads the installed skill catalog or saves repository paths for automatic matching. Mode guide returns the setup runbook. For set or agent-instructions, agentInstructions supplies project-specific defaults for unset agent supplements.",
       input: z.strictObject({
         mode: z
           .enum([
@@ -102,6 +104,7 @@ export function registerProfileTools(
             "propose",
             "agent-instructions",
             "repository-review",
+            "skill-map",
           ])
           .default("show"),
         remote: z
@@ -112,6 +115,8 @@ export function registerProfileTools(
         repositoryReview: RepositoryReviewSchema.optional().describe(
           "Repository approval minimum and exact GitHub Actions test job names to retry once.",
         ),
+        skillRules: skillRules.optional(),
+        expectedRevision: z.int().nonnegative().optional(),
         profile: z.unknown().optional().describe("the profile JSON, for set"),
         reason: z.string().min(1).max(2000).optional().describe("why, for set"),
         agentInstructions: setupAgentInstructions
@@ -153,6 +158,33 @@ export function registerProfileTools(
                     })
                   const key = projectKeyOfDirectory(repository, directory)
                   if (!key) return reply({ refused: "PROJECT_NOT_REGISTERED" })
+                  if (input.mode === "skill-map") {
+                    const response = await Effect.runPromise(
+                      ctx.skill.list({ location: { directory } }),
+                      { signal },
+                    )
+                    const catalog = eligibleCatalog(response.data)
+                    const store = new GambitStore(repository)
+                    if (input.skillRules) {
+                      if (input.expectedRevision === undefined)
+                        return reply({ refused: "EXPECTED_REVISION_REQUIRED" })
+                      const issue = await validateRules(directory, input.skillRules, catalog)
+                      if (issue) return reply({ refused: "INVALID_SKILL_RULE", issue })
+                      if (!store.saveSkillMap(input.expectedRevision, input.skillRules))
+                        return reply({
+                          refused: "REVISION_CHANGED",
+                          instruction: "Read the skill map again and reconcile your changes.",
+                        })
+                    }
+                    const map = store.skillMap()
+                    return reply({
+                      catalog,
+                      revision: map?.revision ?? 0,
+                      reviewedAt: map?.reviewedAt ?? null,
+                      rules: map?.rules ?? [],
+                      guidance: runbook("project-skills"),
+                    })
+                  }
                   if (input.mode === "repository-review") {
                     if (input.repositoryReview)
                       setProjectSetting(repository, key, "repositoryReview", {

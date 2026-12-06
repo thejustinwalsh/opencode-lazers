@@ -22,6 +22,7 @@ import type {
 import { pauseRecords, setPause } from "./pause.ts"
 import type { PauseScope } from "./pause.ts"
 import { ProjectCodeError, projectForDirectory, projects, setProjectCode } from "./registry.ts"
+import { GambitStore } from "../gambits/store.ts"
 import { runbook } from "../guidance/index.ts"
 import { startSetupSession } from "./setup-session.ts"
 import type { SetupSessionApi } from "./setup-session.ts"
@@ -265,6 +266,7 @@ export function projectsOperations(
       if ("ok" in project) return project
       const state = profileState(repository, project.key)
       return {
+        skillReviewDue: state.state === "active" && new GambitStore(repository).skillReviewDue(),
         ok: true,
         key: project.key,
         code: project.code,
@@ -272,7 +274,7 @@ export function projectsOperations(
         dismissed: projectSettings(repository, project.key).setupDismissedAt !== null,
       }
     },
-    async startSetup(sessionID: string): Promise<SetupStartedView> {
+    async startSetup(sessionID: string, skillsOnly = false): Promise<SetupStartedView> {
       const project = await setupProject(sessionID)
       if ("ok" in project) return project
       if (!options.setupSession)
@@ -286,9 +288,12 @@ export function projectsOperations(
           directory: repository.projectDirectory,
           code: project.code,
           projectKey: project.key,
-          text: `${runbook("project-setup")}\n\nStart with \`lz-project-profile\` in mode \`show\`.`,
+          ...(skillsOnly ? { title: "Update project skills" } : {}),
+          text: skillsOnly
+            ? "Update the worker skill assignments for this project. Call lz-project-profile in skill-map mode and follow its guidance."
+            : `${runbook("project-setup")}\n\nStart with \`lz-project-profile\` in mode \`show\`.`,
         })
-        setProjectSetting(repository, project.key, "setupDismissedAt", undefined)
+        if (!skillsOnly) setProjectSetting(repository, project.key, "setupDismissedAt", undefined)
         return { ok: true, sessionID: started.sessionID }
       } catch (error) {
         return {
@@ -592,7 +597,8 @@ export function registerProjects(
       .catch(() => null)
   return timedRpc(ctx.rpc).register(Projects, {
     setupStatus: (input) => Effect.promise(() => operations.setupStatus(input.sessionID)),
-    startSetup: (input) => Effect.promise(() => operations.startSetup(input.sessionID)),
+    startSetup: (input) =>
+      Effect.promise(() => operations.startSetup(input.sessionID, input.skillsOnly)),
     dismissSetup: (input) => Effect.sync(() => operations.dismissSetup(input.key)),
     resumeSetupNotice: (input) => Effect.sync(() => operations.resumeSetupNotice(input.key)),
     reviewAttention: (input) => Effect.promise(() => operations.reviewAttention(input.sessionID)),

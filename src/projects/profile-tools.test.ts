@@ -63,6 +63,20 @@ async function setup(
   const actions: string[] = []
   const ctx = {
     location: { directory: root },
+    skill: {
+      list: () =>
+        Effect.succeed({
+          data: [
+            {
+              id: "receipt-contract",
+              name: "Receipt contract",
+              description: "Receipt layout",
+              body: "private body",
+            },
+            { id: "manual", name: "Manual", autoinvoke: false },
+          ],
+        }),
+    },
     tool: {
       transform: (run: (editor: ToolEditor) => void) =>
         Effect.sync(() => run({ add: (tool: Registered) => tools.set(tool.name, tool) } as never)),
@@ -110,6 +124,32 @@ async function setup(
   }
   return { repository, root, parent, tool, invoke, actions }
 }
+
+test("setup learns eligible installed skills by checkout and preserves a concurrent refresh", async () => {
+  const { invoke } = await setup()
+  const read = { mode: "skill-map" }
+  const first = await invoke(read)
+  expect(first).toMatchObject({
+    revision: 0,
+    rules: [],
+    catalog: [{ id: "receipt-contract", name: "Receipt contract", description: "Receipt layout" }],
+  })
+  expect(first.catalog[0]).not.toHaveProperty("body")
+  const rules = [{ path: "src/", skillID: "receipt-contract", reason: "Owns receipt layout." }]
+  const save = { ...read, expectedRevision: 0, skillRules: rules }
+  expect(await invoke(save)).toMatchObject({ revision: 1, rules })
+  expect(await invoke({ ...save, skillRules: [] })).toMatchObject({ refused: "REVISION_CHANGED" })
+  for (const change of [{ skillID: "manual" }, { path: "missing/" }]) {
+    expect(
+      await invoke({ ...save, expectedRevision: 1, skillRules: [{ ...rules[0], ...change }] }),
+    ).toMatchObject({ refused: "INVALID_SKILL_RULE" })
+  }
+  expect(await invoke(read)).toMatchObject({ revision: 1, rules })
+  expect(await invoke({ ...save, expectedRevision: 1, skillRules: [] })).toMatchObject({
+    revision: 2,
+    rules: [],
+  })
+})
 
 const good = {
   verify: [{ id: "tests", command: "cargo test" }],

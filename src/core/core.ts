@@ -289,6 +289,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
         readFrom: attempt.workspace,
       }
       return prepareSkillHandoff({
+        skillMap: gambitStore.skillMap(),
         root: attempt.workspace,
         scope,
         proposal: task.proposal,

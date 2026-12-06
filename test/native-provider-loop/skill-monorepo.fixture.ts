@@ -16,7 +16,7 @@ export const workerAssignment = (request: CapturedRequest) =>
     )
     .join("\n")
 export async function setupSkillMonorepo(root: string, config: string) {
-  for (const id of ["react-web", "react-native", "backend"]) {
+  for (const id of ["react-web", "react-native", "backend", "receipt-contract"]) {
     const dir = join(config, "skills", id)
     await mkdir(dir, { recursive: true })
     await writeFile(

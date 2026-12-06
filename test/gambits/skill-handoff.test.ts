@@ -191,3 +191,51 @@ test("a large scoped glob resolves the owning member without sampling the first 
   expect(text).not.toContain("react-web")
   expect(judgments).toBe(0)
 })
+
+test("reviewed custom rules survive reopening and filter by the current worker catalog and effective scope", async () => {
+  const { root, proposal } = await monorepo()
+  const db = join(root, "tasks.sqlite")
+  const initial = new TaskRepository(db, root)
+  new GambitStore(initial).saveSkillMap(0, [
+    { path: "packages/shared/", skillID: "custom-layout", reason: "Shared layout contract" },
+  ])
+  initial.close()
+  const reopened = new TaskRepository(db, root)
+  try {
+    const skillMap = new GambitStore(reopened).skillMap()
+    expect(skillMap?.revision).toBe(1)
+    const deliver = (scope: ScopeModel, enabled = true) =>
+      prepareSkillHandoff({
+        root,
+        proposal,
+        scope,
+        skillMap,
+        catalog: async () => [
+          { id: "custom-layout", name: "Custom layout", autoinvoke: enabled },
+          { id: "react-web", name: "React Web" },
+        ],
+        read: async () => {
+          throw Error("unexpected source read")
+        },
+        hints: () => {
+          throw Error("unexpected hint lookup")
+        },
+        judge: async () => {
+          throw Error("unexpected Jev lookup")
+        },
+      })
+    const create = {
+      ...emptyScope,
+      create: [{ path: "packages/shared/new/**/*.wgsl", purpose: "New shader" }],
+      protected: ["packages/web/**"],
+    }
+    expect(await deliver(create)).toContain('custom-layout for "packages/shared/new/"')
+    expect(await deliver(create, false)).toBe("")
+    expect(await deliver({ ...create, protected: ["packages/shared/**"] })).toBe("")
+    expect(await deliver({ ...emptyScope, edit: ["packages/web/view.tsx"] })).toBe("")
+    proposal.requirements.skills = ["custom-layout — already requested"]
+    expect(await deliver(create)).toBe("")
+  } finally {
+    reopened.close()
+  }
+})

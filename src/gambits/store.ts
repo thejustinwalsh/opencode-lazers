@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite"
+import type { SkillMap, SkillRule } from "./skills/project-map.ts"
 import { platformOf } from "./skills/platforms.ts"
 import { schemaModules } from "../database-schema.ts"
 import { lifecycleTransition, registerLifecycleTransitions } from "../runner/lifecycle-machines.ts"
@@ -153,6 +154,9 @@ function installGambitsSchema(db: Database) {
       next_due_at INTEGER,
       parent_session_id TEXT,
       updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS gambit_skill_maps (
+      checkout TEXT PRIMARY KEY, revision INTEGER NOT NULL, reviewed_at INTEGER NOT NULL, rules TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS gambit_skill_workspace_hints (
       checkout TEXT NOT NULL, member TEXT NOT NULL, paths TEXT NOT NULL, PRIMARY KEY(checkout,member)
@@ -335,6 +339,51 @@ const candidateOf = (row: CandidateRow): GambitCandidate => ({
 export class GambitStore {
   constructor(private readonly repository: TaskRepository) {
     repository.installSchema("gambits", MODULE.generation, MODULE.tables, installGambitsSchema)
+  }
+
+  skillReviewDue() {
+    const row = this.repository.read((db) =>
+      db
+        .query<{ reviewed_at: number }, [string]>(
+          "SELECT reviewed_at FROM gambit_skill_maps WHERE checkout=?",
+        )
+        .get(this.repository.projectDirectory),
+    )
+    return !row || Date.now() - row.reviewed_at >= 30 * 86400000
+  }
+
+  skillMap(): SkillMap | null {
+    const row = this.repository.read((db) =>
+      db
+        .query<{ revision: number; reviewed_at: number; rules: string }, [string]>(
+          "SELECT revision,reviewed_at,rules FROM gambit_skill_maps WHERE checkout=?",
+        )
+        .get(this.repository.projectDirectory),
+    )
+    return row
+      ? { revision: row.revision, reviewedAt: row.reviewed_at, rules: JSON.parse(row.rules) }
+      : null
+  }
+
+  saveSkillMap(expectedRevision: number, rules: SkillRule[]) {
+    return this.repository.atomic((db) => {
+      const checkout = this.repository.projectDirectory
+      const reviewedAt = Date.now()
+      const json = JSON.stringify(rules)
+      const updated =
+        expectedRevision === 0
+          ? db
+              .query(
+                "INSERT OR IGNORE INTO gambit_skill_maps(checkout,revision,reviewed_at,rules) VALUES(?,1,?,?)",
+              )
+              .run(checkout, reviewedAt, json)
+          : db
+              .query(
+                "UPDATE gambit_skill_maps SET revision=revision+1, reviewed_at=?, rules=? WHERE checkout=? AND revision=?",
+              )
+              .run(reviewedAt, json, checkout, expectedRevision)
+      return updated.changes === 1
+    })
   }
 
   settings(projectKey: string): GambitProjectSettings {

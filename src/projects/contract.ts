@@ -109,6 +109,7 @@ const SetupStatus = z.union([
     code: z.string(),
     state: z.enum(["none", "active"]),
     dismissed: z.boolean(),
+    skillReviewDue: z.boolean().optional(),
   }),
   z.strictObject({ ok: z.literal(false), refusal: Refusal, message: z.string() }),
 ])
@@ -273,7 +274,10 @@ export const Projects = Rpc.define({
     },
     /** Opens a prompted setup Architect session in the calling session's project; clears a dismissal. */
     startSetup: {
-      input: z.strictObject({ sessionID: z.string().min(1).max(200) }),
+      input: z.strictObject({
+        sessionID: z.string().min(1).max(200),
+        skillsOnly: z.boolean().optional(),
+      }),
       output: SetupStarted,
     },
     dismissSetup: { input: z.strictObject({ key: z.string().min(1) }), output: Outcome },

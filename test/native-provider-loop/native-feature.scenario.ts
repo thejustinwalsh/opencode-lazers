@@ -143,7 +143,10 @@ test("one feature repairs a failed check, survives audit restart and lands on it
           }
           if (workerTurns === 0) {
             const first = workerAssignment(request)
-            expect(first).toContain('backend for "apps/api/src/routes.ts"')
+            expect(first).toContain(
+              'receipt-contract for "apps/api/src/routes.ts" (The billing service owns receipt serialization.)',
+            )
+            expect(first).not.toContain("backend for")
             expect(first).toContain('react-native for "apps/mobile/src/Receipt.tsx"')
             expect(first).not.toContain("react-web for")
             expect(skillQuestionBatches(provider)).toHaveLength(0)
@@ -215,6 +218,30 @@ test("one feature repairs a failed check, survives audit restart and lands on it
           return finished
         }
         expect(request.sessionID).toBe(owner.id)
+        if (!completed("read-skills"))
+          return tool("lz-project-profile", { mode: "skill-map" }, "read-skills")
+        expect(completed("read-skills")?.content).toContain("receipt-contract")
+        if (!completed("configure-skills"))
+          return tool(
+            "lz-project-profile",
+            {
+              mode: "skill-map",
+              expectedRevision: 0,
+              skillRules: [
+                {
+                  path: "apps/api/",
+                  skillID: "receipt-contract",
+                  reason: "The billing service owns receipt serialization.",
+                },
+                {
+                  path: "apps/mobile/",
+                  skillID: "react-native",
+                  reason: "The mobile package renders native views.",
+                },
+              ],
+            },
+            "configure-skills",
+          )
         if (!completed("create-task")) return tool(TASK_TOOL, proposal, "create-task")
         taskID = resultOf(provider, TASK_TOOL).taskID!
         if (!completed("create-plan"))

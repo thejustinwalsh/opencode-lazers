@@ -179,12 +179,13 @@ export const schemaModules = {
     ],
   },
   gambits: {
-    generation: 7,
+    generation: 8,
     source: "src/gambits/store.ts",
     tables: [
       "gambit_project_settings",
       "gambit_inventories",
       "gambit_skill_workspace_hints",
+      "gambit_skill_maps",
       "gambit_builder_runs",
       "gambit_run_transitions",
       "gambit_run_selections",

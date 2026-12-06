@@ -4,6 +4,8 @@
 
 **Read.** Call `lz-project-profile` with `mode: "show"` first: it returns the active profile, a legacy source filter if one is stored, the derived default source, the hardened install per toolchain, and whether a Fallow config exists. Then read the manifests (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, workspace files), the lockfiles, the CI workflow files, `AGENTS.md`, `CONTRIBUTING.md` and `README.md`, and the top two levels of the folder tree.
 
+**Worker skills.** Call `lz-project-profile` in `skill-map` mode. Follow its instructions to classify the installed skills against the project layout you inspected and save the assignments.
+
 **Toolchains.** Declare each toolchain the project uses, in the order its commands should run. A project with two toolchains has one profile.
 
 **Version managers.** Profile commands run in a non-interactive shell from the verification checkout. Keep the project's package manager in `toolchains` for its lockfile and dependency setup. For Volta or mise, declare the launcher too and use it in `install` and the relevant `verify` and `fix` commands. Use `volta run yarn …` or `mise exec -- yarn …` to launch Yarn. Use `mise run` for a named mise task. For nvm, source the installed `nvm.sh` and run `nvm use` in the same command as the package manager. For Python, create the venv during install and call its checkout-relative interpreter.
