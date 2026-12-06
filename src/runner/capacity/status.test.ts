@@ -148,5 +148,7 @@ test("capacity stream permissions follow the filtered project instead of the ser
     context,
   )
 
-  expect(checks).toEqual([[physicalWorkspaceKey(selectedDirectory), selectedDirectory]])
+  expect(checks).toEqual([
+    [...new Set([physicalWorkspaceKey(selectedDirectory), selectedDirectory])],
+  ])
 })

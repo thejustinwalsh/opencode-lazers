@@ -204,6 +204,7 @@ function permitSharedAttemptSession(path: string, sharedAttemptID: string, sessi
       throw new Error("Attempt fixture session uniqueness was not found")
     db.exec("PRAGMA foreign_keys=OFF")
     db.exec(`
+      PRAGMA legacy_alter_table=ON;
       ALTER TABLE runner_attempts RENAME TO runner_attempts_unique_session;
       ${sharedSessionSchema};
       INSERT INTO runner_attempts SELECT * FROM runner_attempts_unique_session;
