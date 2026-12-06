@@ -662,9 +662,21 @@ export class OutcomeDelivery {
         })
         resetBrief = [...new Set(briefs)].join("\n\n")
       }
+      const includedAcceptanceAttempts = new Set<string>()
+      for (const row of summary) {
+        const payload = JSON.parse(row.payload)
+        if (
+          payload.status === "task-accepted" &&
+          typeof payload.attemptID === "string" &&
+          (payload.fallow || payload.scope)
+        )
+          includedAcceptanceAttempts.add(payload.attemptID)
+      }
       const handoffs = [...pendingPlanGroups(rows)]
         .map((group) =>
-          taskHandoffBrief(this.runtime.store, group[0]!.plan_id, group.flatMap(outcomeTaskIDs)),
+          taskHandoffBrief(this.runtime.store, group[0]!.plan_id, group.flatMap(outcomeTaskIDs), {
+            includedAcceptanceAttempts,
+          }),
         )
         .filter(Boolean)
       await host.notify({

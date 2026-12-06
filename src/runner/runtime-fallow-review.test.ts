@@ -281,7 +281,12 @@ test("the Architect receives inherited findings as context without another attem
   const review = scriptedReview(
     reviewOf(fallowFinding("src/c.ts", 5, { attribution: "inherited" })),
   )
-  const f = fixture({ repair: true, taskFiles: singleTask, fallowReviewRun: review.run })
+  const f = fixture({
+    repair: true,
+    taskFiles: singleTask,
+    fallowReviewRun: review.run,
+    fallowPlanReviewRun: async () => ({ status: "unavailable", reason: "no combined report" }),
+  })
   const planID = f.receipt.planID
   await runPlan(f)
   await f.runtime.tick()
@@ -291,6 +296,9 @@ test("the Architect receives inherited findings as context without another attem
   expect(taskAcceptedOutcomes(f)[0]).toMatchObject({
     fallow: { package: { findings: [{ file: "src/c.ts", attribution: "inherited" }] } },
   })
+  const received = f.notifications.filter((notice) => notice.text.includes("src/c.ts"))
+  expect(received).toHaveLength(1)
+  expect(received[0]!.text).toContain("inherited")
 })
 
 test("after the one repair, each finding of the first audit is fixed, remaining or suppressed", async () => {

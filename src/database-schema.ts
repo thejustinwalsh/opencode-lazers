@@ -88,8 +88,8 @@ export const schemaModules = {
     ],
   },
   runner: {
-    // 35: index evidence for complete attempt-scoped handoffs.
-    generation: 35,
+    // 36: read the accepted report for an exact attempt even after notice coalescing.
+    generation: 36,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",

@@ -1,4 +1,6 @@
 import { z } from "zod"
+import { FallowAcceptance } from "../audit/contract.ts"
+import { ScopeReport } from "../runner/scope.ts"
 import { CodeReviewIntegrationTargetSchema } from "../code-review/integrations/contract.ts"
 import { IntegrationReviewReportSchema } from "../runner/integration-review/contract.ts"
 import { SelfEvaluationPacket } from "../runner/completion-packet.ts"
@@ -91,6 +93,9 @@ export const TaskHandoffSchema = z.strictObject({
       routeState: z.string().nullable(),
       packet: SelfEvaluationPacket.nullable(),
     })
+    .optional(),
+  acceptedChecks: z
+    .strictObject({ fallow: FallowAcceptance.optional(), scope: ScopeReport.optional() })
     .optional(),
   checkEvidence: z.array(
     z.strictObject({

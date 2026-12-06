@@ -169,6 +169,7 @@ export function renderTaskHandoff(handoff: TaskHandoff): string {
     `${nextDuty.role}: ${nextDuty.brief}`,
     route &&
       `Completion stage ${route.routeState} · failures ${route.failureCount}/${route.failureLimit}${route.feedback ? " · " + route.feedback : ""}`,
+    handoff.acceptedChecks && `Acceptance report:\n${JSON.stringify(handoff.acceptedChecks)}`,
     acceptedResult && `Accepted attempt ${acceptedResult.attemptID}`,
     acceptedResult?.result &&
       `Worker result:

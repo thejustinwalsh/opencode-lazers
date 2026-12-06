@@ -466,6 +466,23 @@ export function taskHandoff(
         packet: packet.success ? packet.data : null,
       }
     : undefined
+  const acceptedNotice =
+    acceptedAttempt &&
+    db
+      .query<{ fallow: string | null; scope: string | null }, [string, string, string]>(
+        `SELECT json_extract(payload,'$.fallow') AS fallow, json_extract(payload,'$.scope') AS scope
+     FROM runner_outbox WHERE json_valid(payload) AND json_extract(payload,'$.status')='task-accepted'
+       AND json_extract(payload,'$.attemptID')=? AND plan_id=? AND json_extract(payload,'$.taskID')=?
+     ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(acceptedAttempt.id, assignment.plan_id, input.taskID)
+  const acceptedChecks =
+    acceptedNotice && (acceptedNotice.fallow || acceptedNotice.scope)
+      ? TaskHandoffSchema.shape.acceptedChecks.safeParse({
+          ...(acceptedNotice.fallow ? { fallow: parsed(acceptedNotice.fallow) } : {}),
+          ...(acceptedNotice.scope ? { scope: parsed(acceptedNotice.scope) } : {}),
+        })
+      : undefined
   const report = review ? authoredReport(parsed(review.report_json)) : null
   const problems = review ? parsed(review.problems_json) : []
   const integrationReview = review
@@ -499,6 +516,7 @@ export function taskHandoff(
         }
       : {}),
     ...(acceptedResult ? { acceptedResult } : {}),
+    ...(acceptedChecks?.success ? { acceptedChecks: acceptedChecks.data } : {}),
     checkEvidence: evidence,
     ...(integrationReview ? { integrationReview } : {}),
     nextDuty: nextDuty(

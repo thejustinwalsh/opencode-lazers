@@ -1151,6 +1151,9 @@ export class RunnerStore {
         metadata TEXT, receipt TEXT,
         receipt_count INTEGER NOT NULL DEFAULT 0, receipt_last_kind TEXT
       );
+      CREATE INDEX IF NOT EXISTS runner_outbox_accepted_attempt
+        ON runner_outbox(json_extract(payload,'$.attemptID'))
+        WHERE json_valid(payload) AND json_extract(payload,'$.status')='task-accepted';
       CREATE TABLE IF NOT EXISTS runner_outbox_receipts (
         outbox_id TEXT NOT NULL REFERENCES runner_outbox(id) ON DELETE CASCADE,
         seq INTEGER NOT NULL, kind TEXT, body TEXT NOT NULL,

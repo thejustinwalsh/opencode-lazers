@@ -7,7 +7,7 @@ export function taskHandoffBrief(
   store: RunnerStore,
   planID: string,
   taskIDs: readonly string[],
-  options?: { compact?: boolean },
+  options?: { compact?: boolean; includedAcceptanceAttempts?: ReadonlySet<string> },
 ) {
   return store.read((db) =>
     [...new Set(taskIDs)]
@@ -17,6 +17,11 @@ export function taskHandoffBrief(
           planID,
           taskID,
         })
+        if (
+          handoff?.acceptedResult &&
+          options?.includedAcceptanceAttempts?.has(handoff.acceptedResult.attemptID)
+        )
+          delete handoff.acceptedChecks
         return handoff
           ? options?.compact &&
             !handoff.acceptedResult &&
