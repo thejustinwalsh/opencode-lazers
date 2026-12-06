@@ -277,7 +277,7 @@ test("fallow-audit, and its old name lazers-fallow, are reserved verification ID
   expect(TaskProposalSchema.safeParse(proposal).error?.message).toContain("reserved")
 })
 
-test("inherited findings alone are context: no repair, nothing for the Architect", async () => {
+test("the Architect receives inherited findings as context without another attempt", async () => {
   const review = scriptedReview(
     reviewOf(fallowFinding("src/c.ts", 5, { attribution: "inherited" })),
   )
@@ -288,7 +288,9 @@ test("inherited findings alone are context: no repair, nothing for the Architect
   await drive(f.runtime)
   expect(f.store.plan(planID)?.state).toBe("accepted")
   expect(f.store.attempts(planID)).toHaveLength(1)
-  expect("fallow" in taskAcceptedOutcomes(f)[0]!).toBe(false)
+  expect(taskAcceptedOutcomes(f)[0]).toMatchObject({
+    fallow: { package: { findings: [{ file: "src/c.ts", attribution: "inherited" }] } },
+  })
 })
 
 test("after the one repair, each finding of the first audit is fixed, remaining or suppressed", async () => {

@@ -20,7 +20,11 @@ export function findingLine(finding: FallowFinding): string {
   const waived = finding.suppression
     ? ` [suppresses ${finding.suppression.kinds.join(", ") || "everything"}; ${finding.suppression.reason ? `reason: ${finding.suppression.reason}` : "NO REASON GIVEN"}]`
     : ""
-  return `${finding.rule} ${location(finding)}${symbol} ${finding.message}${exemption}${estimated}${waived}`
+  const related = (finding.relatedLocations ?? []).map((item) =>
+    item.endLine ? `${item.file}:${item.line}-${item.endLine}` : `${item.file}:${item.line}`,
+  )
+  const locations = related.length ? ` [related: ${related.join(", ")}]` : ""
+  return `${finding.rule} ${location(finding)}${symbol} ${finding.message}${exemption}${estimated}${waived}${locations}`
 }
 
 function numbered(findings: readonly FallowFinding[], start: number) {

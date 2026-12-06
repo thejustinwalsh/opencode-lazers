@@ -52,7 +52,7 @@ export const TaskHandoffSchema = z.strictObject({
   stackRelations: z
     .strictObject({
       reviewedParentTaskID: z.uuid().optional(),
-      reviewedChildTaskIDs: z.array(z.uuid()).max(100),
+      reviewedChildTaskIDs: z.array(z.uuid()),
     })
     .optional(),
   retainedWorkspace: z

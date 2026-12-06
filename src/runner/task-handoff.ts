@@ -319,13 +319,18 @@ export function reviewedParentRelationsForTask(
        WHERE project_directory=? AND child_task_id=? LIMIT 1`,
     )
     .get(project, taskID)
-  const children = db
-    .query<{ child_task_id: string }, [string, string]>(
-      `SELECT child_task_id FROM runner_reviewed_parent_refs
-       WHERE project_directory=? AND parent_task_id=? ORDER BY child_task_id LIMIT 100`,
-    )
-    .all(project, taskID)
-    .map((row) => row.child_task_id)
+  const children: string[] = []
+  const childPage = db.query<{ child_task_id: string }, [string, string, string]>(
+    `SELECT child_task_id FROM runner_reviewed_parent_refs
+       WHERE project_directory=? AND parent_task_id=? AND child_task_id>? ORDER BY child_task_id LIMIT 100`,
+  )
+  let after = ""
+  while (true) {
+    const page = childPage.all(project, taskID, after)
+    for (const row of page) children.push(row.child_task_id)
+    if (page.length < 100) break
+    after = page[page.length - 1]!.child_task_id
+  }
   if (!parent && !children.length) return undefined
   return {
     ...(parent ? { reviewedParentTaskID: parent.parent_task_id } : {}),

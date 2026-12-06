@@ -54,8 +54,8 @@ test("dupesGroups ranks worst first by token count and caps instances at five", 
   } as never
   const groups = dupesGroups(report)
   expect(groups[0]!.tokens).toBe(100)
-  expect(groups[1]!.instances).toHaveLength(5)
-  expect(groups[1]!.moreInstances).toBe(2)
+  expect(groups[1]!.instances).toHaveLength(7)
+  expect(groups[1]!.moreInstances).toBe(0)
 })
 
 test("healthFunctions sorts by the requested metric, worst first", () => {

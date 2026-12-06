@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { FallowPackage } from "../audit/contract.ts"
+import { fallowAcceptance } from "./runtime-helpers.ts"
 import { coalescedOutcomeText, outcomeText } from "./outcome.ts"
 
 test("notifications carry a concise action and identity, not full check logs", () => {
@@ -78,34 +80,42 @@ test("an accepted plan lists its Fallow findings with the tasks to send them bac
   expect(text).toContain("- warn code-duplication a.ts:4 40 lines repeat x.ts:1-40 (tasks t1, t2)")
   expect(text).toContain("- warn code-duplication b.ts:4 40 lines repeat x.ts:1-40 (task t3)")
   expect(text).toContain("- warn circular-dependency c.ts:4")
-  const expandedText = outcomeText(
-    JSON.stringify({
-      status: "accepted",
-      fallow: {
-        package: {
-          verdict: "warn",
-          base: "base",
-          config: {
-            source: "repo",
-            classesNotChecked: [
-              { class: "coverage", reason: "not configured" },
-              { class: "security", reason: "not configured" },
-            ],
-          },
-          thresholds: { cyclomatic: 20, cognitive: 15 },
-          findings: Array.from({ length: 24 }, (_, index) =>
-            finding(`expanded-${index}.ts`, { taskID: `task-${index}` }),
-          ),
-          summary: { errors: 0, warnings: 24, inherited: 0 },
-          timings: { elapsedMs: 5 },
-        },
+  const pkg = FallowPackage.parse({
+    verdict: "warn",
+    base: "base",
+    config: {
+      source: "repo",
+      classesNotChecked: [{ class: "coverage", reason: "not configured" }],
+    },
+    thresholds: { cyclomatic: 20, cognitive: 15 },
+    findings: Array.from({ length: 24 }, (_, index) =>
+      finding(
+        `expanded-${index}.ts`,
+        { taskID: `task-${index}` },
+        { attribution: index === 23 ? "inherited" : "introduced" },
+      ),
+    ),
+    summary: { errors: 0, warnings: 23, inherited: 1 },
+    timings: { elapsedMs: 5 },
+  })
+  const accepted = fallowAcceptance({ status: "findings", package: pkg })
+  expect(accepted.fallow?.package).toEqual(pkg)
+  for (const status of ["task-accepted", "accepted"]) {
+    const text = outcomeText(JSON.stringify({ status, ...accepted }))
+    for (const item of pkg.findings) expect(text).toContain(item.file)
+    const coverageOnly = fallowAcceptance({
+      status: "clean",
+      package: {
+        ...pkg,
+        verdict: "pass",
+        findings: [],
+        summary: { errors: 0, warnings: 0, inherited: 0 },
       },
-    }),
-  )
-  expect(expandedText).toContain("expanded-23.ts:4")
-  expect(expandedText).toContain(
-    "Not checked: coverage (not configured); security (not configured).",
-  )
+    })
+    expect(outcomeText(JSON.stringify({ status, ...coverageOnly }))).toContain(
+      "coverage (not configured)",
+    )
+  }
   expect(outcomeText('{"status":"accepted","artifact":"x"}')).not.toContain("Fallow")
 })
 

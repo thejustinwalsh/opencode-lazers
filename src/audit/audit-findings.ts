@@ -181,9 +181,11 @@ function duplicationFinding(
     line: anchor.start_line,
     endLine: anchor.end_line,
     message: `${lines} lines repeat ${others[0] ? `${others[0].file}:${others[0].start_line}-${others[0].end_line}` : "another location"}${others.length > 1 ? ` and ${others.length - 1} more` : ""}`,
-    relatedLocations: others
-      .slice(0, 3)
-      .map((i) => ({ file: i.file, line: i.start_line, endLine: i.end_line })),
+    relatedLocations: others.map((i) => ({
+      file: i.file,
+      line: i.start_line,
+      endLine: i.end_line,
+    })),
     suggestion: "Keep one implementation and import it instead of copying it.",
   }
 }
@@ -522,7 +524,7 @@ function suppressionSuggestion(finding: EngineDiffRiskFinding): string | undefin
 
 function diffRiskFinding(finding: EngineDiffRiskFinding): FallowFinding {
   const key = finding.kind ? `${finding.rule}:${finding.kind}` : finding.rule
-  const related = (finding.related ?? []).slice(0, 3).map((r) => ({
+  const related = (finding.related ?? []).map((r) => ({
     file: r.path,
     line: r.line ?? 1,
   }))

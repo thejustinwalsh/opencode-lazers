@@ -18,8 +18,6 @@ export const isFallowEffectKind = (kind: string, current: string): boolean =>
   kind === current ||
   kind === (current === FALLOW_EFFECT_KIND ? "verify:lazers-fallow" : "graph-verify:lazers-fallow")
 
-const OUTCOME_ITEM_LIMIT = 10
-
 export type FallowReview = (input: FallowReviewInput) => Promise<FallowReviewResult>
 
 /** Loads the plan review on first use, like the task review. */
@@ -33,12 +31,6 @@ export const defaultFallowReview: FallowReview = async (input) =>
 /** The package of a review that ran; undefined when it was unavailable. */
 const packageOf = (result: FallowReviewResult | undefined): FallowPackage | undefined =>
   result?.package
-
-/** Findings the change introduced or worsened (what the worker is asked about). */
-function liveFindingCount(result: FallowReviewResult | undefined): number {
-  const pkg = packageOf(result)
-  return pkg ? pkg.summary.errors + pkg.summary.warnings : 0
-}
 
 export function fallowReasonText(pkg: FallowPackage): string {
   return `Verification ${FALLOW_CHECK_ID} ${pkg.verdict}: ${pkg.summary.errors} errors, ${pkg.summary.warnings} warnings`
@@ -90,10 +82,11 @@ export function fallowOutcome(
   dispositions?: FallowDisposition[],
 ): FallowAcceptance | undefined {
   const pkg = packageOf(result)
-  if (!pkg || (liveFindingCount(result) === 0 && !dispositions?.length)) return undefined
-  const live = pkg.findings.filter((f) => f.attribution !== "inherited")
+  const recorded = dispositions ?? result?.dispositions
+  if (!pkg || (!pkg.findings.length && !pkg.config.classesNotChecked.length && !recorded?.length))
+    return undefined
   return {
-    package: { ...pkg, findings: live.slice(0, OUTCOME_ITEM_LIMIT) },
-    ...(dispositions?.length ? { dispositions } : {}),
+    package: pkg,
+    ...(recorded?.length ? { dispositions: recorded } : {}),
   }
 }
