@@ -197,6 +197,7 @@ export function makeFixture(extra: Record<string, string> = {}): string {
       { cwd: dir, stdio: "pipe" },
     )
   git("init", "-q", "-b", "main")
+  git("config", "--local", "maintenance.auto", "false")
   git("add", ".")
   git("commit", "-q", "-m", "fixture")
   openDirectAnalysisScope(dir)
