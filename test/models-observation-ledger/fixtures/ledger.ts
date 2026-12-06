@@ -202,13 +202,17 @@ function permitSharedAttemptSession(path: string, sharedAttemptID: string, sessi
     )
     if (sharedSessionSchema === schema)
       throw new Error("Attempt fixture session uniqueness was not found")
-    db.exec("PRAGMA foreign_keys=OFF")
-    db.exec(`
+    // Keep triggers on other tables pointing at the replacement, not the temporary name.
+    db.exec("PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON")
+    db.transaction(() =>
+      db.exec(`
       ALTER TABLE runner_attempts RENAME TO runner_attempts_unique_session;
       ${sharedSessionSchema};
       INSERT INTO runner_attempts SELECT * FROM runner_attempts_unique_session;
       DROP TABLE runner_attempts_unique_session;
-    `)
+    `),
+    )()
+    db.exec("PRAGMA legacy_alter_table=OFF")
     db.query("UPDATE runner_attempts SET session_id=? WHERE id=?").run(sessionID, sharedAttemptID)
     db.query("UPDATE runner_progress SET session_id=? WHERE attempt_id=?").run(
       sessionID,
