@@ -30,8 +30,10 @@ jobs:
       - run: bun run verify
       - run: git diff --exit-code
       - name: Run project tests
+        env:
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/lazers-test.gitconfig
         run: |
-          # Provide a fallback without overriding fixture-local identity.
+          # Retain the fallback when a test isolates HOME; repository-local identity still wins.
           git config --global user.name "LAZERS CI"
           git config --global user.email ci@example.invalid
           bun run test --parallel=4
