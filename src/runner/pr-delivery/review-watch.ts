@@ -531,10 +531,14 @@ export function observeReviewWatchIn(
   const project = row.projectDirectory,
     target = row.targetID
   const previous = readReviewWatchIn(db, project, target)
+  const repoRules = repositoryReviewIn(db, project)
   if (
     !["stacked", "standalone"].includes(row.state) ||
     row.observation?.state !== "OPEN" ||
-    (row.observation.draft !== false && !policy?.promoteDraft && !policy?.draftChecks?.length) ||
+    (row.observation.draft !== false &&
+      !policy?.promoteDraft &&
+      !policy?.draftChecks?.length &&
+      !repoRules.retryTestJobs.length) ||
     !row.currentHead ||
     row.reviewedHead !== row.currentHead ||
     !row.currentBaseBranch
@@ -589,7 +593,6 @@ export function observeReviewWatchIn(
     watch.unresolvedThreads = facts.threads.filter((t) => !t.resolved).length
     watch.jobs = facts.checks.map(({ name, status, conclusion }) => ({ name, status, conclusion }))
   }
-  const repoRules = repositoryReviewIn(db, project)
   const effectivePolicy = {
     ...(policy ?? defaultPolicy),
     requiredHumanApprovals: Math.max(
@@ -607,9 +610,9 @@ export function observeReviewWatchIn(
     draft && facts?.complete && facts.head === watch.head
       ? facts.checks.filter(
           (c) =>
-            policy?.draftChecks?.includes(c.name) &&
+            (policy?.draftChecks?.includes(c.name) || repoRules.retryTestJobs.includes(c.name)) &&
             c.status === "COMPLETED" &&
-            ["FAILURE", "TIMED_OUT"].includes(c.conclusion ?? ""),
+            !["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.conclusion ?? ""),
         )
       : []
   const next: ReviewDecision = failedDraft.length
@@ -620,19 +623,19 @@ export function observeReviewWatchIn(
           brief: enrollmentProblem,
           key: enrollmentProblem,
         }
-      : draft
+      : accessProblem
         ? {
-            state: "waiting",
-            brief: "Waiting for local acceptance, draft checks and GitHub promotion.",
+            state:
+              now - (watch.inaccessibleSince ?? now) >= timing.reviewPollSeconds * 1_000
+                ? "reviewSetup"
+                : "waiting",
+            brief: "GitHub review data is unavailable. " + accessProblem,
+            key: accessProblem,
           }
-        : accessProblem
+        : draft
           ? {
-              state:
-                now - (watch.inaccessibleSince ?? now) >= timing.reviewPollSeconds * 1_000
-                  ? "reviewSetup"
-                  : "waiting",
-              brief: "GitHub review data is unavailable. " + accessProblem,
-              key: accessProblem,
+              state: "waiting",
+              brief: "Waiting for local acceptance, draft checks and GitHub promotion.",
             }
           : facts
             ? decision(

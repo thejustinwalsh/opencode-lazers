@@ -59,6 +59,7 @@ export const RepositoryReviewSchema = z.strictObject({
     .describe(
       "Minimum confidence for suppressing informational PR feedback. Defaults to 0.95; null disables classification.",
     ),
+  draftChecks: z.array(z.string().trim().min(1).max(256)).max(100).optional(),
   retryTestJobs: z.array(z.string().trim().min(1).max(256)).max(100),
 })
 export type RepositoryReview = z.infer<typeof RepositoryReviewSchema>

@@ -224,6 +224,7 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         conclusion: string
       }
       if (
+        run.run_attempt !== 1 ||
         String(current.run_id) !== job.runID ||
         (current.run_attempt ?? run.run_attempt) !== 1 ||
         current.name !== job.name ||

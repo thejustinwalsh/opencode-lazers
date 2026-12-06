@@ -7,9 +7,10 @@ import {
   observeReviewWatchIn,
   readReviewWatchIn,
   type PrReviewAction,
+  type ReviewPolicy,
 } from "./review-watch.ts"
 import type { CommentJudge } from "./comment-triage.ts"
-import { globalSettingsIn } from "../../projects/settings.ts"
+import { globalSettingsIn, repositoryReviewIn } from "../../projects/settings.ts"
 import { readPublicationIn } from "../publication/store.ts"
 import { randomUUID } from "node:crypto"
 import type { TaskRepository } from "../../storage.ts"
@@ -252,9 +253,21 @@ export class PrDeliveryService {
     const controller = new AbortController()
     let renew: ReturnType<typeof setInterval> | undefined
     const previousParent = row.currentBelowPullRequest ?? row.lastBelowPullRequest
-    const draftChecks =
-      row.observation?.draft === true &&
-      this.targets.target(targetID)?.target.reviewPolicy?.draftChecks?.length
+    const targetPolicy = this.targets.target(targetID)?.target.reviewPolicy
+    const repoRules = this.options.repository.read((db) =>
+      repositoryReviewIn(db, row.projectDirectory),
+    )
+    const requiredDraftChecks = [
+      ...new Set([...(targetPolicy?.draftChecks ?? []), ...(repoRules.draftChecks ?? [])]),
+    ]
+    const policy: ReviewPolicy = {
+      requiredChecks: [],
+      requiredReviewers: [],
+      requiredHumanApprovals: 0,
+      ...targetPolicy,
+      draftChecks: requiredDraftChecks,
+    }
+    const watchDraft = requiredDraftChecks.length > 0 || repoRules.retryTestJobs.length > 0
     const read = () =>
       this.options.host.observePullRequest(
         {
@@ -262,10 +275,10 @@ export class PrDeliveryService {
           remote: row.remote,
           repository: row.repository,
           pullRequestNumber: row.pullRequestNumber,
-          includeDraftReview: !!draftChecks,
+          includeDraftReview: watchDraft,
           includeReview:
             explicit ||
-            !!draftChecks ||
+            watchDraft ||
             (row.observation?.draft === false && row.observation.state === "OPEN"),
           ...(previousParent && {
             previousParent: { number: previousParent, branch: row.expectedBaseBranch },
@@ -361,7 +374,7 @@ export class PrDeliveryService {
             db,
             observed,
             next.review,
-            this.targets.target(targetID)?.target.reviewPolicy ?? undefined,
+            policy,
             this.now(),
             timing,
           )
@@ -429,18 +442,12 @@ export class PrDeliveryService {
                 retry,
                 String(error).slice(0, 1200),
               )
-              observeReviewWatchIn(
-                db,
-                current,
-                observation.review,
-                this.targets.target(targetID)?.target.reviewPolicy ?? undefined,
-                this.now(),
-              )
+              observeReviewWatchIn(db, current, observation.review, policy, this.now())
               this.options.repository.changed()
             })
           }
         }
-        await this.enroll(observed, observation, controller.signal)
+        await this.enroll(observed, observation, policy, controller.signal)
         return observed
       })
       .catch((error) => {
@@ -469,13 +476,13 @@ export class PrDeliveryService {
   private async enroll(
     row: PrDeliveryRow,
     observation: PrDeliveryObservation,
+    policy: ReviewPolicy,
     signal: AbortSignal,
   ): Promise<void> {
     const target = this.targets.target(row.targetID)?.target
-    const policy = target?.reviewPolicy
     const enroll = this.options.host.enrollPullRequest
     if (
-      !policy ||
+      !target ||
       !enroll ||
       observation.state !== "OPEN" ||
       !observation.head ||
@@ -541,9 +548,7 @@ export class PrDeliveryService {
         signal,
       )
       requested = result.requestedReviewers
-      if (result.failedChecks.length)
-        problem = "Draft checks failed: " + result.failedChecks.join(", ")
-      else if (watch && policy.promoteDraft && result.missingChecks.length) {
+      if (watch && policy.promoteDraft && result.missingChecks.length) {
         const timing = this.options.repository.read(globalSettingsIn)
         const due =
           watch.openedAt +

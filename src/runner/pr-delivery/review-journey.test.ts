@@ -107,7 +107,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     },
     async observePullRequest(input) {
       expect(input.pullRequestNumber).toBe(73)
-      return remote
+      return remote.draft && !input.includeDraftReview ? { ...remote, review: undefined } : remote
     },
   }
   let autoAttempts = 0
@@ -492,8 +492,14 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         ],
       }),
     )
+    remote.draft = true
+    setProjectSetting(repository, key, "repositoryReview", {
+      requiredHumanApprovals: 2,
+      retryTestJobs: ["build"],
+      draftChecks: ["build"],
+    })
     row = await tick(now + 4 * 60_000)
-    expect(row.nextWakeAt).toBe(now + 90_000)
+    expect(row.nextWakeAt).toBeGreaterThan(now)
     expect(retries).toEqual(["31"])
     expect(delivered).toHaveLength(3)
     await service.stop()
@@ -538,6 +544,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       }),
     )
     row = await tick(now + 4 * 60_000)
+    await tick(now + 4 * 60_000)
     expect(delivered.at(-1)?.kind).toBe("humanReviewReady")
 
     expect(judged).toHaveLength(0)

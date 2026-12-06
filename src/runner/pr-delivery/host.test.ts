@@ -272,6 +272,7 @@ test("reruns only the failed Actions job while its original head is still on the
   const head = oid("a")
   let prHead = head
   let status = "in_progress"
+  let attempt = 1
   const posts: string[] = []
   const host = githubPrDeliveryHost(async (_directory, _executable, args) => {
     const path = args.at(-1)!
@@ -280,12 +281,18 @@ test("reruns only the failed Actions job while its original head is still on the
     else if (path.endsWith("/actions/runs/12"))
       result = {
         status,
-        run_attempt: 1,
+        run_attempt: attempt,
         head_sha: head,
         head_repository: { full_name: "acme/project" },
       }
     else if (path.endsWith("/actions/jobs/31"))
-      result = { name: "build", run_id: 12, status: "completed", conclusion: "failure" }
+      result = {
+        name: "build",
+        run_id: 12,
+        run_attempt: 1,
+        status: "completed",
+        conclusion: "failure",
+      }
     else if (path.endsWith("/pulls/21"))
       result = { state: "open", head: { sha: prHead, repo: { full_name: "acme/project" } } }
     else throw Error(path)
@@ -302,5 +309,8 @@ test("reruns only the failed Actions job while its original head is still on the
   await retry()
   prHead = oid("b")
   await expect(retry()).rejects.toThrow("bound PR changed")
+  prHead = head
+  attempt = 2
+  await expect(retry()).rejects.toThrow("job changed")
   expect(posts).toEqual(["repos/acme/project/actions/jobs/31/rerun"])
 })

@@ -300,14 +300,20 @@ export function setupProjects(ctx: Ctx) {
           ? ""
           : String(settings().commentSkipConfidence ?? defaultCommentSkipConfidence)
       const [jobs, setJobs] = createSignal<string>()
+      const [draftJobs, setDraftJobs] = createSignal<string>()
       const save = async () => {
         const approvals = count() ?? String(settings().requiredHumanApprovals)
         const names = jobs() ?? settings().retryTestJobs.join(", ")
+        const draftNames = draftJobs() ?? settings().draftChecks?.join(", ") ?? ""
         const confidence = (cutoff() ?? savedCutoff()).trim()
         const policy = RepositoryReviewSchema.safeParse({
           ...settings(),
           requiredHumanApprovals: Number(approvals),
           commentSkipConfidence: confidence ? Number(confidence) : null,
+          draftChecks: draftNames
+            .split(",")
+            .map((name) => name.trim())
+            .filter(Boolean),
           retryTestJobs: names
             .split(",")
             .map((name) => name.trim())
@@ -328,6 +334,7 @@ export function setupProjects(ctx: Ctx) {
         ) {
           if ((cutoff() ?? savedCutoff()).trim() === confidence) setCutoff(undefined)
           if ((count() ?? approvals) === approvals) setCount(undefined)
+          if ((draftJobs() ?? draftNames) === draftNames) setDraftJobs(undefined)
           if ((jobs() ?? names) === names) setJobs(undefined)
         }
       }
@@ -343,6 +350,15 @@ export function setupProjects(ctx: Ctx) {
               class="lazers-settings-number"
               value={count() ?? String(settings().requiredHumanApprovals)}
               onInput={setCount}
+              onSubmit={save}
+            />
+          </label>
+          <label>
+            Required draft checks{" "}
+            <Ui.TextInput
+              label="Required draft check names, separated by commas"
+              value={draftJobs() ?? settings().draftChecks?.join(", ") ?? ""}
+              onInput={setDraftJobs}
               onSubmit={save}
             />
           </label>
@@ -366,7 +382,12 @@ export function setupProjects(ctx: Ctx) {
           </label>
           <Ui.Button
             size="small"
-            disabled={count() === undefined && jobs() === undefined && cutoff() === undefined}
+            disabled={
+              count() === undefined &&
+              jobs() === undefined &&
+              draftJobs() === undefined &&
+              cutoff() === undefined
+            }
             onClick={save}
           >
             Save PR rules
