@@ -1,4 +1,5 @@
-import { Database } from "bun:sqlite"
+import { Database, constants } from "bun:sqlite"
+import { pathToFileURL } from "node:url"
 import { planPrioritySortSQL } from "../../runner/priority.ts"
 import { TaskStateFilter } from "../state-filter.ts"
 import { backfillPage } from "./backfill.ts"
@@ -146,10 +147,25 @@ export type LiveAudit = {
   kinds: Record<string, { count: number; references: string[] }>
 }
 
-export function auditLive(path: string): LiveAudit[] {
-  const db = new Database("file::memory:")
+export function openAuditDatabase(path: string): Database {
+  const db = new Database(
+    ":memory:",
+    constants.SQLITE_OPEN_URI | constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_CREATE,
+  )
   try {
-    db.query("ATTACH DATABASE ? AS live").run(`file:${path}?mode=ro`)
+    const live = pathToFileURL(path)
+    live.searchParams.set("mode", "ro")
+    db.query("ATTACH DATABASE ? AS live").run(live.href)
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+export function auditLive(path: string): LiveAudit[] {
+  const db = openAuditDatabase(path)
+  try {
     db.exec(SUPPORT_SQL)
     db.exec(TABLES_SQL.replace(/CREATE VIEW[\s\S]*?;\n/g, ""))
     const projects = db

@@ -313,7 +313,7 @@ test.each(["protected", "divergence"] as const)(
   },
 )
 
-test("a repair rechecks the protected changes inherited from its prior attempt", async () => {
+test("a retained worker rechecks protected changes after its target moves", async () => {
   const path = "seed.txt"
   const f = fixture({
     delayed: true,
@@ -336,19 +336,27 @@ test("a repair rechecks the protected changes inherited from its prior attempt",
   f.completeWorker(first.session_id)
   await drive(f.runtime, 8)
 
-  const repair = f.store.attempts(planID)[1]!
-  expect(repair).toMatchObject({ base_commit: candidate, state: "running" })
+  const repair = f.store.attempt(first.id)!
+  expect(repair).toMatchObject({
+    artifact: candidate,
+    state: "running",
+    session_id: first.session_id,
+  })
+  expect(repair.message_id).not.toBe(first.message_id)
+  const contentChecks = () =>
+    f.store
+      .effects(planID)
+      .filter((effect) => effect.kind === "verify:content" && effect.attempt_id === repair.id)
+  const checkedBeforeTargetMoved = contentChecks().map((effect) => effect.id)
   git(f.root, ["update-ref", ref, f.base, advance])
   f.completeWorker(repair.session_id)
   await drive(f.runtime, 5)
 
   expect(f.store.plan(planID)).toMatchObject({ state: "blocked" })
-  expect(f.store.attempts(planID)[1]).toMatchObject({ id: repair.id, state: "verifying" })
+  expect(f.store.attempt(first.id)).toMatchObject({ id: repair.id, state: "verifying" })
   expect(f.store.latestTransition(planID, taskID, "SCOPE_DECISION_REQUIRED")).toMatchObject({
     kind: "protected",
     paths: [path],
   })
-  expect(
-    f.store.effects(planID).some((e) => e.kind === "verify:content" && e.attempt_id === repair.id),
-  ).toBe(false)
+  expect(contentChecks().map((effect) => effect.id)).toEqual(checkedBeforeTargetMoved)
 })

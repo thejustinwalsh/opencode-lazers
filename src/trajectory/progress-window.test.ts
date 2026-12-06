@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test"
-import { firstAttemptID, makeFixture, secondAttemptID } from "../../test/trajectory/fixture.ts"
+import {
+  firstAttemptID,
+  makeFixture,
+  removeProgressRecordingTime,
+  secondAttemptID,
+} from "../../test/trajectory/fixture.ts"
 import { projectProgressFact } from "../progress/projection.ts"
 import { meterReads } from "../runner/read-meter.fixture.ts"
 
@@ -96,7 +101,7 @@ test("a progress table without recorded_at still reads, with a null recording ti
   const fixture = makeFixture()
   try {
     seed(fixture)
-    fixture.store.atomic((db) => db.exec("ALTER TABLE runner_progress DROP COLUMN recorded_at"))
+    fixture.store.atomic(removeProgressRecordingTime)
     const rows = [...fixture.store.progressReportWindow([firstAttemptID], 50, 20).pages].flat()
     expect(rows).toHaveLength(50)
     expect(rows.every((row) => row.recorded_at === null)).toBe(true)

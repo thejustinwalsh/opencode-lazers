@@ -54,8 +54,11 @@ function hostClient(transcripts: Map<string, unknown[]>) {
 beforeAll(async () => {
   made = makeFixture()
   project = made.directory
+  seedDisplayCorpus(made)
   const plan = made.receipt.planID
   made.store.atomic((db) => {
+    // Retire the progress corpus' active predecessor before adding the takeover attempt.
+    db.query("UPDATE runner_attempts SET state='failed' WHERE id=?").run(firstAttemptID)
     // A takeover attempt of the same task (Architect finishing it), and plan-level rows.
     db.query(
       "INSERT INTO runner_attempts(id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,artifact,policy,state,started_at,token_count,tool_count,retry_count,cost) VALUES(?,?,?,3,'ses-takeover','msg-third',?,?,NULL,?,'running',5000,0,0,0,NULL)",
@@ -100,7 +103,6 @@ beforeAll(async () => {
       error: { type: "ProviderError", message: "PRIVATE-ERROR-TEXT" },
     } as never,
   ]
-  seedDisplayCorpus(made)
   // The recorder's rows for the host's tool parts: the call's own timing endpoints (the part's
   // `time.ran` and `time.completed`) beside its first and last observation. The failed call was
   // first observed at its input (1030), the successful one only after its call (2024); a
@@ -475,7 +477,7 @@ test("trajectory.attempts: a task's attempts in number order, with the takeover 
     "number",
   )
   expect(list.map((row) => [row.number, row.id, row.state, row.takeover])).toEqual([
-    [1, firstAttemptID, "running", false],
+    [1, firstAttemptID, "failed", false],
     [2, secondAttemptID, "accepted", false],
     [3, takeoverAttemptID, "running", true],
   ])

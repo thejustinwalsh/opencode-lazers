@@ -280,6 +280,12 @@ test("all personas resolve task > project > shared, with explicit absence and in
   }
 })
 
+test("mapping subjects normalize legacy aliases without changing exact custom IDs", () => {
+  expect(ModelMappingSubject.parse("lazers-implementor")).toBe("implementor")
+  expect(ModelMappingSubject.parse("project-reviewer")).toBe("project-reviewer")
+  expect(ModelMappingSubject.safeParse("").success).toBe(false)
+})
+
 test("custom native IDs use the existing shared/project mapping store without route rewriting", () => {
   const repository = open(databasePath(), "/project")
   const mappings = new ModelMappingStore(repository)

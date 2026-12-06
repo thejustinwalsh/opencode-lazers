@@ -20,7 +20,7 @@ test("structured context, reasoning and full inputs are omitted at durable write
     recorder.recordToolHook({
       tool: "example",
       sessionID,
-      agent: "lazers-implementor",
+      agent: "implementor",
       messageID: "msg_hook",
       callID: "call_hook",
       status: "completed",

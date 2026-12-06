@@ -239,7 +239,7 @@ function loadHost() {
         emptyOutDir: true,
         minify: false,
         lib: { entry, formats: ["es"], fileName: "tasks-streams-dom-test" },
-        rolldownOptions: { output: { codeSplitting: false } },
+        rolldownOptions: { external: ["electron"], output: { codeSplitting: false } },
       },
     })
     return (await import(

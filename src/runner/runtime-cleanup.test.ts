@@ -851,10 +851,12 @@ test.each([false, true])(
     const plan = f.store.plan(f.receipt.planID)!
     const attempt = f.store.attempts(plan.id)[0]!
     const worker = f.sessions.get(attempt.session_id)!
-    if (omittedAgent)
+    if (omittedAgent) {
+      worker.agent = "lazers-implementor"
       f.store.atomic((db) =>
         db.query("UPDATE runner_attempts SET policy='{}' WHERE id=?").run(attempt.id),
       )
+    }
 
     git(f.root, ["merge", "--ff-only", plan.artifact!])
     const retired: string[] = []
@@ -866,7 +868,7 @@ test.each([false, true])(
     }
     f.host.retireIntegratedWorker = async (input) => {
       expect(input).toMatchObject({
-        agentID: "lazers-implementor",
+        agentID: omittedAgent ? "lazers-implementor" : "implementor",
         attemptID: attempt.id,
         workspace: attempt.workspace,
         sessionID: attempt.session_id,

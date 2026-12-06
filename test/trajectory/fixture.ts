@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite"
 import { installExtensions } from "../../src/storage/installation/contract.ts"
 import { integrationReviewInstallationExtension } from "../../src/storage/installation/integration-review.ts"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -16,6 +17,14 @@ export const firstAttemptID = "73cf4094-c79a-4e16-9705-aac76becaa44"
 export const secondAttemptID = "509e5ba7-6b7e-40eb-8f49-25b3789c1ba6"
 const finalCommit = "b".repeat(40)
 export const cursorSecret = new Uint8Array(32).fill(7)
+
+export function removeProgressRecordingTime(db: Database) {
+  // The modern UPDATE trigger refers to recorded_at; a legacy table never had that dependency.
+  db.exec(`
+    DROP TRIGGER IF EXISTS observation_revision_runner_progress_UPDATE;
+    ALTER TABLE runner_progress DROP COLUMN recorded_at;
+  `)
+}
 
 function makeMessages(which: "failed" | "accepted") {
   if (which === "failed")

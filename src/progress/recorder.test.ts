@@ -4,6 +4,7 @@ import { DateTime } from "effect"
 import { TaskRepository } from "../storage.ts"
 import { RunnerStore } from "../runner/store.ts"
 import { Tool } from "@opencode/schema/tool"
+import { removeProgressRecordingTime } from "../../test/trajectory/fixture.ts"
 import { makeFixture, firstAttemptID, secondAttemptID } from "./test-fixture.ts"
 import { ProgressRecorder } from "./recorder.ts"
 import { projectProgressFact } from "./projection.ts"
@@ -368,7 +369,7 @@ test("requested file targets enrich only the exact active call without changing 
     const call = {
       tool: "read",
       sessionID: workerSession,
-      agent: "lazers-implementor",
+      agent: "implementor",
       messageID: "msg-file-call",
       callID: "call-shared",
       input: {
@@ -506,28 +507,6 @@ test("requested file targets enrich only the exact active call without changing 
     ])
       expect(completedFact.payload).not.toContain(decoy)
 
-    fixture.store.atomic((db) =>
-      db.query("UPDATE runner_attempts SET state='running' WHERE id=?").run(secondAttemptID),
-    )
-    expect(
-      recorder.recordToolTargets({
-        ...call,
-        sessionID: "ses-accepted",
-        messageID: "msg-second-session",
-        input: { path: "src/second-session.ts" },
-      }),
-    ).toBeGreaterThan(0)
-    const collisionRows = fixture.store
-      .progressFacts([firstAttemptID, secondAttemptID])
-      .filter((row) => row.call_id === call.callID)
-    expect(collisionRows).toHaveLength(2)
-    expect(
-      collisionRows.map((row) => [row.session_id, JSON.parse(row.payload).fileTargets.paths[0]]),
-    ).toEqual([
-      ["ses-failed", "src/visible.ts"],
-      ["ses-accepted", "src/second-session.ts"],
-    ])
-
     const terminalFirst = "call-terminal-first"
     recorder.recordNativeEvent(
       toolEvent(
@@ -554,9 +533,29 @@ test("requested file targets enrich only the exact active call without changing 
     expect(JSON.parse(terminalFact.payload)).toMatchObject({ status: "failed" })
     expect(JSON.parse(terminalFact.payload).fileTargets).toBeUndefined()
 
-    fixture.store.atomic((db) =>
-      db.query("UPDATE runner_attempts SET state='failed' WHERE id=?").run(firstAttemptID),
-    )
+    fixture.store.atomic((db) => {
+      db.query("UPDATE runner_attempts SET state='failed' WHERE id=?").run(firstAttemptID)
+      db.query("UPDATE runner_attempts SET state='running' WHERE id=?").run(secondAttemptID)
+    })
+    expect(
+      recorder.recordToolTargets({
+        ...call,
+        sessionID: "ses-accepted",
+        messageID: "msg-second-session",
+        input: { path: "src/second-session.ts" },
+      }),
+    ).toBeGreaterThan(0)
+    const collisionRows = fixture.store
+      .progressFacts([firstAttemptID, secondAttemptID])
+      .filter((row) => row.call_id === call.callID)
+    expect(collisionRows).toHaveLength(2)
+    expect(
+      collisionRows.map((row) => [row.session_id, JSON.parse(row.payload).fileTargets.paths[0]]),
+    ).toEqual([
+      ["ses-failed", "src/visible.ts"],
+      ["ses-accepted", "src/second-session.ts"],
+    ])
+
     expect(
       recorder.recordToolTargets({
         ...call,
@@ -585,7 +584,7 @@ test("two database connections allocate unique ordered sequences and reports res
         Promise.resolve().then(() =>
           (index % 2 ? first : second).report({
             sessionID: workerSession,
-            agent: "lazers-implementor",
+            agent: "implementor",
             callID: `report-${index}`,
             messageID: `message-${index}`,
             message: `Checkpoint ${index}`,
@@ -602,7 +601,7 @@ test("two database connections allocate unique ordered sequences and reports res
     )
     const duplicate = first.report({
       sessionID: workerSession,
-      agent: "lazers-implementor",
+      agent: "implementor",
       callID: "report-0",
       messageID: "message-0",
       message: "Checkpoint 0",
@@ -1592,7 +1591,7 @@ test("recorded-at migration preserves legacy progress identity and leaves legacy
         .get("legacy-progress-row")!
       // S2-4: the legacy layout also predates the runner generation record.
       db.query("DELETE FROM schema_modules WHERE module='runner'").run()
-      db.exec("ALTER TABLE runner_progress DROP COLUMN recorded_at")
+      removeProgressRecordingTime(db)
       return row.seq
     })
 
@@ -1668,9 +1667,10 @@ test("startup reconciliation resolves a claimed reminder by exact synthetic iden
     )
     expect(secondClaim).toBeUndefined()
 
-    fixture.store.atomic((db) =>
-      db.query("UPDATE runner_attempts SET state='running' WHERE id=?").run(firstAttemptID),
-    )
+    fixture.store.atomic((db) => {
+      db.query("UPDATE runner_attempts SET state='accepted' WHERE id=?").run(secondAttemptID)
+      db.query("UPDATE runner_attempts SET state='running' WHERE id=?").run(firstAttemptID)
+    })
     const interruptedClaim = restarted.claimReminder(
       "ses-failed",
       "Provide the remaining handoff.",
@@ -2357,7 +2357,7 @@ test("a 5,000-character progress note is accepted and read back whole", () => {
     expect(ProgressInput.safeParse({ message: note }).success).toBe(true)
     const saved = recorder.report({
       sessionID: workerSession,
-      agent: "lazers-implementor",
+      agent: "implementor",
       callID: "long-note",
       messageID: "message-long-note",
       message: note,

@@ -71,7 +71,8 @@ test("only the owning Architect wakes for a settled review across a native resta
           `SELECT id,session_id,state,architect_session_id,final_commit,report_json,completion_json FROM runner_integration_reviews LIMIT 1`,
         )
         .get()
-    const startBranch = (await $`git -C ${fixture.root} branch --show-current`.text()).trim()
+    const startBranch = "native-review-target"
+    await $`git -C ${fixture.root} switch -c ${startBranch}`.quiet()
     const prompts = new Map<string, (() => ScriptedReply | Promise<ScriptedReply>)[]>()
     const auditorReport = fixture.provider.deferReply()
     const correctedReport = fixture.provider.deferReply()

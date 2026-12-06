@@ -697,6 +697,8 @@ test("a consumed batch covers exactly its original notices after restart and rea
   }
   expect(await deliver()).toBe(true)
   const batch = f.inbox.get("owner")![0]!
+  const member = f.store.outboxForDelivery().find((row) => row.plan_id === second)!
+  const carrier = f.store.outboxForDelivery().find((row) => row.message_id === batch.id)!
   f.sessions
     .get("owner")!
     .messages.push({ id: batch.id, type: "synthetic", metadata: batch.metadata, text: "" })
@@ -707,6 +709,10 @@ test("a consumed batch covers exactly its original notices after restart and rea
   f.host.outcomeInbox = inbox
   expect(await deliverPendingOutcomes(reopened)).toBe(true)
   expect(reopened.store.outboxForDelivery().map((row) => row.plan_id)).toEqual([first])
+  expect(reopened.store.outboxReceipts(member.id).at(-1)).toEqual({
+    kind: "merged-into-notice",
+    byOutboxID: carrier.id,
+  })
   await deliverPendingOutcomes(reopened)
   expect(f.notifications.map((row) => row.sessionID)).toEqual(["owner", "owner"])
   expect(f.notifications[0]!.text).toContain(second)

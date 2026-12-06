@@ -1799,6 +1799,55 @@ test("live idle check counts active descendants of the worker but not unrelated 
   expect((await fixture.host.session("ses_worker"))?.activeChildren).toBe(2)
 })
 
+test("a native shell result continues only the current assignment and requires its own assistant reply", async () => {
+  const reply = (id: string) => ({
+    id,
+    type: "assistant",
+    time: { completed: 1 },
+    finish: "stop",
+    content: [],
+  })
+  const shell = {
+    id: "msg_shell",
+    type: "synthetic",
+    metadata: { source: "shell", shellID: "sh_test", jobID: "job_test", state: "completed" },
+  }
+  const restart = {
+    id: "msg_restart",
+    type: "synthetic",
+    metadata: { notice: "restart" },
+  }
+  const messages = [
+    { id: "msg_old", type: "user" },
+    { id: "msg_assigned", type: "user" },
+    reply("msg_prior_reply"),
+    shell,
+    restart,
+    reply("msg_report"),
+  ]
+  const { host } = nativeLivenessFixture({ messages })
+  const expected = { inputID: restart.id, restartInputs: [shell.id, "msg_assigned"] }
+  expect(await host.completionInput!("ses_worker", "msg_report")).toEqual(expected)
+  expect(await host.completionInput!("ses_worker", "msg_prior_reply")).toBeUndefined()
+  expect((await host.session("ses_worker", { messages: true }))?.turn).toMatchObject(expected)
+
+  const userShell = {
+    id: "msg_user_shell",
+    type: "synthetic",
+    metadata: { source: "shell", shellID: "sh_user", state: "completed" },
+  }
+  messages.splice(-2, 0, userShell)
+  expect(await host.completionInput!("ses_worker", "msg_report")).toEqual({
+    inputID: restart.id,
+    restartInputs: [userShell.id],
+  })
+  messages.splice(messages.indexOf(userShell), 1, { id: "msg_unrelated", type: "user" })
+  expect(await host.completionInput!("ses_worker", "msg_report")).toEqual({
+    inputID: restart.id,
+    restartInputs: ["msg_unrelated"],
+  })
+})
+
 test("compacted worker turns retain the actual latest input without replaying history", async () => {
   for (const latestType of ["user", "synthetic"] as const) {
     const fixture = nativeLivenessFixture({

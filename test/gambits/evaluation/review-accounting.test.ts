@@ -216,6 +216,10 @@ test("shared graph execution allocates once over observed participants; shared r
   expect(effort()).toEqual([null, null])
   await f.fetch(attempts[1]!)
   expect(effort()).toEqual([10, 10])
+  f.repository.atomic((db) => {
+    for (const attempt of attempts)
+      db.query("UPDATE runner_attempts SET state='accepted' WHERE id=?").run(attempt.id)
+  })
 
   const review = stageReview(
     f.runner,
