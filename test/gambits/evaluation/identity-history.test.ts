@@ -45,6 +45,9 @@ test("owned review rounds retain plan, review, order, session and input identity
   const f = await fixture()
   const attempt = await f.taskAndAttempt("owned-review")
   const foreign = await f.taskAndAttempt("foreign-review")
+  f.repository.atomic((db) =>
+    db.query("UPDATE runner_attempts SET state='accepted' WHERE id=?").run(attempt.id),
+  )
   const parent = "review-owner"
   const route = { providerID: "exact", id: "reviewer", variant: "high" }
   const review = stageReview(
