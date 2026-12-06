@@ -812,10 +812,8 @@ test.each(["cancel", "reassign"] as const)(
     }
     release()
     if (race === "reassign") {
-      // Ownership is advisory: the plan moved, so the command is re-read and its live
-      // Architect caller applies it once against the current state.
       await expect(resume).resolves.toBeDefined()
-      expect(f.store.plan(planID)?.owner).toBe("owner")
+      expect(f.store.plan(planID)?.owner).toBe("new-owner")
       return
     }
     // Cancellation wins: the recorded state, not a stale version, refuses the resume.
