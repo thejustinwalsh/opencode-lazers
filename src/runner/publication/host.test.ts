@@ -44,6 +44,7 @@ function fakeHost(
     fetchURL?: string
     pushURL?: string
     ancestor?: boolean
+    remoteAdvanced?: boolean
     branchAncestor?: boolean
     baseHead?: string
   } = {},
@@ -66,6 +67,8 @@ function fakeHost(
       }
     if (executable === "git" && args[0] === "cat-file") return { code: 0, stdout: "", stderr: "" }
     if (executable === "git" && args[0] === "merge-base") {
+      if (args[3] === remoteHead && options.remoteAdvanced === false)
+        return { code: 1, stdout: "", stderr: "" }
       const branchCheck = args[2] === remoteHead
       const isAncestor = branchCheck ? options.branchAncestor !== false : options.ancestor !== false
       return { code: isAncestor ? 0 : 1, stdout: "", stderr: "" }
@@ -241,24 +244,37 @@ test("requires a same-repository head identity", async () => {
   )
 })
 
-test("updates and re-reads a bound pull request after an ancestor push", async () => {
-  const old = "b".repeat(40)
-  const pull = pullRequest({ headRefOid: old })
-  const fake = fakeHost({ list: [pull], remoteHead: old })
-  const result = await publishReviewedCommit(
-    {
-      ...input,
-      expectedRemoteHead: old,
-      boundPullRequest: {
-        id: "PR_kwDO123",
-        number: 12,
-        url: "https://github.com/acme/widget/pull/12",
+test.each(["unchanged", "advanced", "rewritten", "divergent", "unconfirmed"] as const)(
+  "publishes only continuous history to a bound PR (%s)",
+  async (movement) => {
+    const old = "b".repeat(40)
+    const pull = pullRequest({ headRefOid: movement === "unconfirmed" ? commit : old })
+    const fake = fakeHost({
+      list: [pull],
+      remoteHead: old,
+      remoteAdvanced: movement !== "rewritten",
+      branchAncestor: movement !== "divergent",
+    })
+    const publish = publishReviewedCommit(
+      {
+        ...input,
+        expectedRemoteHead: movement === "unchanged" ? old : "d".repeat(40),
+        boundPullRequest: {
+          id: "PR_kwDO123",
+          number: 12,
+          url: "https://github.com/acme/widget/pull/12",
+        },
       },
-    },
-    fake.command,
-  )
-  expect(result.pullRequest.headRefOid).toBe(commit)
-})
+      fake.command,
+    )
+    if (movement === "advanced" || movement === "unchanged") {
+      expect((await publish).pullRequest.headRefOid).toBe(commit)
+    } else {
+      await expect(publish).rejects.toThrow("remote branch moved")
+      expect(fake.calls.some(([tool, action]) => tool === "git" && action === "push")).toBe(false)
+    }
+  },
+)
 
 test("publishes through a real local bare Git remote with fake GitHub", async () => {
   const root = await mkdtemp(join(tmpdir(), "lazers-host-test-"))

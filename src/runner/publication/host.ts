@@ -335,8 +335,15 @@ export async function publishReviewedCommit(
       throw new Error("The bound GitHub pull request identity does not match")
   }
   const expected = input.expectedRemoteHead ?? undefined
-  if (expected && existing !== expected && existing !== input.reviewedCommit)
-    throw new Error("The remote branch moved since its reviewed head")
+  if (expected && existing !== expected && existing !== input.reviewedCommit) {
+    if (
+      !existing ||
+      !input.boundPullRequest ||
+      pullRequest?.headRefOid !== existing ||
+      !(await isAncestor(command, input, expected, existing))
+    )
+      throw new Error("The remote branch moved since its reviewed head")
+  }
   if (existing && existing !== input.reviewedCommit) {
     if (!(await isAncestor(command, input, existing, input.reviewedCommit)))
       throw new Error("The remote branch moved since its reviewed head")
