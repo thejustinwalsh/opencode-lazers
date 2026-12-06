@@ -179,7 +179,7 @@ async function submitStandaloneMerge(
       context.repository.projectDirectory,
       context.target.id,
     )
-    if (!delivery) return undefined
+    if (delivery?.state !== "standalone") return undefined
     observeReviewWatchIn(
       db,
       delivery,
@@ -200,7 +200,9 @@ async function submitStandaloneMerge(
       ?.target.mergePolicy !== "auto"
   )
     return "manual"
-  if (!reviewActionIsCurrent(context, currentFacts(context))) return "retry"
+  const current = currentFacts(context)
+  if (current.delivery?.state !== "standalone" || !reviewActionIsCurrent(context, current))
+    return "retry"
   assertLeaseCurrent(context)
   await context.command(
     context.directory,

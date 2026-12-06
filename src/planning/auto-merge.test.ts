@@ -259,6 +259,44 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   expect(calls.map((args) => args[0])).toEqual(["api"])
   calls.length = 0
   changePolicy("auto")
+  const standalone = await host.observePullRequest()
+  expect(
+    await autoMergeReviewAction({
+      repository,
+      controls,
+      directory: "/project",
+      action,
+      host,
+      command: async (directory, executable, args) => {
+        if (args[0] === "api") {
+          const stacked = delivery.observe("/project", targetID, {
+            ...standalone,
+            stackStatus: "stacked",
+            stack: {
+              repository: standalone.repository,
+              number: 7,
+              trunk: "main",
+              members: [
+                {
+                  number: 1,
+                  branch: standalone.branch,
+                  head,
+                  base: "main",
+                  state: "OPEN",
+                  mergedAt: null,
+                },
+              ],
+            },
+          })
+          expect(stacked.state).toBe("stacked")
+        }
+        return command(directory, executable, args)
+      },
+    }),
+  ).toBe("retry")
+  expect(calls.map((args) => args[0])).toEqual(["api"])
+  calls.length = 0
+  delivery.observe("/project", targetID, standalone)
   await autoMergeReviewAction({
     repository,
     controls,
