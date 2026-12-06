@@ -72,7 +72,7 @@ The completion tool runs the mechanical checks and returns the first actionable 
 
 ## Routes and workers
 
-[`ModelMappingResolver.resolve()`](../../src/models/mapping-resolver.ts) resolves task, project, then shared mappings. [`Dispatch.resolveTaskDispatchRoute()`](../../src/runner/dispatch.ts) selects the task route. An explicit plan `workerModel` overrides mappings. Otherwise, the runtime uses the selected persona route, then the configured implementor route.
+[`ModelMappingResolver.resolve()`](../../src/models/mapping-resolver.ts) resolves task, project, then shared mappings. [`Dispatch.resolveTaskDispatchRoute()`](../../src/runner/dispatch.ts) selects the task route. An explicit plan `workerModel` overrides mappings. An explicit node persona keeps its assigned route. For an unassigned Implementor, the dispatcher asks the configured Jev decision model which specialty fits the task, then asks whether the acceptance criteria support that choice. The leading specialty must score at least 0.80, lead the runner-up by 0.20, and clear a focused confirmation at 0.80. Only tasks marked low risk qualify for Small. A mixed task, uncertain result, unavailable judge or unmapped specialty uses the configured general Implementor. With no specialist mappings the dispatcher goes straight to general. The task revision’s decision is recorded on the plan, and admission freezes the exact model in the attempt. Retained turns resume that attempt.
 
 Preserve the exact provider, model, and variant. Catalog metadata does not veto a configured route. Keep native route failures visible; do not substitute another model or effort. Running attempts keep their recorded route.
 

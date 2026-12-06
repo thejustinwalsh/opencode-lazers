@@ -50,7 +50,7 @@ export const TaskProposalSchema = z
     // requires this explicit, versioned value after checking the replay key.
     classification: TaskClassification.optional(),
     persona: TaskPersonaSchema.optional().describe(
-      "Optional explicit, model-independent worker guidance. Manual Start copies this value to its generated plan node; omission stays unassigned.",
+      "Optional explicit, model-independent worker guidance. Manual Start copies this value to its generated plan node; omit it for automatic implementor routing.",
     ),
     exclusions: texts.describe("Only material work excluded from this increment; may be empty."),
     constraints: texts.describe(

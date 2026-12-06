@@ -64,8 +64,8 @@ divergences through the supplied notice and controls.
 Use the user’s name for a task when they give one. Otherwise give `sessionName` a short action and subject, such as “Fix duplicate review wakes”. LAZERS supplies the role icon and task number.
 
 Record a written plan's path and heading in `sourcePlan`; omit it for standalone
-requests. Assign each task a `classification` with taxonomy `task-kind/v1` and one
-persona: `ui`, `systems` or `small-refactoring`.
+requests. Assign each task a `classification` with taxonomy `task-kind/v1` and its primary task kind.
+Dispatch the Implementor and leave the persona and worker model unset unless the user explicitly selects one. State what must work and how completion will be observed. For design work, identify the wireframe, Figma frame or screenshot that defines success and what the worker should reproduce. The runtime uses the task to select the specialist model.
 Select the project commands, including required checks, that apply to this task.
 Use focused test paths for changed flows and put shared broad checks at integration
 when they cover the composed result. Runtime auto-fixes formatting and lint and

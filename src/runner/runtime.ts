@@ -656,6 +656,7 @@ export class TaskRuntime {
     this.commandsControl = new CommandsControl(this.core, {
       hold: (...args) => this.journal.hold(...args),
       outcome: (...args) => this.journal.outcome(...args),
+      canRouteImplementor: (...args) => this.dispatchModule.canRouteImplementor(...args),
       resolveTaskDispatchRoute: (...args) => this.dispatchModule.resolveTaskDispatchRoute(...args),
       assertNoDispatchedDependents: (...args) =>
         this.retainedRepairPreparation.assertNoDispatchedDependents(...args),
@@ -1433,6 +1434,10 @@ export class TaskRuntime {
     this.prDelivery?.setCommentJudge(judge)
   }
 
+  setImplementorJudge(judge: import("./implementor-routing.ts").ImplementorJudge) {
+    this.dispatchModule.implementorJudge = judge
+  }
+
   setCompletionJevJudge(judge: CompletionJevJudge | undefined) {
     this.completionJevJudge = judge
     this.integrationReviews.setJevJudge(judge)
@@ -1665,7 +1670,12 @@ export class TaskRuntime {
       workerModel = await this.host.workerModel?.()
       this.assertManualStartActive()
       existing = this.store.execution(task.id)
-      if (!existing && !workerModel) assertTaskPersonaForManualStart(task)
+      if (
+        !existing &&
+        !workerModel &&
+        !this.dispatchModule.canRouteImplementor("implementor", task.id)
+      )
+        assertTaskPersonaForManualStart(task)
     }
     return existing
   }

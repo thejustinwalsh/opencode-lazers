@@ -32,6 +32,8 @@ The **Benchmark** view shows models matched to published scores. LAZERS checks f
 
 **Assignments** lists the models LAZERS runs: **Architect**, **Implementor** (with its **UI**, **Systems** and **Small task / refactoring** kinds indented beneath it) **Auditor** and **Planning agents** (one route shared by the five hidden, read-only planning agents; unset, they use the Implementor's model). Select a row to change its model, effort and whether the choice applies to all projects or this project; a kind can also apply to one task. The word at the right of a row says whose model it is: `project`, `shared`, `OpenCode` (the agent's own OpenCode setting) or `default`. An agent route applies when LAZERS starts or continues an Architect session and to every Implementor and Auditor run, and takes effect on the next session without a restart; a model you pick yourself in the composer for a session you start still applies to that session. A kind with no route of its own uses the Implementor's model. New workers use the saved route; running workers keep theirs.
 
+Assign a vision-capable model to **UI** for wireframes, design interpretation and first implementations from visual references. With a decision model selected, the dispatcher can choose that assignment from the task’s objective and acceptance criteria. Routine page reflow and component cleanup can use the general **Implementor** with the task’s suggested skills.
+
 In a project session, select an agent in **Agents → Assignments**, then choose **Edit instructions**. Add your text under **Project supplement** and select **Save**. Expand **Prompt layers** to see the combined saved instructions. The supplement applies to that agent's next turn in the project and its managed worktrees.
 
 ## Automations
