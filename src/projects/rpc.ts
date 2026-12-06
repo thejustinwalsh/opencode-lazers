@@ -313,7 +313,7 @@ export function projectsOperations(
              WHERE project_directory=?
                AND (disposition IS NULL OR disposition='manual')
                AND (
-                 json_extract(action_json,'$.kind')='humanReviewReady'
+                 (json_extract(action_json,'$.kind') IN ('feedback','checkFailed','reviewSetup') AND attempts>0 AND due_at IS NOT NULL) OR json_extract(action_json,'$.kind')='humanReviewReady'
                  OR (
                    json_extract(action_json,'$.kind')='mergeReady'
                    AND (
@@ -350,7 +350,13 @@ export function projectsOperations(
                 typeof value.taskID !== "string" ||
                 !Number.isSafeInteger(value.pullRequestNumber) ||
                 typeof value.pullRequestURL !== "string" ||
-                !["humanReviewReady", "mergeReady"].includes(String(value.kind)) ||
+                ![
+                  "humanReviewReady",
+                  "mergeReady",
+                  "feedback",
+                  "checkFailed",
+                  "reviewSetup",
+                ].includes(String(value.kind)) ||
                 typeof value.brief !== "string"
               )
                 return []
@@ -362,7 +368,7 @@ export function projectsOperations(
                   taskID: value.taskID,
                   pullRequestNumber: value.pullRequestNumber as number,
                   pullRequestURL: value.pullRequestURL,
-                  kind: value.kind as "humanReviewReady" | "mergeReady",
+                  kind: value.kind as (typeof actions)[number]["kind"],
                   brief: value.brief,
                 },
               ]

@@ -75,7 +75,15 @@ test("reports a failed check for gh checks exit 1", async () => {
   const calls: string[][] = []
   const result = await enrollPullRequest(
     { ...input, policy: { promoteDraft: true, draftChecks: ["build"] } },
-    commandFor(true, calls, [{ name: "build", state: "FAILURE", bucket: "fail" }], 1),
+    commandFor(
+      true,
+      calls,
+      [
+        { name: "build", state: "FAILURE", bucket: "fail" },
+        { name: "build", state: "SUCCESS", bucket: "pass" },
+      ],
+      1,
+    ),
   )
   expect(result).toMatchObject({
     status: "pending",

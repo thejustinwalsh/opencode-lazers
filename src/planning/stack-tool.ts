@@ -1,3 +1,4 @@
+import type { PrDeliveryRow } from "../runner/pr-delivery/store.ts"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
 import { z } from "zod"
@@ -142,14 +143,18 @@ export type StackControlResult =
   | { status: "held"; taskID: string; reason: string }
   | { status: "merge-requested"; merge: StackMergeResult }
   | { status: "healed"; taskID: string; targetID: string; snapshot: StackSnapshot }
-  | { status: "unavailable"; reason: string }
+  | { status: "unavailable"; reason: string; standalone?: true }
 
 type Caller = { sessionID: string }
 type CurrentMembership =
   | { kind: "stack"; snapshot: StackSnapshot }
   | { kind: "standalone"; pullRequest: Awaited<ReturnType<typeof observePullRequest>> }
 
-export type StackTaskReconciler = (targetID: string) => Promise<unknown>
+export type StackTaskReconciler = (
+  targetID: string,
+) => Promise<
+  Pick<PrDeliveryRow, "state" | "currentHead" | "currentBaseBranch" | "currentBaseRevision">
+>
 export type StackTaskReplanner = (input: {
   targetID: string
   expectedHead: string
@@ -291,6 +296,7 @@ export class StackControls {
           return this.replanPullRequest(input, target, storedTarget, membership.pullRequest)
         return {
           status: "unavailable",
+          standalone: true,
           reason: "The task's PR is standalone and has no stack controls to change.",
         }
       }
@@ -462,6 +468,7 @@ export class StackControls {
       if (current.kind !== "stack")
         return {
           status: "unavailable",
+          standalone: true,
           reason: "A standalone PR cannot merge through stack controls.",
         }
       this.assertBoundTarget(current.snapshot, target, storedTarget.observedHead)
@@ -474,8 +481,6 @@ export class StackControls {
           status: "unavailable",
           reason: "The selected prefix has no approved member heads.",
         }
-      if (!watch.selectedTrunk)
-        return { status: "unavailable", reason: "The selected stack has no pinned destination." }
       if (!watch.selectedTrunk)
         return {
           status: "unavailable",
@@ -494,20 +499,9 @@ export class StackControls {
               status: "unavailable",
               reason: `PR #${member.number} has no enrolled task target to reconcile before merge.`,
             }
-          const reconciled = await this.reconcileTaskPR(memberTargetID)
-          if (!reconciled || typeof reconciled !== "object")
-            return {
-              status: "unavailable",
-              reason: `PR #${member.number} could not be reconciled.`,
-            }
-          const row = reconciled as {
-            state?: string
-            currentHead?: string | null
-            currentBaseBranch?: string | null
-            currentBaseRevision?: string | null
-          }
+          const row = await this.reconcileTaskPR(memberTargetID)
           if (
-            row.state === "reconcile" ||
+            row.state !== "stacked" ||
             row.currentHead !== member.head ||
             row.currentBaseBranch !== member.base ||
             (member.baseHead !== undefined && row.currentBaseRevision !== member.baseHead)

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
+import { projectsOperations } from "../../projects/rpc.ts"
 import { registerProject } from "../../project-key.ts"
 import { setProjectSetting, setGlobalSetting } from "../../projects/settings.ts"
 import { TaskRepository } from "../../storage.ts"
@@ -108,6 +109,8 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       return remote
     },
   }
+  let autoAttempts = 0
+  let holdNotification = true
   const judged: string[][] = []
   const start = (repository: TaskRepository) =>
     new PrDeliveryService({
@@ -123,7 +126,12 @@ test("PR Watch survives restart, delivers each current action once, and closes a
           broad: batch.comments.some((text) => text.includes("thanks")) ? 0.95 : 0.949,
         }
       },
+      onReviewAction: async () => {
+        autoAttempts++
+        throw Error("Merge queue unavailable")
+      },
       deliverReviewAction: async (action) => {
+        if (action.kind === "mergeReady" && holdNotification) return "retry"
         delivered.push(action)
         return "delivered"
       },
@@ -303,8 +311,9 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     expect(ackWatch).toBeTruthy()
     expect(Object.keys(JSON.parse(ackWatch!.snapshot).acknowledged)).toHaveLength(5)
     expect(await service.tick()).toBe(1)
-    expect(delivered).toHaveLength(1)
+    expect(delivered).toHaveLength(2)
 
+    expect(delivered.at(-1)?.kind).toBe("humanReviewReady")
     setGlobalSetting(repository, "reviewDebounceSeconds", 12)
     setGlobalSetting(repository, "reviewPollSeconds", 90)
     remote = observation(
@@ -353,15 +362,15 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       }),
     )
     row = await tick(now + 4 * 60_000)
-    expect(delivered).toHaveLength(1)
+    expect(delivered).toHaveLength(2)
     expect(row.nextWakeAt).toBe(now + 12_000)
     await tick(now + 12_000)
-    expect(delivered).toHaveLength(2)
-    expect(delivered[1]?.brief).toContain("visitor: Edited question about this input")
+    expect(delivered).toHaveLength(3)
+    expect(delivered[2]?.brief).toContain("visitor: Edited question about this input")
     acknowledgePrFeedback(
       repository,
       targetID,
-      delivered[1]!.id,
+      delivered[2]!.id,
       "Replied to the edited thread and recorded the requested change.",
       now,
     )
@@ -394,13 +403,13 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     row = await tick(now + 4 * 60_000)
     expect(row.nextWakeAt).toBe(now + 90_000)
     expect(retries).toEqual(["31"])
-    expect(delivered).toHaveLength(2)
+    expect(delivered).toHaveLength(3)
     await service.stop()
     repository.close()
     repository = new TaskRepository(database, directory)
     service = start(repository)
     await tick(now + 90_000)
-    expect(delivered).toHaveLength(2)
+    expect(delivered).toHaveLength(3)
     const job = remote.review!.checks.find((c) => c.name === "build")!
     job.actionsJob = { name: "build", runID: "12", jobID: "32" }
     await tick(now + 90_000)
@@ -509,6 +518,20 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       }),
     )
     row = await tick(now + 4 * 60_000)
+    await tick(now + 60_000)
+    await tick(now + 60_000)
+    expect(autoAttempts).toBe(3)
+    const attention = await projectsOperations(repository, {
+      sessionOf: async (id) => ({ id, agent: "architect", archived: false }),
+      loaded: () => [directory],
+    }).reviewAttention("owner")
+    expect(attention).toMatchObject({
+      ok: true,
+      actions: [{ kind: "mergeReady", targetID, brief: expect.stringContaining("three attempts") }],
+    })
+    holdNotification = false
+    await tick(now + 60_000)
+    expect(autoAttempts).toBe(3)
     expect(delivered.at(-1)?.kind).toBe("mergeReady")
     const beforeMergeActions = delivered.length
     row = await tick()
@@ -524,6 +547,25 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     row = await tick(now + 5 * 60_000)
     expect(row.state).toBe("reconcile")
     expect(delivered).toHaveLength(beforeMergeActions)
+
+    acknowledgePrFeedback(
+      repository,
+      targetID,
+      firstAction.id,
+      "Pushed the reviewed correction and replied on GitHub.",
+      now,
+    )
+    const feedbackCount = delivered.filter((a) => a.kind === "feedback").length
+    remote = observation(reviewed, factsFor(reviewed, { comments: [visitorComment] }))
+    await service.reconcileTaskPR(targetID)
+    await tick(now + 90_000)
+    expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(feedbackCount)
+    remote.review!.comments = [
+      { ...visitorComment, updatedAt: "2026-12-06T00:00:00Z", body: "What about the retry?" },
+    ]
+    await tick(now + 90_000)
+    await tick(now + 12_000)
+    expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(feedbackCount + 1)
 
     remote = observation(reviewed, factsFor(reviewed), "MERGED")
     row = await service.reconcileTaskPR(targetID)

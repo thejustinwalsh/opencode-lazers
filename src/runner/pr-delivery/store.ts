@@ -442,7 +442,30 @@ function updateRow(
 
 export function installPrDeliverySchema(db: Database): void {
   db.exec(deliveryDDL)
+  if (
+    !db
+      .query(
+        "SELECT 1 FROM pragma_table_info('runner_pr_check_workspaces') WHERE name='verifier_pid'",
+      )
+      .get()
+  ) {
+    db.exec(`ALTER TABLE runner_pr_check_workspaces ADD COLUMN verifier_pid INTEGER;
+      ALTER TABLE runner_pr_check_workspaces ADD COLUMN check_pid INTEGER;
+      UPDATE runner_pr_check_workspaces SET next_cleanup_at=0,check_pid=0 WHERE next_cleanup_at IS NULL`)
+  }
   db.exec(reviewDDL)
+  if (
+    !db
+      .query("SELECT 1 FROM pragma_table_info('runner_pr_review_actions') WHERE name='attempts'")
+      .get()
+  )
+    db.exec("ALTER TABLE runner_pr_review_actions ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+  db.exec(`INSERT OR IGNORE INTO runner_pr_feedback_responses
+    SELECT d.project_directory,d.target_id,d.repository,d.pr,j.key,j.value FROM runner_pr_comment_decisions d,json_each(d.items) j
+     WHERE d.decision='skip' OR d.architect_response IS NOT NULL;
+    INSERT OR IGNORE INTO runner_pr_feedback_responses
+    SELECT d.project_directory,d.target_id,d.repository,d.pull_request_number,j.key,j.value FROM runner_pr_review_watches w
+     JOIN runner_pr_deliveries d USING(project_directory,target_id),json_each(w.snapshot,'$.acknowledged') j`)
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name='code_review_integration_targets'").get())
     return
   db.exec(`

@@ -305,6 +305,7 @@ export function setupProjects(ctx: Ctx) {
         const names = jobs() ?? settings().retryTestJobs.join(", ")
         const confidence = (cutoff() ?? savedCutoff()).trim()
         const policy = RepositoryReviewSchema.safeParse({
+          ...settings(),
           requiredHumanApprovals: Number(approvals),
           commentSkipConfidence: confidence ? Number(confidence) : null,
           retryTestJobs: names
@@ -368,7 +369,7 @@ export function setupProjects(ctx: Ctx) {
             disabled={count() === undefined && jobs() === undefined && cutoff() === undefined}
             onClick={save}
           >
-            Save
+            Save PR rules
           </Ui.Button>
         </Ui.SettingsRow>
       )

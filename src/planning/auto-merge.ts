@@ -1,3 +1,4 @@
+import { repositoryReviewIn } from "../projects/settings.ts"
 import type { TaskRepository } from "../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import { githubPrDeliveryHost } from "../runner/pr-delivery/host.ts"
@@ -47,19 +48,34 @@ export async function autoMergeReviewAction(input: {
   const current = currentFacts()
   if (isNotReady(current)) return "retry"
 
-  const stackResult = await input.controls.call(
-    {
-      action: "merge",
-      taskID: input.action.taskID,
-      mergeMethod: "squash",
-      authorized: true,
-      actionID: input.action.id,
-    },
-    { sessionID: "runtime-review-watch" },
-  )
-  if (stackResult.status === "merge-requested") return "submitted"
-  if (stackResult.status !== "unavailable" || !stackResult.reason.includes("standalone"))
-    return "manual"
+  const command = input.command ?? stackHostCommand
+  const readMethod = () =>
+    allowedMergeMethod(
+      command,
+      input.directory,
+      target.repository!,
+      input.repository.read(
+        (db) => repositoryReviewIn(db, input.repository.projectDirectory).autoMergeMethod,
+      ),
+    )
+  const stackMethod = current.delivery?.state === "stacked" ? await readMethod() : undefined
+  if (current.delivery?.state === "stacked" && !stackMethod) return "manual"
+  if (stackMethod) {
+    const stackResult = await input.controls.call(
+      {
+        action: "merge",
+        taskID: input.action.taskID,
+        mergeMethod: stackMethod,
+        authorized: true,
+        actionID: input.action.id,
+      },
+      { sessionID: "runtime-review-watch" },
+    )
+    if (stackResult.status === "merge-requested") return "submitted"
+    if (stackResult.status !== "unavailable" || !stackResult.standalone) return "manual"
+    return "retry"
+  }
+  if (current.delivery?.state !== "standalone") return "retry"
 
   const pullRequest = target.pullRequest
   if (!pullRequest?.number) return "manual"
@@ -75,6 +91,8 @@ export async function autoMergeReviewAction(input: {
   })
   if (
     observed.state !== "OPEN" ||
+    observed.draft !== false ||
+    observed.stackStatus !== "standalone" ||
     observed.repository !== target.repository ||
     observed.pullRequestNumber !== pullRequest.number ||
     observed.head !== input.action.head ||
@@ -103,35 +121,10 @@ export async function autoMergeReviewAction(input: {
   })
   if (!refreshed || refreshed.actionID !== input.action.id || refreshed.state !== "mergeReady")
     return "retry"
-  const command = input.command ?? stackHostCommand
-  const { host: githubHost, path } = repositoryPath(target.repository)
-  const repoFacts = await command(input.directory, "gh", [
-    "api",
-    "--hostname",
-    githubHost,
-    `repos/${path}`,
-    "--jq",
-    "{allow_squash_merge,allow_merge_commit,allow_rebase_merge}",
-  ])
-  if (repoFacts.code !== 0) return "retry"
-  let methods: {
-    allow_squash_merge?: boolean
-    allow_merge_commit?: boolean
-    allow_rebase_merge?: boolean
-  }
-  try {
-    methods = JSON.parse(repoFacts.stdout) as typeof methods
-  } catch {
-    return "retry"
-  }
-  const method = methods.allow_squash_merge
-    ? "squash"
-    : methods.allow_merge_commit
-      ? "merge"
-      : methods.allow_rebase_merge
-        ? "rebase"
-        : undefined
+  const method = await readMethod()
   if (!method) return "manual"
+  if (targets.targetForTask(input.action.taskID)?.target.mergePolicy !== "auto") return "manual"
+  if (isNotReady(currentFacts())) return "retry"
   const result = await command(input.directory, "gh", [
     "pr",
     "merge",
@@ -159,4 +152,39 @@ function repositoryPath(repository: string): { host: string; path: string } {
   const parsed = repository.match(/^([^/]+)\/(.+)$/)
   if (!parsed) throw new Error("The selected GitHub repository is invalid")
   return { host: parsed[1]!, path: parsed[2]! }
+}
+
+async function allowedMergeMethod(
+  command: StackHostCommand,
+  directory: string,
+  repository: string,
+  preferred?: "squash" | "merge" | "rebase",
+) {
+  const { host: githubHost, path } = repositoryPath(repository)
+  const repoFacts = await command(directory, "gh", [
+    "api",
+    "--hostname",
+    githubHost,
+    `repos/${path}`,
+    "--jq",
+    "{allow_squash_merge,allow_merge_commit,allow_rebase_merge}",
+  ])
+  if (repoFacts.code !== 0) throw new Error("GitHub merge methods are unavailable")
+  let methods: {
+    allow_squash_merge?: boolean
+    allow_merge_commit?: boolean
+    allow_rebase_merge?: boolean
+  }
+  try {
+    methods = JSON.parse(repoFacts.stdout) as typeof methods
+  } catch {
+    throw new Error("GitHub merge methods are unavailable")
+  }
+  const supported = {
+    squash: methods.allow_squash_merge,
+    merge: methods.allow_merge_commit,
+    rebase: methods.allow_rebase_merge,
+  }
+  if (preferred) return supported[preferred] ? preferred : undefined
+  return (["squash", "merge", "rebase"] as const).find((method) => supported[method])
 }

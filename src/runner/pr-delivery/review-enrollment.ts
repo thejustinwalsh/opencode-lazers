@@ -129,9 +129,9 @@ export async function enrollPullRequest(
     )
   let facts = await readFacts()
   const configuredChecks = [...new Set(input.policy.draftChecks ?? [])]
-  let missingChecks: string[] = []
-  let failedChecks: string[] = []
-  let pendingChecks: string[] = []
+  const missingChecks: string[] = []
+  const failedChecks: string[] = []
+  const pendingChecks: string[] = []
   if (facts.draft && configuredChecks.length) {
     const result = await command(
       input.directory,
@@ -156,23 +156,14 @@ export async function enrollPullRequest(
       throw new Error("GitHub returned invalid pull request checks")
     }
     if (!Array.isArray(checks)) throw new Error("GitHub returned invalid pull request checks")
-    const byName = new Map(
-      checks
-        .map((check) => {
-          const row = check && typeof check === "object" ? (check as Check) : {}
-          return [checkName(row), row] as const
-        })
-        .filter((entry): entry is readonly [string, Check] => !!entry[0]),
-    )
-    missingChecks = configuredChecks.filter((name) => !byName.has(name))
-    failedChecks = configuredChecks.filter((name) => {
-      const check = byName.get(name)
-      return !!check && !checkPassed(check) && !checkPending(check)
-    })
-    pendingChecks = configuredChecks.filter((name) => {
-      const check = byName.get(name)
-      return !!check && checkPending(check)
-    })
+    const rows: Check[] = checks.map((check) => (check && typeof check === "object" ? check : {}))
+    for (const name of configuredChecks) {
+      const named = rows.filter((check) => checkName(check) === name)
+      if (!named.length) missingChecks.push(name)
+      else if (named.some((check) => !checkPassed(check) && !checkPending(check)))
+        failedChecks.push(name)
+      else if (named.some(checkPending)) pendingChecks.push(name)
+    }
   }
   const canPromote =
     facts.draft &&

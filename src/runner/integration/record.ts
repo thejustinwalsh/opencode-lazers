@@ -589,12 +589,13 @@ function recordSelectedTarget(input: {
             command.landingTaskID ?? existing?.target.landingTaskID ?? command.targetTaskIDs![0]!,
           mergePolicy:
             command.mergePolicy ??
-            existing?.target.mergePolicy ??
-            planDelivery?.mergePolicy ??
-            "manual",
+            (existing
+              ? (existing.target.mergePolicy ?? "manual")
+              : (planDelivery?.mergePolicy ?? "manual")),
           stackPolicy: command.stackPolicy ?? existing?.target.stackPolicy ?? "independent",
           reviewPolicy:
-            command.reviewPolicy ?? existing?.target.reviewPolicy ?? planDelivery?.reviewPolicy,
+            command.reviewPolicy ??
+            (existing ? existing.target.reviewPolicy : planDelivery?.reviewPolicy),
         }
       : undefined
   const result = targetStore.createOrExtendIn(db, {

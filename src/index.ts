@@ -394,9 +394,7 @@ export default Plugin.define({
             repository.projectDirectory,
             undefined,
             () => core.wake(),
-            async (targetID) => {
-              await runtime.reconcileTaskPR(targetID)
-            },
+            (targetID) => runtime.reconcileTaskPR(targetID),
             async (input) => {
               await runtime.replanTaskPR(input)
             },

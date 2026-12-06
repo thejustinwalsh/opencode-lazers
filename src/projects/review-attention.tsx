@@ -23,7 +23,9 @@ export function reviewAttentionNotice(action: ReviewAttentionAction) {
     title:
       action.kind === "mergeReady"
         ? `PR #${action.pullRequestNumber} ready to merge`
-        : `PR #${action.pullRequestNumber} ready for human review`,
+        : action.kind === "humanReviewReady"
+          ? `PR #${action.pullRequestNumber} ready for human review`
+          : `PR #${action.pullRequestNumber} needs attention`,
     description: `${action.brief} Open the task to inspect the current GitHub state.`,
   }
 }

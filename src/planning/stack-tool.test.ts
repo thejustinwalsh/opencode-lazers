@@ -8,7 +8,14 @@ import { StackWatchService } from "../runner/stack-watch/service.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import { installPublication } from "../runner/publication/store.ts"
 import { StackControls, StackControlInput, selectedStackMembers } from "./stack-tool.ts"
-import { observeStack, type StackSnapshot } from "../runner/stack-watch/host.ts"
+import { createStackReviewGate } from "./stack-review-gate.ts"
+import { installPrDelivery } from "../runner/pr-delivery/store.ts"
+import { PrDeliveryService } from "../runner/pr-delivery/service.ts"
+import {
+  observeStack,
+  type StackSnapshot,
+  type StackHostCommand,
+} from "../runner/stack-watch/host.ts"
 
 const snapshot: StackSnapshot = {
   repository: "github.com/example/project",
@@ -405,6 +412,12 @@ test("stack controls reconcile the bound task before controls and after delivery
     undefined,
     async (targetID) => {
       reconciled.push(targetID)
+      return {
+        state: "stacked",
+        currentHead: null,
+        currentBaseBranch: null,
+        currentBaseRevision: null,
+      }
     },
   )
   await controls.call({ action: "inspect", taskID }, { sessionID: "session" })
@@ -615,4 +628,107 @@ test("inspection reaches a standalone PR even when its old watch binding is gone
   )
   expect(replanned.status).toBe("replanned")
   expect(replans).toEqual([`feat/101:${"1".repeat(40)}`])
+})
+
+test("production reconciliation and review gate submit only the ready bottom prefix", async () => {
+  const { repository, targets } = stackControlFixture()
+  installPrDelivery(repository)
+  const [taskID, , number, branch, tip] = targets[0]!
+  const head = tip.repeat(40),
+    base = "a".repeat(40)
+  let now = 1,
+    merges = 0
+  const directory = repository.projectDirectory
+  const repo = "github.com/acme/project"
+  const service = new PrDeliveryService({
+    directory,
+    repository,
+    now: () => now,
+    host: {
+      observePullRequest: async () => ({
+        authoritative: true,
+        repository: repo,
+        pullRequestNumber: number,
+        pullRequestURL: "https://github.com/acme/project/pull/101",
+        branch,
+        head,
+        base: "main",
+        baseRevision: base,
+        state: "OPEN",
+        draft: false,
+        mergedAt: null,
+        stackStatus: "stacked",
+        stack: {
+          number: 7,
+          trunk: "main",
+          repository: repo,
+          members: [{ number, head, branch, base: "main", state: "OPEN", mergedAt: null }],
+        },
+        review: {
+          head,
+          authorLogin: "owner",
+          decision: "APPROVED",
+          mergeable: "MERGEABLE",
+          mergeStateStatus: "CLEAN",
+          autoMergeAllowed: true,
+          autoMergeEnabled: false,
+          requestedUsers: [],
+          requestedTeams: [],
+          requestedBots: [],
+          reviews: [],
+          threads: [],
+          comments: [],
+          checks: [],
+          complete: true,
+        },
+      }),
+    },
+  })
+  const command: StackHostCommand = async (_dir, executable, args) => {
+    if (executable === "git")
+      return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
+    if (args.some((a) => a.endsWith("/stacks/101")))
+      return { code: 1, stdout: "", stderr: "HTTP 404" }
+    if (args.includes("merge")) {
+      expect(args).toContain("101")
+      merges++
+      return { code: 1, stdout: "", stderr: "mock remote accepted the prefix" }
+    }
+    return {
+      code: 0,
+      stdout: args.some((a) => a.endsWith("/stacks"))
+        ? remoteStackDiscovery(0, 105)
+        : remoteStack(0, 105),
+      stderr: "",
+    }
+  }
+  try {
+    const controls = new StackControls(
+      repository,
+      "project",
+      directory,
+      command,
+      undefined,
+      (id) => service.reconcileTaskPR(id),
+      undefined,
+      createStackReviewGate(repository, directory),
+    )
+    expect(
+      (
+        await controls.call(
+          { action: "select", taskID, selection: { kind: "prefix", through: number } },
+          { sessionID: "owner" },
+        )
+      ).status,
+    ).toBe("selected")
+    now += 300000
+    const result = await controls.call(
+      { action: "merge", taskID, mergeMethod: "merge", authorized: true },
+      { sessionID: "owner" },
+    )
+    expect(result).toMatchObject({ reason: "mock remote accepted the prefix" })
+    expect(merges).toBe(1)
+  } finally {
+    await service.stop()
+  }
 })

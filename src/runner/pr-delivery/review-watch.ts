@@ -90,6 +90,10 @@ export type PrReviewWatch = {
   enrollment?: { head: string; attempted: string[]; failure?: string }
 }
 export const reviewDDL = `
+  CREATE TABLE IF NOT EXISTS runner_pr_feedback_responses (
+    project_directory TEXT NOT NULL,target_id TEXT NOT NULL,repository TEXT NOT NULL,pr INTEGER NOT NULL,
+    item TEXT NOT NULL,version TEXT NOT NULL,PRIMARY KEY(project_directory,target_id,repository,pr,item,version));
+
   CREATE TABLE IF NOT EXISTS runner_pr_comment_decisions (
     action_id TEXT PRIMARY KEY, project_directory TEXT NOT NULL, target_id TEXT NOT NULL,
     repository TEXT NOT NULL, pr INTEGER NOT NULL, head TEXT NOT NULL, created_at INTEGER NOT NULL, cutoff REAL,
@@ -101,7 +105,7 @@ export const reviewDDL = `
     PRIMARY KEY(project_directory,target_id));
   CREATE TABLE IF NOT EXISTS runner_pr_review_actions (
     id TEXT PRIMARY KEY, project_directory TEXT NOT NULL,target_id TEXT NOT NULL,action_json TEXT NOT NULL,
-    due_at INTEGER,lease_owner TEXT,lease_until INTEGER,disposition TEXT,
+    due_at INTEGER,lease_owner TEXT,lease_until INTEGER,disposition TEXT, attempts INTEGER NOT NULL DEFAULT 0,
     UNIQUE(project_directory,target_id));
   CREATE INDEX IF NOT EXISTS runner_pr_review_actions_due ON runner_pr_review_actions(project_directory,due_at) WHERE due_at IS NOT NULL;
 `
@@ -253,6 +257,7 @@ function decision(
   now: number,
   timing: ReviewTiming,
   retryJobs: readonly string[],
+  acknowledgedItems: (items: Item[]) => Record<string, string>,
 ): ReviewDecision {
   if (!facts.complete || facts.head !== watch.head)
     return {
@@ -319,6 +324,7 @@ function decision(
       version: c.updatedAt ?? c.createdAt,
       text: `${c.author}: ${c.body.slice(0, 1200)} ${c.url ?? ""}`,
     })
+  Object.assign(watch.acknowledged, acknowledgedItems(items))
   const visible = new Map(items.map((i) => [i.id, i.version]))
   for (const [id, version] of Object.entries(watch.acknowledged))
     if (visible.get(id) !== version) delete watch.acknowledged[id]
@@ -422,8 +428,9 @@ function decision(
   }
   if (facts.threads.some((t) => !t.resolved) || facts.decision === "CHANGES_REQUESTED")
     return {
-      state: "waiting",
-      brief: "Waiting for outstanding GitHub review threads or requested changes to clear.",
+      state: "humanReviewReady",
+      brief:
+        "A reviewer needs to resolve an outstanding thread or update the change request on GitHub.",
     }
   const bot = (login: string) => reviewApps.has(actor(login)) || /\[bot\]$/i.test(login)
   const absentReports = outstanding.filter(
@@ -447,7 +454,13 @@ function decision(
     return { state: "reviewSetup", brief, key: brief }
   }
   if (outstanding.some(bot) || facts.requestedUsers.some(bot) || facts.requestedBots?.length)
-    return { state: "waiting", brief: "Waiting for the assigned automated review on this head." }
+    return now < discoveryEnds + timing.reviewMissingGraceSeconds * 1000
+      ? { state: "waiting", brief: "Waiting for the assigned automated review on this head." }
+      : {
+          state: "reviewSetup",
+          brief: "The assigned automated reviewer has not submitted a review on this head.",
+          key: "missing-assigned-review",
+        }
   const votes = new Map<string, string>()
   const objections = new Set<string>()
   for (const r of reviews) {
@@ -516,7 +529,7 @@ export function observeReviewWatchIn(
   if (
     !["stacked", "standalone"].includes(row.state) ||
     row.observation?.state !== "OPEN" ||
-    (row.observation.draft !== false && !policy?.promoteDraft) ||
+    (row.observation.draft !== false && !policy?.promoteDraft && !policy?.draftChecks?.length) ||
     !row.currentHead ||
     row.reviewedHead !== row.currentHead ||
     !row.currentBaseBranch
@@ -543,7 +556,12 @@ export function observeReviewWatchIn(
       }
   if (!continuing || watch.enrollment?.head !== watch.head)
     watch.enrollment = { head: watch.head, attempted: [] }
-  if (previous?.draft === true && row.observation.draft === false) watch.openedAt = now
+  if (
+    continuing &&
+    previous.draft !== undefined &&
+    previous.draft !== (row.observation.draft === true)
+  )
+    watch.openedAt = now
   watch.draft = row.observation.draft === true
   watch.baseRevision = row.currentBaseRevision
   watch.observedAt = now
@@ -609,7 +627,30 @@ export function observeReviewWatchIn(
               key: accessProblem,
             }
           : facts
-            ? decision(facts, effectivePolicy, watch, now, timing, repoRules.retryTestJobs)
+            ? decision(
+                facts,
+                effectivePolicy,
+                watch,
+                now,
+                timing,
+                repoRules.retryTestJobs,
+                (items) => {
+                  if (!items.length) return {}
+                  const rows = db
+                    .query<{ versions: string }, [string, string, string, string, number]>(
+                      `SELECT json_group_object(r.item,r.version) AS versions FROM json_each(?) j JOIN runner_pr_feedback_responses r
+                   ON r.project_directory=? AND r.target_id=? AND r.repository=? AND r.pr=? AND r.item=j.key AND r.version=j.value`,
+                    )
+                    .get(
+                      JSON.stringify(Object.fromEntries(items.map((i) => [i.id, i.version]))),
+                      project,
+                      target,
+                      row.repository,
+                      row.pullRequestNumber,
+                    )
+                  return JSON.parse(rows?.versions ?? "{}") as Record<string, string>
+                },
+              )
             : {
                 state: "discovering",
                 brief: "Waiting for the scheduled GitHub review observation.",
@@ -709,21 +750,46 @@ export function acknowledgePrFeedback(
   return repository.atomic((db) => {
     const project = repository.projectDirectory
     const watch = readReviewWatchIn(db, project, targetID)
-    if (!watch || watch.actionID !== actionID || watch.state !== "feedback")
+    if (!disposition.trim()) throw new Error("Describe how you responded to this feedback.")
+    const delivery = db
+      .query<{ repository: string; pr: number }, [string, string]>(
+        "SELECT repository,pull_request_number AS pr FROM runner_pr_deliveries WHERE project_directory=? AND target_id=?",
+      )
+      .get(project, targetID)
+    const issued =
+      delivery &&
+      db
+        .query<{ items: string }, [string, string, string, string, number]>(
+          "SELECT items FROM runner_pr_comment_decisions WHERE action_id=? AND project_directory=? AND target_id=? AND repository=? AND pr=?",
+        )
+        .get(actionID, project, targetID, delivery.repository, delivery.pr)
+    const items: Record<string, string> | undefined =
+      watch?.state === "feedback" && watch.actionID === actionID
+        ? watch.items
+        : issued
+          ? JSON.parse(issued.items)
+          : undefined
+    if (!delivery || !items)
       throw new Error(
         "The feedback action changed. Inspect the current task before recording a response.",
       )
-    if (!disposition.trim()) throw new Error("Describe how you responded to this feedback.")
+    db.query(
+      "INSERT OR IGNORE INTO runner_pr_feedback_responses SELECT ?,?,?,?,key,value FROM json_each(?)",
+    ).run(project, targetID, delivery.repository, delivery.pr, JSON.stringify(items))
     db.query(
       "UPDATE runner_pr_comment_decisions SET architect_response=? WHERE action_id=? AND decision='wake'",
     ).run(disposition, actionID)
-    Object.assign(watch.acknowledged, watch.items)
-    writeWatch(db, project, targetID, watch)
+    if (watch && watch.state === "feedback") {
+      for (const [id, version] of Object.entries(items))
+        if (watch.items[id] === version) watch.acknowledged[id] = version
+      writeWatch(db, project, targetID, watch)
+      if (Object.entries(watch.items).every(([id, version]) => watch.acknowledged[id] === version))
+        db.query(
+          "UPDATE runner_pr_review_actions SET disposition=?,due_at=NULL WHERE project_directory=? AND target_id=? AND id=?",
+        ).run(disposition, project, targetID, watch.actionID)
+    }
     db.query(
-      "UPDATE runner_pr_review_actions SET disposition=?,due_at=NULL WHERE project_directory=? AND target_id=? AND id=?",
-    ).run(disposition, project, targetID, actionID)
-    db.query(
-      "UPDATE runner_pr_deliveries SET next_wake_at=?,version=version+1 WHERE project_directory=? AND target_id=?",
+      "UPDATE runner_pr_deliveries SET next_wake_at=? WHERE project_directory=? AND target_id=?",
     ).run(now, project, targetID)
     repository.changed()
   })
@@ -848,12 +914,15 @@ export async function deliverDueReviewActions(
   const project = repository.projectDirectory
   const claims = repository.atomic((db) =>
     db
-      .query<{ id: string; action_json: string }, [string, number, string, number, number]>(
+      .query<
+        { id: string; action_json: string; disposition: string | null; attempts: number },
+        [string, number, string, number, number]
+      >(
         `UPDATE runner_pr_review_actions SET lease_owner=?,lease_until=? WHERE id IN (
       SELECT a.id FROM runner_pr_review_actions a JOIN runner_pr_deliveries d USING(project_directory,target_id)
       WHERE a.project_directory=? AND a.due_at<=? AND coalesce(a.lease_until,0)<=? AND d.reason IS NULL
       AND d.state IN ('stacked','standalone') AND d.reviewed_head=d.current_head ORDER BY a.due_at LIMIT 4
-    ) RETURNING id,action_json`,
+    ) RETURNING id,action_json,disposition,attempts`,
       )
       .all(owner, now() + leaseMs, project, now(), now()),
   )
@@ -869,15 +938,32 @@ export async function deliverDueReviewActions(
         done = true
         continue
       }
-      if (beforeDeliver && action.kind === "mergeReady") {
-        const preparation = await beforeDeliver(action)
+      if (claim.disposition === "submitted") {
+        done = true
+        continue
+      }
+      if (!claim.disposition && beforeDeliver && action.kind === "mergeReady") {
+        let preparation
+        try {
+          preparation = await beforeDeliver(action)
+        } catch (error) {
+          signal.throwIfAborted()
+          preparation = "retry"
+          action.brief = "Automatic merge could not be confirmed. " + String(error).slice(0, 400)
+        }
+        if (preparation === "retry" && claim.attempts >= 2) {
+          preparation = "manual"
+          action.brief =
+            "Automatic merge could not be confirmed after three attempts. Inspect the PR on GitHub before merging. " +
+            action.brief
+        }
         if (preparation === "manual" || preparation === "submitted")
           repository.atomic((db) =>
             db
               .query(
-                "UPDATE runner_pr_review_actions SET disposition=? WHERE id=? AND lease_owner=?",
+                "UPDATE runner_pr_review_actions SET disposition=?,action_json=? WHERE id=? AND lease_owner=?",
               )
-              .run(preparation, claim.id, owner),
+              .run(preparation, JSON.stringify(action), claim.id, owner),
           )
         if (preparation === "submitted") {
           done = true
@@ -887,15 +973,21 @@ export async function deliverDueReviewActions(
       }
       const current = repository.read((db) =>
         db
-          .query("SELECT 1 FROM runner_pr_review_actions WHERE id=? AND lease_owner=?")
+          .query(
+            `SELECT 1 FROM runner_pr_review_actions a JOIN runner_pr_deliveries d USING(project_directory,target_id)
+          WHERE a.id=? AND a.lease_owner=? AND a.due_at IS NOT NULL AND d.reason IS NULL
+          AND d.state IN ('stacked','standalone') AND d.reviewed_head=d.current_head`,
+          )
           .get(claim.id, owner),
       )
-      if (current) done = (await deliver(JSON.parse(claim.action_json), signal)) === "delivered"
+      if (current) done = (await deliver(action, signal)) === "delivered"
+    } catch {
+      signal.throwIfAborted()
     } finally {
       repository.atomic((db) =>
         db
           .query(
-            "UPDATE runner_pr_review_actions SET due_at=?,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=?",
+            "UPDATE runner_pr_review_actions SET attempts=attempts+1,due_at=CASE WHEN due_at IS NULL THEN NULL ELSE ? END,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=?",
           )
           .run(done ? null : now() + 60_000, claim.id, owner),
       )

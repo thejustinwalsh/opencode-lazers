@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
+import { readReviewWatchIn } from "./review-watch.ts"
 import { PrDeliveryService } from "./service.ts"
 import { installPrDelivery, type PrDeliveryObservation } from "./store.ts"
 import type { PrDeliveryHost } from "./host.ts"
@@ -78,6 +79,15 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
       return remote
     },
     async enrollPullRequest(input, _signal) {
+      if (remote.draft)
+        return {
+          status: "pending",
+          promoted: false,
+          requestedReviewers: [],
+          missingChecks: ["renamed-job"],
+          pendingChecks: [],
+          failedChecks: [],
+        }
       enrollments.push([...(input.policy.reviewers ?? [])])
       if (enrollments.length === 1) throw new Error("GitHub unavailable")
       return {
@@ -104,6 +114,34 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
     now += 240_000
     await running.tick()
     expect(enrollments).toEqual([["alice"], ["alice"]])
+    remote.draft = true
+    repository.atomic((db) =>
+      db
+        .query("UPDATE code_review_integration_targets SET review_policy_json=? WHERE target_id=?")
+        .run(
+          JSON.stringify({
+            promoteDraft: true,
+            draftChecks: ["renamed-job"],
+            requiredChecks: [],
+            requiredReviewers: [],
+            requiredHumanApprovals: 0,
+          }),
+          targetID,
+        ),
+    )
+    now += 600_000
+    await running.tick()
+    expect(repository.read((db) => readReviewWatchIn(db, directory, targetID)?.state)).toBe(
+      "waiting",
+    )
+    now += 600_000
+    await running.tick()
+    const watch = repository.read((db) => readReviewWatchIn(db, directory, targetID))
+    expect(watch).toMatchObject({
+      state: "reviewSetup",
+      brief: "Missing draft checks: renamed-job",
+    })
+
     await running.stop()
   } finally {
     repository.close()

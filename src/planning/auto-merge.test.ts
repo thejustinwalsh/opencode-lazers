@@ -102,6 +102,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
     draft: false,
     mergedAt: null,
     authoritative: true,
+    stackStatus: "standalone" as const,
   })
   const calls: string[][] = []
   let enabled = false
@@ -121,6 +122,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
       draft: false,
       mergedAt: null,
       authoritative: true,
+      stackStatus: "standalone" as const,
       review: {
         head,
         authorLogin: null,
@@ -146,8 +148,8 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
       return {
         code: 0,
         stdout: JSON.stringify({
-          allow_squash_merge: true,
-          allow_merge_commit: false,
+          allow_squash_merge: false,
+          allow_merge_commit: true,
           allow_rebase_merge: false,
         }),
         stderr: "",
@@ -235,6 +237,28 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   expect(calls).toEqual([])
   observedBase = "main"
   observedBaseRevision = "b".repeat(40)
+  const changePolicy = (policy: string) =>
+    repository.atomic((db) =>
+      db
+        .query("UPDATE code_review_integration_targets SET merge_policy=? WHERE target_id=?")
+        .run(policy, targetID),
+    )
+  expect(
+    await autoMergeReviewAction({
+      repository,
+      controls,
+      directory: "/project",
+      action,
+      host,
+      command: async (...args) => {
+        changePolicy("manual")
+        return command(args[0], args[1], args[2])
+      },
+    }),
+  ).toBe("manual")
+  expect(calls.map((args) => args[0])).toEqual(["api"])
+  calls.length = 0
+  changePolicy("auto")
   await autoMergeReviewAction({
     repository,
     controls,
@@ -259,7 +283,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
       "--auto",
       "--match-head-commit",
       head,
-      "--squash",
+      "--merge",
       "--repo",
       "github.com/acme/project",
     ],

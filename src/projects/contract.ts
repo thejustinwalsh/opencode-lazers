@@ -124,7 +124,7 @@ const ReviewAttentionAction = z.strictObject({
   taskID: z.string().min(1),
   pullRequestNumber: z.int().positive(),
   pullRequestURL: z.string().url(),
-  kind: z.enum(["humanReviewReady", "mergeReady"]),
+  kind: z.enum(["humanReviewReady", "mergeReady", "feedback", "reviewSetup", "checkFailed"]),
   brief: z.string().min(1),
 })
 const ReviewAttention = z.union([

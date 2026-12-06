@@ -9,7 +9,7 @@ import {
   type PrReviewAction,
 } from "./review-watch.ts"
 import type { CommentJudge } from "./comment-triage.ts"
-import { globalSettingsIn, repositoryReviewIn } from "../../projects/settings.ts"
+import { globalSettingsIn } from "../../projects/settings.ts"
 import { randomUUID } from "node:crypto"
 import type { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
@@ -251,12 +251,9 @@ export class PrDeliveryService {
     const controller = new AbortController()
     let renew: ReturnType<typeof setInterval> | undefined
     const previousParent = row.currentBelowPullRequest ?? row.lastBelowPullRequest
-    const draftRetry =
+    const draftChecks =
       row.observation?.draft === true &&
-      this.targets.target(targetID)?.target.reviewPolicy?.promoteDraft &&
-      this.options.repository.read(
-        (db) => repositoryReviewIn(db, row.projectDirectory).retryTestJobs.length > 0,
-      )
+      this.targets.target(targetID)?.target.reviewPolicy?.draftChecks?.length
     const read = () =>
       this.options.host.observePullRequest(
         {
@@ -264,10 +261,10 @@ export class PrDeliveryService {
           remote: row.remote,
           repository: row.repository,
           pullRequestNumber: row.pullRequestNumber,
-          includeDraftReview: !!draftRetry,
+          includeDraftReview: !!draftChecks,
           includeReview:
             explicit ||
-            !!draftRetry ||
+            !!draftChecks ||
             (row.observation?.draft === false && row.observation.state === "OPEN"),
           ...(previousParent && {
             previousParent: { number: previousParent, branch: row.expectedBaseBranch },
@@ -539,6 +536,13 @@ export class PrDeliveryService {
       requested = result.requestedReviewers
       if (result.failedChecks.length)
         problem = "Draft checks failed: " + result.failedChecks.join(", ")
+      else if (watch && policy.promoteDraft && result.missingChecks.length) {
+        const timing = this.options.repository.read(globalSettingsIn)
+        const due =
+          watch.openedAt +
+          (timing.reviewDiscoverySeconds + timing.reviewMissingGraceSeconds) * 1_000
+        if (this.now() >= due) problem = "Missing draft checks: " + result.missingChecks.join(", ")
+      }
     } catch (error) {
       signal.throwIfAborted()
       problem =

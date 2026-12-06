@@ -3,6 +3,36 @@ import type { HostSession, RunnerHost } from "../host.ts"
 import { deliverReviewAction, type ReviewActionDeliveryRuntime } from "./review-action-delivery.ts"
 import type { PrReviewAction } from "./review-watch.ts"
 
+import { fixture, useRuntimeFixtureCleanup } from "../runtime.fixture.ts"
+import { IntegrationReviewStore } from "../integration-review/store.ts"
+import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
+
+useRuntimeFixtureCleanup()
+
+test("PR feedback after an ownership transfer reaches the current owner of the reviewed plan", async () => {
+  const f = fixture()
+  new IntegrationReviewStore(f.repository)
+  new CodeReviewIntegrationTargetStore(f.repository)
+  const a = { ...action("feedback"), projectDirectory: f.root, taskID: f.tasks[0]!.id }
+  f.store.atomic((db) => {
+    db.query(
+      `INSERT INTO runner_integration_reviews(id,project_directory,plan_id,scope,task_ids_json,artifact,target_id,target_branch,baseline_head,candidate_head,checks_json,participants_json,state,architect_session_id,reason,created_at,updated_at)
+    VALUES('r',?,?,'task',?,'candidate',?,'main','base','head','[]','[]','landed','original','review',1,1)`,
+    ).run(f.root, f.receipt.planID, JSON.stringify([a.taskID]), a.targetID)
+    db.query("UPDATE runner_plans SET owner='successor' WHERE id=?").run(f.receipt.planID)
+  })
+  const { value, notices } = runtime(undefined)
+  value.store = f.store
+  value.directory = f.root
+  value.host = { ...value.host, session: async (id) => ({ ...session, id }) }
+  f.store.setArchitectContact("paused", "Pause during recovery")
+  expect(await deliverReviewAction(value, a, new AbortController().signal)).toBe("retry")
+  expect(notices).toHaveLength(0)
+  f.store.setArchitectContact("enabled", "")
+  expect(await deliverReviewAction(value, a, new AbortController().signal)).toBe("delivered")
+  expect(notices.map((n) => n.sessionID)).toEqual(["successor"])
+})
+
 const session: HostSession = {
   id: "architect-session",
   projectID: "project",
@@ -57,6 +87,8 @@ function runtime(
     projectID: "project",
     store: {
       read: () => binding,
+      architectContactPaused: () => false,
+      effectiveDispatchPause: () => undefined,
     } as never,
     host,
     validArchitect: (candidate) => candidate?.agent === "architect" && !candidate.archived,

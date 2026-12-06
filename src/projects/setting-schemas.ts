@@ -48,6 +48,7 @@ export const globalSettingDefs = {
 }
 export const defaultCommentSkipConfidence = 0.95
 export const RepositoryReviewSchema = z.strictObject({
+  autoMergeMethod: z.enum(["merge", "squash", "rebase"]).optional(),
   requiredHumanApprovals: z.int().min(0).max(50),
   commentSkipConfidence: z
     .number()

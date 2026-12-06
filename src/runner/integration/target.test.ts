@@ -464,6 +464,14 @@ test("a legacy local target remains usable when a checkout has remotes", async (
     },
   })
 
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_plans SET body=json_set(body,'$.delivery',json(?)) WHERE id=?")
+      .run(
+        JSON.stringify({ mergePolicy: "auto", reviewPolicy: { requiredChecks: ["build"] } }),
+        planID,
+      ),
+  )
   const enrolledHead = commitWithFile(
     f.root,
     f.base,
@@ -495,6 +503,7 @@ test("a legacy local target remains usable when a checkout has remotes", async (
       repository: "github.com/example/repository",
       landingTaskID: node.task_id,
       mergePolicy: "manual",
+      reviewPolicy: null,
       stackPolicy: "independent",
     },
   })
