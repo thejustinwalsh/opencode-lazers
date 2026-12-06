@@ -817,7 +817,9 @@ export function TasksSurface(props: {
     }
     if (own?.taskID === taskID) l.reveal(taskID, own.bucket)
   })
+  let requestedRowFocus: string | undefined
   const selectTask = (taskID: string) => {
+    requestedRowFocus = taskID
     revealTask(taskID)
     void state.select(taskID)
   }
@@ -850,9 +852,18 @@ export function TasksSurface(props: {
     } else selectTask(taskID)
   })
   // A list starts at its top; a window slides, so a stored offset means nothing in a new one.
+  const [anchoredList, setAnchoredList] = createSignal("")
   createEffect(() => {
     const value = visible()
-    listRestore.restore(listKey(), Boolean(value && taskList()?.loaded()), list, 0)
+    const key = listKey()
+    const ready = Boolean(value && taskList()?.loaded())
+    if (!ready) setAnchoredList("")
+    listRestore.restore(key, ready, list, 0, () => {
+      const id = prefs().anchorTaskID
+      const index = id ? taskIndex(items(), id) : -1
+      if (index >= 0) virtualizer.scrollToIndex(index, { align: "start" })
+      setAnchoredList(key)
+    })
     detailRestore.restore(
       selectionKey(),
       value?.detail?.status === "found" &&
@@ -862,21 +873,9 @@ export function TasksSurface(props: {
       prefs().detailScroll,
     )
   })
-  // A list reopened around the task that was first in view scrolls back to it, once.
-  let anchoredList = ""
-  createEffect(() => {
-    const key = listKey()
-    void items()
-    void virtualRows()
-    const id = untrack(() => prefs().anchorTaskID)
-    if (!key || anchoredList === key || !taskList()?.loaded() || !listRestore.restored(key)) return
-    anchoredList = key
-    const index = id ? taskIndex(items(), id) : -1
-    if (index >= 0) virtualizer.scrollToIndex(index, { align: "start" })
-  })
   /** Remember the task of the first row in view, for the next time this list opens. */
   const rememberFirstRow = () => {
-    if (!list || anchoredList !== listKey()) return
+    if (!list || anchoredList() !== listKey()) return
     const first = virtualizer.getVirtualItemForOffset(list.scrollTop)
     const item = first ? items()[first.index] : undefined
     if (!item || item.kind !== "task") return
@@ -1717,6 +1716,9 @@ export function TasksSurface(props: {
     focusedSelection = key
     queueMicrotask(() => {
       if (selectionKey() !== key) return
+      const anchor = prefs().anchorTaskID
+      if (anchor && anchor !== selectedID && requestedRowFocus !== selectedID) return
+      requestedRowFocus = undefined
       focusTaskRow(selectedID)
     })
   })
@@ -1824,7 +1826,7 @@ export function TasksSurface(props: {
     void virtualRows().length
     const count = items().length
     const range = virtualizer.range
-    if (!current?.loaded() || !range) return
+    if (!current?.loaded() || !range || anchoredList() !== listKey()) return
     if (current.after() !== 0 && count - 1 - range.endIndex < SLIDE_TRIGGER)
       current.slide(SLIDE_ROWS)
     else if (current.before() !== 0 && range.startIndex < SLIDE_TRIGGER) current.slide(-SLIDE_ROWS)

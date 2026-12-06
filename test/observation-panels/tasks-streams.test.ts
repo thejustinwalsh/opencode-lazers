@@ -752,11 +752,16 @@ test("scrolling down and back up slides the window without moving what is read",
     // Walk down a screen at a time until a row far past the first window is shown.
     const far = order[120]!
     // The anchor moves scrollTop when the window slides, so each step goes from where it is.
-    for (let step = 0; step < 300 && !h.row(far); step++) {
+    const farInView = () => {
+      if (!h.row(far)) return false
+      const top = h.rowTop(far)
+      return top >= 0 && top + ROW <= h.list().clientHeight
+    }
+    for (let step = 0; step < 300 && !farInView(); step++) {
       h.scrollTo(h.list().scrollTop + ROW * 6)
       await settle(30)
     }
-    await until(() => Boolean(h.row(far)))
+    await until(farInView)
     // The row in view holds still across the slide: its place is the same before and after.
     const before = h.rowTop(far)
     await settle(150)
@@ -1231,6 +1236,7 @@ test("the list remembers the first row in view and reopens around it", async () 
   await withPanel(
     async (h) => {
       await until(() => Boolean(h.row(remembered!)))
+      expect(h.slides).toHaveLength(0)
       expect(h.row(storedOrder(open)[0]!)).toBeNull()
       expect(h.list().scrollTop).toBeGreaterThanOrEqual(0)
     },
