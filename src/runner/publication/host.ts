@@ -336,7 +336,6 @@ export async function publishReviewedCommit(
   }
   const expected = input.expectedRemoteHead ?? undefined
   const ref = `refs/heads/${input.branch}`
-  let lease: string | undefined
   if (expected && existing !== expected && existing !== input.reviewedCommit) {
     if (
       !existing ||
@@ -345,8 +344,6 @@ export async function publishReviewedCommit(
       !(await isAncestor(command, input, expected, existing))
     )
       throw new Error("The remote branch moved since its reviewed head")
-    // Update only the GitHub-confirmed tip, even if a concurrent rollback would still fast-forward.
-    lease = `--force-with-lease=${ref}:${existing}`
   }
   if (existing && existing !== input.reviewedCommit) {
     if (!(await isAncestor(command, input, existing, input.reviewedCommit)))
@@ -354,11 +351,13 @@ export async function publishReviewedCommit(
   }
   let pushAcknowledged = existing === input.reviewedCommit
   if (!pushAcknowledged) {
+    // A rollback can still fast-forward; update only the tip whose ancestry was checked.
+    const lease = expected && existing ? [`--force-with-lease=${ref}:${existing}`] : []
     const pushed = await command(input.directory, "git", [
       "push",
       "--no-follow-tags",
       "--recurse-submodules=no",
-      ...(lease ? [lease] : []),
+      ...lease,
       "--",
       pushURL,
       `${input.reviewedCommit}:${ref}`,
