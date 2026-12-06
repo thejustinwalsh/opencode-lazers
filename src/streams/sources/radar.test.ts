@@ -34,13 +34,13 @@ let pool: ReaderPool
 let project: string
 const owner: RadarScope = { kind: "project", sessionID: "ses-owner" }
 const signal = new AbortController().signal
+let concurrentAttemptID = ""
 
 beforeAll(async () => {
   fixture = makeFixture()
   project = fixture.directory
-  // Two active attempts, more tasks for the groups, a tool call and a scheduler row.
+  // One active attempt here; another task below keeps the concurrent-assignment coverage.
   fixture.store.atomic((db) => {
-    db.query("UPDATE runner_attempts SET state='running' WHERE id=?").run(firstAttemptID)
     db.query("UPDATE runner_attempts SET state='verifying' WHERE id=?").run(secondAttemptID)
     db.query(
       `INSERT INTO native_tool_calls(project_directory,project_id,session_id,identity_kind,invocation_id,
@@ -49,6 +49,45 @@ beforeAll(async () => {
        VALUES(?, 'project','ses-architect','native-call','c1','c1','c1','m1','lazers-architect','read',10,20,'[]','[]',?)`,
     ).run(project, JSON.stringify({ status: "succeeded", detail: "read src/a.ts" }))
     writeSchedulerStatus(db, project, { status: "scheduled", participants: 1 })
+  })
+  const concurrentTaskID = insertTask(fixture.repository, "concurrent")
+  const concurrentPlan = fixture.store.submit(
+    {
+      requestID: "radar-concurrent",
+      objective: "Concurrent active assignment",
+      baseCommit: "a".repeat(40),
+      workspaceMode: "shared",
+      nodes: [{ taskID: concurrentTaskID, revision: 1 }],
+      dependencies: [],
+      integrationOrder: [concurrentTaskID],
+      verification: [{ id: "check", command: "bun test", timeoutMs: 60000 }],
+      acceptance: [
+        {
+          id: "ok",
+          assertion: "Checks pass",
+          evidence: [{ kind: "verification", verificationID: "check" }],
+        },
+      ],
+    },
+    "ses-owner",
+  )
+  concurrentAttemptID = crypto.randomUUID()
+  fixture.store.atomic((db) => {
+    db.query("UPDATE runner_plans SET state='running' WHERE id=?").run(concurrentPlan.planID)
+    db.query("UPDATE runner_nodes SET state='running' WHERE plan_id=? AND task_id=?").run(
+      concurrentPlan.planID,
+      concurrentTaskID,
+    )
+    db.query(
+      `INSERT INTO runner_attempts(id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,artifact,policy,state,started_at)
+       VALUES(?,?,?,1,'ses-concurrent','msg-concurrent',?,?,NULL,'{}','running',2500)`,
+    ).run(
+      concurrentAttemptID,
+      concurrentPlan.planID,
+      concurrentTaskID,
+      fixture.directory,
+      "a".repeat(40),
+    )
   })
   const queued = ["alpha", "beta", "gamma"].map((name) => insertTask(fixture.repository, name))
   // A plan holding two of them, so the Queued group has rows.
@@ -138,7 +177,7 @@ function recordedAssignments(session: string | null) {
 }
 
 test("radar.assignments parity: equals the old read's active assignments for project and session scope", async () => {
-  for (const session of [null, "ses-failed"] as const) {
+  for (const session of [null, "ses-concurrent"] as const) {
     const old = recordedAssignments(session)
     const scope: RadarScope = session ? { kind: "session", sessionID: session } : owner
     const filter = {
@@ -409,7 +448,9 @@ test("idle: open Radar streams issue no statement on the main connection and sta
     expect(changes).toBe(0)
     // Not vacuous: a write to an attempt the assignments list shows reaches it.
     fixture.repository.atomic((db) =>
-      db.query("UPDATE runner_attempts SET tool_count=tool_count+1 WHERE id=?").run(firstAttemptID),
+      db
+        .query("UPDATE runner_attempts SET tool_count=tool_count+1 WHERE id=?")
+        .run(secondAttemptID),
     )
     for (let waited = 0; waited < 50 && changes === 0; waited++) await Bun.sleep(20)
     expect(changes).toBeGreaterThan(0)
@@ -451,20 +492,20 @@ test("authorize: a session view of another session throws; the caller's director
     // A session view lists only its own session's attempt, whatever it asked for.
     expect(
       await open("radar.assignments", {
-        scope: { kind: "session", sessionID: "ses-failed" },
+        scope: { kind: "session", sessionID: "ses-concurrent" },
         sessionID: "ses-accepted",
       }),
-    ).toEqual([firstAttemptID])
+    ).toEqual([concurrentAttemptID])
     await expect(
       open("radar.attempt", {
-        scope: { kind: "session", sessionID: "ses-failed" },
+        scope: { kind: "session", sessionID: "ses-concurrent" },
         sessionID: "ses-accepted",
       }),
     ).rejects.toThrow("unavailable in this project scope")
     await expect(
       open("radar.assignments", { scope: { kind: "project", sessionID: "ses-denied" } }),
     ).rejects.toThrow("Not permitted")
-    expect(asked).toEqual(["ses-owner", "ses-failed", "ses-denied"])
+    expect(asked).toEqual(["ses-owner", "ses-concurrent", "ses-denied"])
   } finally {
     service.dispose()
   }
