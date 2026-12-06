@@ -1,3 +1,9 @@
+import {
+  reviewVersion,
+  sameAccount,
+  verifyFeedbackResponses,
+  type FeedbackAcknowledgement,
+} from "./feedback-responses.ts"
 import { randomUUID } from "node:crypto"
 import type { Database } from "bun:sqlite"
 import { createMachine, transition } from "xstate"
@@ -92,7 +98,7 @@ export type PrReviewWatch = {
 export const reviewDDL = `
   CREATE TABLE IF NOT EXISTS runner_pr_feedback_responses (
     project_directory TEXT NOT NULL,target_id TEXT NOT NULL,repository TEXT NOT NULL,pr INTEGER NOT NULL,
-    item TEXT NOT NULL,version TEXT NOT NULL,PRIMARY KEY(project_directory,target_id,repository,pr,item,version));
+    item TEXT NOT NULL,version TEXT NOT NULL,outcome TEXT,reply_url TEXT,PRIMARY KEY(project_directory,target_id,repository,pr,item,version));
 
   CREATE TABLE IF NOT EXISTS runner_pr_comment_decisions (
     action_id TEXT PRIMARY KEY, project_directory TEXT NOT NULL, target_id TEXT NOT NULL,
@@ -267,8 +273,8 @@ function decision(
   const reviews = facts.reviews
     .filter((r) => r.commit === watch.head)
     .sort((a, b) => (a.submittedAt ?? "").localeCompare(b.submittedAt ?? "") || a.id - b.id)
-  const author = facts.authorLogin ? actor(facts.authorLogin) : undefined
-  const external = (login: string | null) => !!login && actor(login) !== author
+  const external = (login: string | null): login is string =>
+    !!login && !sameAccount(login, facts.authorLogin)
   const reviewApps = new Set(
     [
       ...(policy.reviewApps ?? []),
@@ -287,24 +293,24 @@ function decision(
     ].map(actor),
   )
   const items: Item[] = []
-  for (const review of reviews) {
+  for (const review of facts.reviews) {
     if (
-      !review.author ||
-      (review.authorType !== "User" && !external(review.author)) ||
-      (!review.body.trim() && review.state !== "CHANGES_REQUESTED") ||
+      !external(review.author) ||
+      (!review.body.trim() &&
+        !(review.state === "CHANGES_REQUESTED" && review.commit === watch.head)) ||
       !["COMMENTED", "CHANGES_REQUESTED", "APPROVED"].includes(review.state)
     )
       continue
     items.push({
       id: "review/" + review.id,
       clipped: review.body.length > 1800,
-      version: (review.updatedAt ?? review.submittedAt ?? review.body) + "/" + review.state,
+      version: reviewVersion(review),
       text: `Review #${review.id} from ${review.author} (${review.state}): ${review.body.slice(0, 1800)}`,
     })
   }
-  for (const thread of facts.threads.filter((t) => !t.resolved)) {
+  for (const thread of facts.threads) {
     for (const c of thread.comments) {
-      if (!c.author || (c.authorType !== "User" && !external(c.author))) continue
+      if (!external(c.author)) continue
       items.push({
         id: "inline/" + c.id,
         clipped: c.body.length > 1200,
@@ -315,8 +321,7 @@ function decision(
   }
   for (const c of facts.comments.filter(
     (c) =>
-      c.author &&
-      (c.authorType === "User" || (external(c.author) && assignedReviewers.has(actor(c.author)))),
+      external(c.author) && (c.authorType === "User" || assignedReviewers.has(actor(c.author))),
   ))
     items.push({
       id: "comment/" + c.id,
@@ -352,7 +357,7 @@ function decision(
       state: "feedback",
       key: JSON.stringify(batch.map((i) => [i.id, i.version])),
       items: batch,
-      brief: batch.map((i) => i.text).join("\n"),
+      brief: batch.map((i) => i.id + " · " + i.text).join("\n"),
     }
   }
   delete watch.feedbackWindow
@@ -713,7 +718,12 @@ export function observeReviewWatchIn(
               .map((c) => Date.parse(c.createdAt)),
           )
           const preceding = facts.comments
-            .filter((c) => !ids.has("comment/" + c.id) && Date.parse(c.createdAt) < oldest)
+            .filter(
+              (c) =>
+                !sameAccount(c.author, facts.authorLogin) &&
+                !ids.has("comment/" + c.id) &&
+                Date.parse(c.createdAt) < oldest,
+            )
             .slice(-3)
           action.commentBatch = {
             comments: next.items.map((i) => i.text),
@@ -740,17 +750,16 @@ export function observeReviewWatchIn(
   )
 }
 
-export function acknowledgePrFeedback(
+function recordPrFeedback(
   repository: TaskRepository,
   targetID: string,
   actionID: string,
-  disposition: string,
-  now = Date.now(),
+  response: string | FeedbackAcknowledgement,
+  now: number,
 ) {
   return repository.atomic((db) => {
     const project = repository.projectDirectory
     const watch = readReviewWatchIn(db, project, targetID)
-    if (!disposition.trim()) throw new Error("Describe how you responded to this feedback.")
     const delivery = db
       .query<{ repository: string; pr: number }, [string, string]>(
         "SELECT repository,pull_request_number AS pr FROM runner_pr_deliveries WHERE project_directory=? AND target_id=?",
@@ -773,9 +782,32 @@ export function acknowledgePrFeedback(
       throw new Error(
         "The feedback action changed. Inspect the current task before recording a response.",
       )
-    db.query(
-      "INSERT OR IGNORE INTO runner_pr_feedback_responses SELECT ?,?,?,?,key,value FROM json_each(?)",
-    ).run(project, targetID, delivery.repository, delivery.pr, JSON.stringify(items))
+    let threadsToResolve: string[] = []
+    if (typeof response !== "string") {
+      if (delivery.repository !== response.repository || delivery.pr !== response.pr)
+        throw new Error("The task is now bound to a different PR.")
+      threadsToResolve = verifyFeedbackResponses(items, response.answers, response.facts)
+    }
+    const disposition = typeof response === "string" ? response : JSON.stringify(response.answers)
+    const record = db.query(
+      "INSERT OR IGNORE INTO runner_pr_feedback_responses(project_directory,target_id,repository,pr,item,version,outcome,reply_url) VALUES(?,?,?,?,?,?,?,?)",
+    )
+    if (typeof response === "string") {
+      for (const [id, version] of Object.entries(items))
+        record.run(project, targetID, delivery.repository, delivery.pr, id, version, null, null)
+    } else {
+      for (const answer of response.answers)
+        record.run(
+          project,
+          targetID,
+          delivery.repository,
+          delivery.pr,
+          answer.itemID,
+          items[answer.itemID]!,
+          answer.outcome,
+          answer.replyURL,
+        )
+    }
     db.query(
       "UPDATE runner_pr_comment_decisions SET architect_response=? WHERE action_id=? AND decision='wake'",
     ).run(disposition, actionID)
@@ -792,7 +824,18 @@ export function acknowledgePrFeedback(
       "UPDATE runner_pr_deliveries SET next_wake_at=? WHERE project_directory=? AND target_id=?",
     ).run(now, project, targetID)
     repository.changed()
+    return threadsToResolve
   })
+}
+
+export function acknowledgePrFeedback(
+  repository: TaskRepository,
+  targetID: string,
+  actionID: string,
+  response: FeedbackAcknowledgement,
+  now = Date.now(),
+) {
+  return recordPrFeedback(repository, targetID, actionID, response, now)
 }
 
 async function triageFeedback(
@@ -890,7 +933,7 @@ async function triageFeedback(
       action.id,
     )
     if (skip)
-      acknowledgePrFeedback(
+      recordPrFeedback(
         repository,
         action.targetID,
         action.id,

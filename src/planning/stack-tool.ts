@@ -21,6 +21,8 @@ import {
   type StackWatchRow,
 } from "../runner/stack-watch/store.ts"
 import type { StackReviewGate } from "./stack-review-gate.ts"
+import { feedbackResponses } from "../runner/pr-delivery/feedback-responses.ts"
+import { readReviewConversation } from "../runner/pr-delivery/github-review.ts"
 import { acknowledgePrFeedback } from "../runner/pr-delivery/review-watch.ts"
 
 const targetSelection = z.discriminatedUnion("kind", [
@@ -46,14 +48,7 @@ export const StackControlInput = z.discriminatedUnion("action", [
     action: z.literal("acknowledge-feedback"),
     taskID: z.uuid(),
     actionID: z.string().trim().min(1).max(256),
-    disposition: z
-      .string()
-      .trim()
-      .min(16)
-      .max(4_000)
-      .describe(
-        "A substantive account of the response, including the commit or reply that addresses the finding.",
-      ),
+    responses: feedbackResponses,
   }),
   z.strictObject({ action: z.literal("select"), taskID: z.uuid(), selection: targetSelection }),
   z.strictObject({
@@ -137,7 +132,12 @@ export function selectedStackMembers(snapshot: StackSnapshot, selection: StackSe
 export type StackControlResult =
   | { status: "comment-triage-history"; rows: Record<string, unknown>[] }
   | { status: "inspected"; stack: StackInspection }
-  | { status: "feedback-acknowledged"; taskID: string; actionID: string }
+  | {
+      status: "feedback-acknowledged"
+      taskID: string
+      actionID: string
+      threadsToResolve: string[]
+    }
   | { status: "selected"; stack: StackInspection }
   | { status: "replanned"; stack: StackInspection }
   | { status: "held"; taskID: string; reason: string }
@@ -217,16 +217,27 @@ export class StackControls {
     }
     if (input.action === "acknowledge-feedback") {
       try {
-        acknowledgePrFeedback(
-          this.repository,
-          target.id,
-          input.actionID,
-          input.disposition,
-          Date.now(),
-        )
+        const [host, owner, name] = target.repository.split("/")
+        if (!host || !owner || !name) throw new Error("The task has an invalid GitHub repository.")
+        const pr = target.pullRequest.number
+        const facts = await readReviewConversation({
+          command: this.command ?? stackHostCommand,
+          directory: this.directory,
+          host,
+          owner,
+          name,
+          pullRequestNumber: pr,
+        })
+        const threadsToResolve = acknowledgePrFeedback(this.repository, target.id, input.actionID, {
+          answers: input.responses,
+          facts,
+          repository: target.repository,
+          pr,
+        })
         this.wake?.()
         return {
           status: "feedback-acknowledged",
+          threadsToResolve,
           taskID: input.taskID,
           actionID: input.actionID,
         }

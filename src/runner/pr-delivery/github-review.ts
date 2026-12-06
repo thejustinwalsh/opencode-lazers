@@ -69,7 +69,7 @@ type ReviewCommand = (
   signal?: AbortSignal,
 ) => Promise<{ code: number; stdout: string; stderr: string }>
 
-const reviewQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision mergeable mergeStateStatus autoMergeRequest{enabledAt} viewerCanEnableAutoMerge author{login} reviewRequests(first:100){pageInfo{hasNextPage endCursor}nodes{requestedReviewer{__typename ... on User{login} ... on Bot{login} ... on Team{slug name}}}} comments(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt updatedAt url author{__typename login}}} reviews(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId author{__typename login} state body submittedAt updatedAt commit{oid}}} reviewThreads(first:100){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated comments(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt updatedAt url path line author{__typename login} commit{oid}}}}}}}}`
+const reviewQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision mergeable mergeStateStatus autoMergeRequest{enabledAt} viewerCanEnableAutoMerge author{login} reviewRequests(first:100){pageInfo{hasNextPage endCursor}nodes{requestedReviewer{__typename ... on User{login} ... on Bot{login} ... on Team{slug name}}}} comments(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt updatedAt url author{__typename login}}} reviews(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId author{__typename login} state body submittedAt updatedAt commit{oid}}} reviewThreads(first:100){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated comments(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt updatedAt url path line author{__typename login} commit{oid}}}}}}}}`
 
 const pageQueries = {
   reviewRequests: `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewRequests(first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{requestedReviewer{__typename ... on User{login} ... on Bot{login} ... on Team{slug name}}}}}}}`,
@@ -403,18 +403,17 @@ async function paginateThreadComments(
   return nodes
 }
 
-export async function observeGithubReview(input: {
+type ReviewLocation = {
   command: ReviewCommand
   directory: string
   host: string
   owner: string
   name: string
   pullRequestNumber: number
-  head: string
-  expectedBase?: { ref: string; sha?: string }
-  expectedState?: "OPEN" | "CLOSED" | "MERGED"
   signal?: AbortSignal
-}): Promise<GithubReviewFacts> {
+}
+
+export async function readReviewConversation(input: ReviewLocation) {
   const graph = await json(
     input.command,
     input.directory,
@@ -467,6 +466,21 @@ export async function observeGithubReview(input: {
       comments: comments.map(parseComment),
     })
   }
+  const viewer = object(object(graph, "GraphQL response").data, "GraphQL data").viewer
+  return {
+    ...facts,
+    viewerLogin: viewer ? text(object(viewer, "viewer").login, "viewer login") : null,
+  }
+}
+
+export async function observeGithubReview(
+  input: ReviewLocation & {
+    head: string
+    expectedBase?: { ref: string; sha?: string }
+    expectedState?: "OPEN" | "CLOSED" | "MERGED"
+  },
+): Promise<GithubReviewFacts> {
+  const facts = await readReviewConversation(input)
   const checkRuns = await json(
     input.command,
     input.directory,

@@ -44,7 +44,7 @@ export function configuredCommentJudge(decisions: ConfiguredDecisions): CommentJ
     if (scores.broad >= cutoff || scores.broad <= 1 - cutoff || !batch.context.length) return scores
     const focused = await ask(
       batch,
-      "Does context explicitly establish that every question or concern in comments has already been addressed, with nothing left for the PR author to do?",
+      "Does the context confirm that every new comment is purely informational and contains no reviewer question, requested change or concern?",
     )
     return { ...scores, focused: focused.answers.quiet.noul }
   }

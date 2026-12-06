@@ -460,10 +460,21 @@ export function installPrDeliverySchema(db: Database): void {
       .get()
   )
     db.exec("ALTER TABLE runner_pr_review_actions ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
-  db.exec(`INSERT OR IGNORE INTO runner_pr_feedback_responses
+  if (
+    !db
+      .query("SELECT 1 FROM pragma_table_info('runner_pr_feedback_responses') WHERE name='outcome'")
+      .get()
+  )
+    db.exec(`ALTER TABLE runner_pr_feedback_responses ADD COLUMN outcome TEXT;
+      ALTER TABLE runner_pr_feedback_responses ADD COLUMN reply_url TEXT`)
+  db.exec(`UPDATE runner_pr_deliveries SET next_wake_at=0,reason=coalesce(reason,'Refreshing queued GitHub reviewer feedback')
+    WHERE state IN ('standalone','stacked') AND (project_directory,target_id) IN (
+      SELECT project_directory,target_id FROM runner_pr_review_actions WHERE due_at IS NOT NULL AND json_extract(action_json,'$.kind')='feedback'
+    )`)
+  db.exec(`INSERT OR IGNORE INTO runner_pr_feedback_responses(project_directory,target_id,repository,pr,item,version)
     SELECT d.project_directory,d.target_id,d.repository,d.pr,j.key,j.value FROM runner_pr_comment_decisions d,json_each(d.items) j
      WHERE d.decision='skip' OR d.architect_response IS NOT NULL;
-    INSERT OR IGNORE INTO runner_pr_feedback_responses
+    INSERT OR IGNORE INTO runner_pr_feedback_responses(project_directory,target_id,repository,pr,item,version)
     SELECT d.project_directory,d.target_id,d.repository,d.pull_request_number,j.key,j.value FROM runner_pr_review_watches w
      JOIN runner_pr_deliveries d USING(project_directory,target_id),json_each(w.snapshot,'$.acknowledged') j`)
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name='code_review_integration_targets'").get())

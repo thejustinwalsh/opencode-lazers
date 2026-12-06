@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
+import type { FeedbackResponses } from "./feedback-responses.ts"
 import { projectsOperations } from "../../projects/rpc.ts"
 import { registerProject } from "../../project-key.ts"
 import { setProjectSetting, setGlobalSetting } from "../../projects/settings.ts"
@@ -198,11 +199,32 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     expect(delivered).toHaveLength(0)
 
     expect(row.nextWakeAt).toBeGreaterThan(now)
-
+    repository.atomic((db) => {
+      db.exec(
+        "ALTER TABLE runner_pr_feedback_responses DROP COLUMN outcome; ALTER TABLE runner_pr_feedback_responses DROP COLUMN reply_url",
+      )
+      db.query("UPDATE schema_modules SET generation=5 WHERE module='runner-pr-delivery'").run()
+      const action = {
+        id: "old-author-action",
+        kind: "feedback",
+        targetID,
+        taskID,
+        brief: "owner: I replied",
+        head: reviewed,
+      }
+      db.query(
+        "UPDATE runner_pr_review_watches SET snapshot=json_set(snapshot,'$.state','feedback','$.actionID',?,'$.actionKey','old-author-key') WHERE target_id=?",
+      ).run(action.id, targetID)
+      db.query(
+        "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,due_at) VALUES(?,?,?,?,?)",
+      ).run(action.id, directory, targetID, JSON.stringify(action), now)
+    })
     await service.stop()
     repository.close()
     repository = new TaskRepository(database, directory)
+    installPrDelivery(repository)
     service = start(repository)
+    expect(service.store.read(directory, targetID)?.nextWakeAt).toBe(0)
     const passingBuild = {
       name: "build",
       status: "COMPLETED",
@@ -228,6 +250,30 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       commit: null,
       path: null,
       line: null,
+    }
+    const prURL = "https://github.com/acme/review/pull/73"
+    let replyID = 1000
+    function reply(itemID: string, outcome: "fix" | "pass", body: string) {
+      const facts = remote.review!
+      const [kind, id] = itemID.split("/")
+      const thread =
+        kind === "inline"
+          ? facts.threads.find((t) => t.comments.some((c) => c.id === Number(id)))!
+          : undefined
+      const url = prURL + (thread ? "#discussion_r" : "#issuecomment-") + ++replyID
+      const source = prURL + (kind === "review" ? "#pullrequestreview-" : "#issuecomment-") + id
+      ;(thread?.comments ?? facts.comments).push({
+        ...visitorComment,
+        id: replyID,
+        url,
+        author: "OwNeR",
+        createdAt: "2026-12-06T12:00:00Z",
+        body: thread ? body : body + " " + source,
+      })
+      return { itemID, outcome, replyURL: url }
+    }
+    function response(answers: FeedbackResponses) {
+      return { answers, facts: remote.review!, repository: "github.com/acme/review", pr: 73 }
     }
     remote = observation(
       reviewed,
@@ -284,6 +330,13 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     repository.close()
     repository = new TaskRepository(database, directory)
     service = start(repository)
+    remote.review!.comments.push({
+      ...visitorComment,
+      id: 94,
+      author: "OWNER",
+      body: "Working on it",
+    })
+    remote.review!.reviews.push(review(22, "Owner", "COMMENTED", reviewed, "My own review summary"))
     await tick(now + 59_999)
     expect(delivered).toHaveLength(0)
     await tick(now + 1)
@@ -292,14 +345,44 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     const firstAction = delivered[0]!
     expect(firstAction.brief).toContain("visitor: Can we support this input?")
     expect(firstAction.brief).toContain("One more question")
-    expect(firstAction.brief).toContain("owner: Can we support this input?")
+    expect(firstAction.brief).not.toContain("owner: Can we support this input?")
+    expect(firstAction.brief).not.toContain("Working on it")
+    expect(firstAction.brief).not.toContain("My own review summary")
     expect(firstAction.brief).not.toContain("unrelated-automation")
-    acknowledgePrFeedback(
-      repository,
-      targetID,
-      firstAction.id,
-      "Replied to the summary in thread-1 and retained the reviewed head.",
-      now,
+    const answers = [
+      reply("review/1", "pass", "The summary describes the existing behavior."),
+      reply("comment/90", "fix", "The parser now accepts that input."),
+      reply("comment/93", "pass", "The retry is covered by the original change."),
+      reply("inline/10", "fix", "Handled the empty value in the parser."),
+    ]
+    expect(() =>
+      acknowledgePrFeedback(repository, targetID, firstAction.id, response(answers.slice(1)), now),
+    ).toThrow("review/1")
+    expect(() =>
+      acknowledgePrFeedback(
+        repository,
+        targetID,
+        firstAction.id,
+        response([...answers.slice(0, 3), { ...answers[3]!, replyURL: answers[0]!.replyURL }]),
+        now,
+      ),
+    ).toThrow("own review thread")
+    expect(() =>
+      acknowledgePrFeedback(
+        repository,
+        targetID,
+        firstAction.id,
+        response(
+          answers.map((a) =>
+            a.itemID === "comment/93" ? { ...a, replyURL: answers[1]!.replyURL } : a,
+          ),
+        ),
+        now,
+      ),
+    ).toThrow("Link the PR conversation answer")
+    const firstResponse = response(answers)
+    expect(acknowledgePrFeedback(repository, targetID, firstAction.id, firstResponse, now)).toEqual(
+      ["thread-1"],
     )
     const ackWatch = repository.read((db) =>
       db
@@ -309,11 +392,14 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         .get(targetID),
     )
     expect(ackWatch).toBeTruthy()
-    expect(Object.keys(JSON.parse(ackWatch!.snapshot).acknowledged)).toHaveLength(5)
+    expect(Object.keys(JSON.parse(ackWatch!.snapshot).acknowledged)).toHaveLength(4)
     expect(await service.tick()).toBe(1)
     expect(delivered).toHaveLength(2)
 
     expect(delivered.at(-1)?.kind).toBe("humanReviewReady")
+    await tick(now + 4 * 60_000)
+    expect(delivered).toHaveLength(2)
+    expect(judged).toHaveLength(0)
     setGlobalSetting(repository, "reviewDebounceSeconds", 12)
     setGlobalSetting(repository, "reviewPollSeconds", 90)
     remote = observation(
@@ -367,11 +453,17 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     await tick(now + 12_000)
     expect(delivered).toHaveLength(3)
     expect(delivered[2]?.brief).toContain("visitor: Edited question about this input")
+    remote.review!.threads[0]!.resolved = true
+    await tick(now + 90_000)
+    expect(delivered.at(-1)?.id).toBe(delivered[2]!.id)
     acknowledgePrFeedback(
       repository,
       targetID,
       delivered[2]!.id,
-      "Replied to the edited thread and recorded the requested change.",
+      response([
+        reply("comment/90", "fix", "Updated the parser for the edited case."),
+        reply("inline/10", "pass", "The new summary matches the corrected behavior."),
+      ]),
       now,
     )
 
@@ -484,7 +576,9 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       repository,
       targetID,
       delivered.at(-1)!.id,
-      "Verified the Android build and replied.",
+      response([
+        reply("comment/100", "fix", "Verified the Android build with the updated inputs."),
+      ]),
       now,
     )
 
@@ -548,13 +642,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     expect(row.state).toBe("reconcile")
     expect(delivered).toHaveLength(beforeMergeActions)
 
-    acknowledgePrFeedback(
-      repository,
-      targetID,
-      firstAction.id,
-      "Pushed the reviewed correction and replied on GitHub.",
-      now,
-    )
+    acknowledgePrFeedback(repository, targetID, firstAction.id, firstResponse, now)
     const feedbackCount = delivered.filter((a) => a.kind === "feedback").length
     remote = observation(reviewed, factsFor(reviewed, { comments: [visitorComment] }))
     await service.reconcileTaskPR(targetID)

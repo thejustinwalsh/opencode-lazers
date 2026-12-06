@@ -66,7 +66,13 @@ test("stack controls accept inspection, prefix and explicitly authorized merge i
       action: "acknowledge-feedback",
       taskID: crypto.randomUUID(),
       actionID: "review-action-1",
-      disposition: "Addressed in commit abc123 and replied on the review thread.",
+      responses: [
+        {
+          itemID: "inline/10",
+          outcome: "fix",
+          replyURL: "https://github.com/acme/review/pull/73#discussion_r11",
+        },
+      ],
     }),
   ).toMatchObject({ action: "acknowledge-feedback", actionID: "review-action-1" })
   expect(() =>
