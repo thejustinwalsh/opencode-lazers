@@ -108,6 +108,12 @@ test("delivers actionable feedback to the exact Architect with a stable native I
     resume: true,
   })
   expect(fixture.notices[0]!.text).toContain("Reviewer feedback needs attention")
+  const packet = fixture.notices[0]!.text
+  for (const endpoint of ["pulls/42/reviews", "pulls/42/comments", "issues/42/comments"])
+    expect(packet).toContain(
+      "gh api --hostname github.com --paginate repos/example/project/" + endpoint,
+    )
+  expect(packet).toContain("in_reply_to_id")
 })
 
 test("human readiness is visible without creating a model turn", async () => {

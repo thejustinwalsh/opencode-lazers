@@ -380,6 +380,9 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     const firstAction = delivered[0]!
     expect(firstAction.brief).toContain("Finding: retry an interrupted judgment.")
     expect(firstAction.brief).toContain(prURL + "#pullrequestreview-1")
+    expect(firstAction.brief).toContain(prURL + "#discussion_r10")
+    expect(firstAction.brief).toContain(prURL + "#issuecomment-90")
+    expect(firstAction.brief).toContain(prURL + "#issuecomment-93")
     expect(firstAction.brief).not.toContain(longReview)
     expect(firstAction.brief).toContain("visitor: Can we support this input?")
     expect(firstAction.brief).toContain("One more question")

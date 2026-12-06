@@ -260,8 +260,8 @@ export function settleTestRetryIn(
   else retry.error = message
   writeWatch(db, project, target, watch)
 }
-function feedbackPreview(body: string, limit: number, url: string, shortURL?: string | null) {
-  if (body.length <= limit) return shortURL ? body + " " + shortURL : body
+function feedbackPreview(body: string, limit: number, url: string) {
+  if (body.length <= limit) return body + " " + url
   const half = Math.floor(limit / 2)
   return (
     body.slice(0, half) +
@@ -332,7 +332,7 @@ function decision(
         id: "inline/" + c.id,
         clipped: c.body.length > 1200,
         version: c.updatedAt ?? c.createdAt,
-        text: `${c.author} on ${c.path ?? "the PR"}: ${feedbackPreview(c.body, 1200, c.url ?? pullRequestURL + "#discussion_r" + c.id, c.url)}`,
+        text: `${c.author} on ${c.path ?? "the PR"}: ${feedbackPreview(c.body, 1200, c.url ?? pullRequestURL + "#discussion_r" + c.id)}`,
       })
     }
   }
@@ -344,7 +344,7 @@ function decision(
       id: "comment/" + c.id,
       clipped: c.body.length > 1200,
       version: c.updatedAt ?? c.createdAt,
-      text: `${c.author}: ${feedbackPreview(c.body, 1200, c.url ?? pullRequestURL + "#issuecomment-" + c.id, c.url)}`,
+      text: `${c.author}: ${feedbackPreview(c.body, 1200, c.url ?? pullRequestURL + "#issuecomment-" + c.id)}`,
     })
   Object.assign(watch.acknowledged, acknowledgedItems(items))
   const visible = new Map(items.map((i) => [i.id, i.version]))
