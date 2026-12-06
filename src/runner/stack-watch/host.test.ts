@@ -202,6 +202,11 @@ test("scopes a partial merge and refuses a changed member span", async () => {
       stackNumber: 9,
       targetPullRequest: 22,
       mergeMethod: "squash",
+      expected: {
+        trunk: "main",
+        trunkHead: oid("a"),
+        members: [{ number: 21 }, { number: 22 }, { number: 23 }, { number: 24 }, { number: 25 }],
+      },
       expectedMembers: [
         { number: 21, branch: "feat/base", head: oid("1") },
         { number: 22, branch: "feat/top", head: oid("2") },

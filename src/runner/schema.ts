@@ -4,6 +4,7 @@ import { WorkerAgent } from "./worker-agent.ts"
 import { FALLOW_CHECK_IDS, TaskProposalSchema, dropLegacyHumanEvidence } from "../task.ts"
 import { TaskPersonaSchema } from "../personas/schema.ts"
 import { PlanWorkspaceBindingSchema } from "./plan-workspace/contract.ts"
+import { CodeReviewReviewPolicySchema } from "../code-review/integrations/contract.ts"
 
 export const WorkerPersona = TaskPersonaSchema
 export type WorkerPersona = z.infer<typeof WorkerPersona>
@@ -91,6 +92,13 @@ const StrictPlanInput = z
         "Set true only to save the plan without admitting it. Submitting a plan otherwise admits it, and the scheduler runs its tasks; run an explicit draft later with lz-plan-command run.",
       ),
     priority: PlanPriority.optional().describe(PRIORITY_DESCRIPTION),
+    delivery: z
+      .strictObject({
+        mergePolicy: z.enum(["manual", "auto"]).default("manual"),
+        reviewPolicy: CodeReviewReviewPolicySchema.optional(),
+      })
+      .optional()
+      .describe("GitHub delivery defaults. Auto merge remains opt-in."),
     afterPlans: z
       .array(z.uuid())
       .optional()
@@ -256,6 +264,14 @@ type IntegrationCommandFields = {
   landingTaskID?: string
   mergePolicy?: "manual" | "auto"
   stackPolicy?: "independent" | "together"
+  reviewPolicy?: {
+    requiredReviewers?: string[]
+    requiredChecks?: string[]
+    requiredHumanApprovals?: number
+    reviewApps?: string[]
+    promoteDraft?: boolean
+    draftChecks?: string[]
+  }
   targetPullRequest?: unknown
   reconcileTargetHead?: boolean
   batchTaskIDs?: string[]
@@ -305,6 +321,7 @@ function hasTargetMetadata(input: IntegrationCommandFields): boolean {
     input.landingTaskID,
     input.mergePolicy,
     input.stackPolicy,
+    input.reviewPolicy,
     input.targetPullRequest,
     input.reconcileTargetHead,
   ].some((value) => value !== undefined)
@@ -595,6 +612,7 @@ export const CommandInput = z
       .describe("The one selected task that owns delivery for this integration target."),
     mergePolicy: z.enum(["manual", "auto"]).optional(),
     stackPolicy: z.enum(["independent", "together"]).optional(),
+    reviewPolicy: CodeReviewReviewPolicySchema.optional(),
     reconcileTargetHead: z
       .boolean()
       .optional()

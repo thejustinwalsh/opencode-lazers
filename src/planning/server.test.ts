@@ -169,3 +169,33 @@ test("review transport uses the selected model, retains measured usage, and resp
     { providerID: "openrouter", id: "typesafe/jev-1.14" },
   ])
 })
+
+test("a cold native catalog retries the selected decision model once after explicit model-not-found", async () => {
+  const { repository } = fixture()
+  const model = { providerID: "example", id: "decision" }
+  let calls = 0,
+    lists = 0
+  const decisions = configuredDecisions(
+    {
+      model: {
+        list: () => {
+          lists++
+          return Effect.succeed({ data: [{ ...model, enabled: true }] })
+        },
+      },
+      experimental: {
+        generate: {
+          decisions: () => {
+            calls++
+            return calls === 1
+              ? Effect.fail({ _tag: "ModelNotFoundError" })
+              : Effect.succeed({ answers: [] })
+          },
+        },
+      },
+    } as never,
+    repository,
+  )
+  await decisions.generate({ model, input: [], questions: [] }, new AbortController().signal)
+  expect({ calls, lists }).toEqual({ calls: 2, lists: 1 })
+})

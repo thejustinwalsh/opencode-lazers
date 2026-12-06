@@ -19,6 +19,7 @@ const repository = z.object({
   mergeCommitAllowed: z.boolean(),
   rebaseMergeAllowed: z.boolean(),
   squashMergeAllowed: z.boolean(),
+  autoMergeAllowed: z.boolean().nullable().default(null),
 })
 const mergedPR = z.object({
   number: z.number(),

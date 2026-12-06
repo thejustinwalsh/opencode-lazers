@@ -15,7 +15,7 @@ export type SetupSessionApi = Pick<Plugin.Context["session"], "create" | "prompt
  */
 export async function startSetupSession(
   api: SetupSessionApi,
-  input: { directory: string; code: string; projectKey: string; text: string },
+  input: { directory: string; code: string; projectKey: string; text: string; title?: string },
 ): Promise<{ sessionID: string }> {
   const id = Session.ID.create()
   await Effect.runPromise(
@@ -23,7 +23,7 @@ export async function startSetupSession(
       id,
       location: { directory: AbsolutePath.make(input.directory) },
       agent: Agent.ID.make("architect"),
-      title: sessionTitle(input.code, "Set up LAZERS"),
+      title: sessionTitle(input.code, input.title ?? "Set up LAZERS"),
       metadata: { lazersProjectSetup: input.projectKey },
     }),
   )

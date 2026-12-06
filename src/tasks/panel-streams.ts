@@ -18,6 +18,7 @@ import {
   taskDependenciesRef,
   taskIndexRef,
   taskPlansRef,
+  taskPullRequestsRef,
   taskScheduleRef,
   taskSessionBucketCountsRef,
   taskWaitsRef,
@@ -29,7 +30,8 @@ import type { TaskStateSelection } from "./state-filter.ts"
 import { normalizeTaskStateSelection } from "./state-selection.ts"
 import { BUCKETS } from "./schedule/buckets.ts"
 import { childRowOf, listRowOf, priorityOfRow, type ExecutionListRow } from "./task-row.ts"
-import { spliceItems, type VirtualItem } from "./virtual-rows.ts"
+import { taskPullRequestLink } from "./pull-request-link.ts"
+import { taskItems, spliceItems, type VirtualItem } from "./virtual-rows.ts"
 
 /**
  * What the Tasks list reads: stream windows over the stored projection, no cursors and no cache
@@ -202,6 +204,26 @@ export function createTaskList(input: TaskListInput) {
     }),
   )
 
+  const taskIDs = createMemo(
+    () => [...new Set(taskItems(items()).map((item) => item.row.taskID))].sort(),
+    undefined,
+    {
+      equals: (left, right) =>
+        left?.length === right.length && left.every((id, i) => id === right[i]),
+    },
+  )
+  const pullRequests = createStream(input.transport, taskPullRequestsRef, () => ({
+    filter: { ...filterBase, tasks: taskIDs() },
+    order: "task",
+    window: Math.max(1, taskIDs().length),
+  }))
+  const pullRequestLinks = createMemo(
+    () =>
+      new Map(
+        pullRequests.items().map((row) => [String(row.task_id), taskPullRequestLink(row)] as const),
+      ),
+  )
+
   const counts = wholeStream(
     input.transport,
     input.scope?.kind === "session" ? taskSessionBucketCountsRef : taskBucketCountsRef,
@@ -273,6 +295,7 @@ export function createTaskList(input: TaskListInput) {
 
   return {
     items,
+    pullRequestLinks,
     rows,
     chipCount,
     selectionCount,

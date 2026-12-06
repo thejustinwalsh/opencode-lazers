@@ -1,8 +1,24 @@
+import {
+  claimTestRetryIn,
+  settleTestRetryIn,
+  deliverDueReviewActions,
+  markReviewEnrollmentIn,
+  markReviewEnrollmentFailureIn,
+  observeReviewWatchIn,
+  readReviewWatchIn,
+  type PrReviewAction,
+  type PrReviewActionLease,
+  type ReviewPolicy,
+} from "./review-watch.ts"
+import type { CommentJudge } from "./comment-triage.ts"
+import { globalSettingsIn, repositoryReviewIn } from "../../projects/settings.ts"
+import { readPublicationIn } from "../publication/store.ts"
 import { randomUUID } from "node:crypto"
 import type { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import {
   PrDeliveryStore,
+  restackedParent,
   type PrDeliveryInput,
   type PrDeliveryObservation,
   type PrDeliveryRow,
@@ -28,8 +44,48 @@ export type PrDeliveryServiceOptions = {
   timeoutMs?: number
   batchSize?: number
   wake?: (delayMs: number) => void
+  commentJudge?: CommentJudge
+  deliverReviewAction?: (
+    action: PrReviewAction,
+    signal: AbortSignal,
+    lease: PrReviewActionLease,
+  ) => Promise<"delivered" | "retry">
+  onReviewAction?: (
+    action: PrReviewAction,
+    lease: PrReviewActionLease,
+  ) => Promise<"submitted" | "manual" | "retry" | void>
+  cleanWorkspace?: (now: number) => Promise<void>
+  verifyRewrite?: (
+    row: PrDeliveryRow,
+    observation: PrDeliveryObservation,
+    parent: string,
+    signal: AbortSignal,
+  ) => Promise<void>
   owner?: string
   onObserved?: (before: PrDeliveryRow, after: PrDeliveryRow) => void
+}
+
+function waitForSignal<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return operation
+  signal.throwIfAborted()
+  return new Promise<T>((resolve, reject) => {
+    const aborted = () => {
+      cleanup()
+      reject(signal.reason)
+    }
+    const cleanup = () => signal.removeEventListener("abort", aborted)
+    signal.addEventListener("abort", aborted, { once: true })
+    operation.then(
+      (value) => {
+        cleanup()
+        resolve(value)
+      },
+      (error: unknown) => {
+        cleanup()
+        reject(error)
+      },
+    )
+  })
 }
 
 export class PrDeliveryService {
@@ -42,6 +98,7 @@ export class PrDeliveryService {
   private readonly owner: string
   private running: Promise<number> | undefined
   private stopped = false
+  private readonly lifetime = new AbortController()
   private readonly inFlight = new Map<AbortController, Promise<void>>()
   private readonly inFlightTargets = new Map<string, Promise<PrDeliveryRow>>()
 
@@ -56,27 +113,35 @@ export class PrDeliveryService {
     this.options.wake?.(0)
   }
 
-  async reconcileTaskPR(targetID: string): Promise<PrDeliveryRow> {
-    if (this.stopped) throw new Error("PR delivery reconciliation is stopped")
-    const active = this.inFlightTargets.get(targetID)
-    if (active) return active
-    const operation = this.reconcileTaskPROnce(targetID)
-    this.inFlightTargets.set(targetID, operation)
-    try {
-      return await operation
-    } finally {
-      this.inFlightTargets.delete(targetID)
-    }
+  setCommentJudge(judge: CommentJudge) {
+    this.options.commentJudge = judge
   }
 
-  private async reconcileTaskPROnce(targetID: string): Promise<PrDeliveryRow> {
+  async reconcileTaskPR(targetID: string, signal?: AbortSignal): Promise<PrDeliveryRow> {
+    if (this.stopped) throw new Error("PR delivery reconciliation is stopped")
+    signal?.throwIfAborted()
+    const active = this.inFlightTargets.get(targetID)
+    if (active) return waitForSignal(active, signal)
+    const operation = this.reconcileTaskPROnce(targetID, signal)
+    this.inFlightTargets.set(targetID, operation)
+    const clear = () => {
+      if (this.inFlightTargets.get(targetID) === operation) this.inFlightTargets.delete(targetID)
+    }
+    operation.then(clear, clear)
+    return waitForSignal(operation, signal)
+  }
+
+  private async reconcileTaskPROnce(
+    targetID: string,
+    signal?: AbortSignal,
+  ): Promise<PrDeliveryRow> {
     const input = this.inputForTarget(targetID)
     if (!input) throw new Error("The integration target has no bound GitHub pull request")
     this.store.bind(input)
     const ticket = this.owner + "/" + randomUUID()
     if (!claimPrDelivery(this.options.repository, targetID, this.now(), this.leaseMs, ticket))
       throw new Error("The PR reconciliation was claimed by another runtime")
-    return this.observe(targetID, ticket)
+    return this.observe(targetID, ticket, true, signal)
   }
 
   async replanTaskPR(input: ReplanTaskPRInput): Promise<PrDeliveryRow> {
@@ -111,16 +176,20 @@ export class PrDeliveryService {
       return await this.running
     } finally {
       this.running = undefined
+      this.scheduleNext()
     }
   }
 
   async stop(): Promise<void> {
     this.stopped = true
+    this.lifetime.abort()
     for (const controller of this.inFlight.keys()) controller.abort()
     await Promise.all(this.inFlight.values())
+    await this.running
   }
 
   private async run(): Promise<number> {
+    await this.options.cleanWorkspace?.(this.now())
     this.refreshTargets()
     const ticket = this.owner + "/" + randomUUID()
     const targetIDs = claimDuePrDeliveries(
@@ -133,13 +202,23 @@ export class PrDeliveryService {
     await Promise.all(
       targetIDs.map((targetID) => this.observe(targetID, ticket).catch(() => undefined)),
     )
-    this.scheduleNext()
+    if (this.options.deliverReviewAction && !this.stopped)
+      await deliverDueReviewActions(
+        this.options.repository,
+        this.now,
+        this.owner,
+        this.leaseMs,
+        this.lifetime.signal,
+        this.options.deliverReviewAction,
+        this.options.onReviewAction,
+        this.options.commentJudge,
+      )
     return targetIDs.length
   }
 
   private scheduleNext() {
     if (this.stopped) return
-    const next = nextPrDeliveryWake(this.options.repository)
+    const next = nextPrDeliveryWake(this.options.repository, !!this.options.deliverReviewAction)
     if (next !== undefined) this.options.wake?.(Math.max(0, next - this.now()))
   }
 
@@ -196,46 +275,147 @@ export class PrDeliveryService {
     }
   }
 
-  private async observe(targetID: string, ticket: string): Promise<PrDeliveryRow> {
+  private async observe(
+    targetID: string,
+    ticket: string,
+    explicit = false,
+    signal?: AbortSignal,
+  ): Promise<PrDeliveryRow> {
     const row = this.store.read(this.options.repository.projectDirectory, targetID)
     if (!row) throw new Error("The PR delivery target is not bound")
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
+    const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
+    let renew: ReturnType<typeof setInterval> | undefined
     const previousParent = row.currentBelowPullRequest ?? row.lastBelowPullRequest
-    const operation = this.options.host.observePullRequest(
-      {
-        directory: this.options.directory,
-        remote: row.remote,
-        repository: row.repository,
-        pullRequestNumber: row.pullRequestNumber,
-        ...(previousParent && {
-          previousParent: { number: previousParent, branch: row.expectedBaseBranch },
-        }),
-        ...((row.currentStackNumber ?? row.lastStackNumber)
-          ? { expectedStackNumber: row.currentStackNumber ?? row.lastStackNumber! }
-          : {}),
-      },
-      controller.signal,
+    const targetPolicy = this.targets.target(targetID)?.target.reviewPolicy
+    const repoRules = this.options.repository.read((db) =>
+      repositoryReviewIn(db, row.projectDirectory),
     )
-    const tracked = operation
-      .then((observation) => {
-        const next: PrDeliveryObservation = {
-          ...observation,
-          now: this.now(),
-          nextWakeAt:
-            observation.state === "MERGED"
-              ? null
-              : this.now() + (observation.state === "CLOSED" ? 5 * 60_000 : 60_000),
+    const requiredDraftChecks = [
+      ...new Set([...(targetPolicy?.draftChecks ?? []), ...(repoRules.draftChecks ?? [])]),
+    ]
+    const policy: ReviewPolicy = {
+      requiredChecks: [],
+      requiredReviewers: [],
+      requiredHumanApprovals: 0,
+      ...targetPolicy,
+      draftChecks: requiredDraftChecks,
+    }
+    const watchDraft = requiredDraftChecks.length > 0 || repoRules.retryTestJobs.length > 0
+    const read = () =>
+      this.options.host.observePullRequest(
+        {
+          directory: this.options.directory,
+          remote: row.remote,
+          repository: row.repository,
+          pullRequestNumber: row.pullRequestNumber,
+          includeDraftReview: watchDraft,
+          includeReview:
+            explicit ||
+            watchDraft ||
+            (row.observation?.draft === false && row.observation.state === "OPEN"),
+          ...(previousParent && {
+            previousParent: { number: previousParent, branch: row.expectedBaseBranch },
+          }),
+          ...((row.currentStackNumber ?? row.lastStackNumber)
+            ? { expectedStackNumber: row.currentStackNumber ?? row.lastStackNumber! }
+            : {}),
+        },
+        AbortSignal.any([requestSignal, AbortSignal.timeout(this.timeoutMs)]),
+      )
+    const tracked = read()
+      .then(async (observation) => {
+        const parent = restackedParent(row, observation)
+        let verifiedRewrite = false
+        if (parent && this.options.verifyRewrite) {
+          const previous = row.observation
+          if (
+            !explicit &&
+            previous?.rewriteFailure?.reason &&
+            previous.head === observation.head &&
+            previous.base === observation.base &&
+            previous.baseRevision === observation.baseRevision
+          ) {
+            observation = { ...observation, rewriteFailure: previous.rewriteFailure }
+          } else {
+            renew = setInterval(
+              () => {
+                const held = this.options.repository.atomic(
+                  (db) =>
+                    db
+                      .query(
+                        "UPDATE runner_pr_deliveries SET lease_expires_at=? WHERE project_directory=? AND target_id=? AND version=? AND lease_owner=?",
+                      )
+                      .run(
+                        this.now() + this.leaseMs,
+                        row.projectDirectory,
+                        targetID,
+                        row.version,
+                        ticket,
+                      ).changes,
+                )
+                if (!held) controller.abort()
+              },
+              Math.max(1, Math.floor(this.leaseMs / 3)),
+            )
+            let failure: string | undefined
+            try {
+              await this.options.verifyRewrite(row, observation, parent, requestSignal)
+            } catch (error) {
+              failure =
+                "Architect review required. " +
+                (error instanceof Error ? error.message : String(error))
+            }
+            requestSignal.throwIfAborted()
+            const current = await read()
+            requestSignal.throwIfAborted()
+            if (
+              current.head !== observation.head ||
+              current.base !== observation.base ||
+              current.baseRevision !== observation.baseRevision ||
+              restackedParent(row, current) !== parent
+            )
+              throw new Error(
+                "The stack changed during verification. Re-read its current comparison.",
+              )
+            observation = { ...current, ...(failure && { rewriteFailure: { reason: failure } }) }
+            verifiedRewrite = !failure
+          }
         }
-        return this.options.repository.atomic(() => {
+        requestSignal.throwIfAborted()
+        const observed = this.options.repository.atomic((db) => {
+          const timing = globalSettingsIn(db)
+          const next: PrDeliveryObservation = {
+            ...observation,
+            now: this.now(),
+            nextWakeAt:
+              observation.state === "MERGED"
+                ? null
+                : this.now() +
+                  (observation.state === "CLOSED"
+                    ? 5 * 60_000
+                    : observation.draft === false
+                      ? timing.reviewPollSeconds * 1_000
+                      : 60_000),
+          }
           const observed = this.store.observe(
             this.options.repository.projectDirectory,
             targetID,
             next,
             row.version,
+            verifiedRewrite,
+          )
+          const reviewChanged = observeReviewWatchIn(
+            db,
+            observed,
+            next.review,
+            policy,
+            this.now(),
+            timing,
           )
           this.options.onObserved?.(row, observed)
           if (
+            reviewChanged ||
             row.state !== observed.state ||
             row.reason !== observed.reason ||
             row.currentHead !== observed.currentHead ||
@@ -248,13 +428,71 @@ export class PrDeliveryService {
             this.options.repository.changed()
           return observed
         })
+        const retry = this.options.repository.atomic((db) =>
+          claimTestRetryIn(
+            db,
+            observed.projectDirectory,
+            targetID,
+            observed.reviewedHead,
+            this.now(),
+            Math.max(60_000, globalSettingsIn(db).reviewPollSeconds * 2_000),
+          ),
+        )
+        if (retry) {
+          try {
+            if (!this.options.host.retryTestJob)
+              throw new Error("The GitHub host cannot retry this job.")
+            const result = await this.options.host.retryTestJob(
+              {
+                directory: this.options.directory,
+                remote: row.remote,
+                repository: row.repository,
+                pullRequestNumber: row.pullRequestNumber,
+              },
+              observed.reviewedHead,
+              retry,
+              AbortSignal.any([requestSignal, AbortSignal.timeout(this.timeoutMs)]),
+            )
+            requestSignal.throwIfAborted()
+            if (result === "workflow-active")
+              this.options.repository.atomic((db) =>
+                settleTestRetryIn(
+                  db,
+                  row.projectDirectory,
+                  targetID,
+                  observed.reviewedHead,
+                  retry,
+                  undefined,
+                ),
+              )
+          } catch (error) {
+            requestSignal.throwIfAborted()
+            this.options.repository.atomic((db) => {
+              const current = this.store.read(row.projectDirectory, targetID)
+              if (!current || current.version !== observed.version) return
+              settleTestRetryIn(
+                db,
+                row.projectDirectory,
+                targetID,
+                observed.reviewedHead,
+                retry,
+                String(error).slice(0, 1200),
+              )
+              observeReviewWatchIn(db, current, observation.review, policy, this.now())
+              this.options.repository.changed()
+            })
+          }
+        }
+        await this.enroll(observed, observation, policy, requestSignal)
+        return observed
       })
       .catch((error) => {
-        retryPrDelivery(this.options.repository, targetID, this.now(), error, row.version, ticket)
+        if (!requestSignal.aborted)
+          retryPrDelivery(this.options.repository, targetID, this.now(), error, row.version, ticket)
         throw error
       })
       .finally(() => {
-        clearTimeout(timer)
+        clearInterval(renew)
         releasePrDelivery(this.options.repository, targetID, ticket)
         this.scheduleNext()
       })
@@ -269,6 +507,120 @@ export class PrDeliveryService {
       return await tracked
     } finally {
       this.inFlight.delete(controller)
+    }
+  }
+
+  private async enroll(
+    row: PrDeliveryRow,
+    observation: PrDeliveryObservation,
+    policy: ReviewPolicy,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const target = this.targets.target(row.targetID)?.target
+    const enroll = this.options.host.enrollPullRequest
+    if (
+      !target ||
+      !enroll ||
+      observation.state !== "OPEN" ||
+      !observation.head ||
+      !["standalone", "stacked"].includes(row.state) ||
+      row.repository !== target.repository ||
+      target.pullRequest?.number !== row.pullRequestNumber ||
+      row.reviewedHead !== observation.head ||
+      row.currentHead !== observation.head ||
+      !observation.baseRevision ||
+      row.currentBaseRevision !== observation.baseRevision ||
+      row.currentBaseBranch !== observation.base ||
+      row.expectedBaseBranch !== observation.base
+    )
+      return
+    const reviewers = policy.requiredReviewers ?? []
+    const apps = policy.reviewApps ?? []
+    const draftChecks = Array.isArray(policy.draftChecks) ? policy.draftChecks : []
+    if (!policy.promoteDraft && !reviewers.length) return
+    const watch = this.options.repository.read((db) =>
+      readReviewWatchIn(db, row.projectDirectory, row.targetID),
+    )
+    const attempted = watch?.enrollment?.head === observation.head ? watch.enrollment.attempted : []
+    const appNames = new Set(apps.map((reviewer) => reviewer.toLowerCase().replace(/^@/, "")))
+    const pendingReviewers = reviewers.filter(
+      (reviewer) =>
+        !attempted.includes(reviewer) && !appNames.has(reviewer.toLowerCase().replace(/^@/, "")),
+    )
+    const reviewed = (observation.review?.reviews ?? [])
+      .filter(
+        (review) =>
+          review.commit === observation.head &&
+          review.author &&
+          ["APPROVED", "COMMENTED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state),
+      )
+      .map((review) => review.author!)
+    if (!observation.draft && !pendingReviewers.length && !watch?.enrollment?.failure) return
+    let problem: string | undefined
+    let requested: string[] = []
+    try {
+      const result = await enroll(
+        {
+          directory: this.options.directory,
+          remote: row.remote,
+          repository: row.repository,
+          pullRequestNumber: row.pullRequestNumber,
+          expectedHead: observation.head,
+          expectedBaseBranch: row.expectedBaseBranch,
+          expectedBaseRevision: observation.baseRevision,
+          policy: {
+            promoteDraft:
+              policy.promoteDraft === true &&
+              this.options.repository.read(
+                (db) =>
+                  readPublicationIn(db, row.projectDirectory, row.targetID)?.reviewedCommit ===
+                  observation.head,
+              ),
+            draftChecks,
+            reviewers: pendingReviewers,
+            workflowReviewers: apps,
+            reviewedReviewers: reviewed,
+          },
+        },
+        signal,
+      )
+      signal.throwIfAborted()
+      requested = result.requestedReviewers
+      if (watch && policy.promoteDraft && result.missingChecks.length) {
+        const timing = this.options.repository.read(globalSettingsIn)
+        const due =
+          watch.openedAt +
+          (timing.reviewDiscoverySeconds + timing.reviewMissingGraceSeconds) * 1_000
+        if (this.now() >= due) problem = "Missing draft checks: " + result.missingChecks.join(", ")
+      }
+    } catch (error) {
+      signal.throwIfAborted()
+      problem =
+        "GitHub review setup failed: " +
+        (error instanceof Error ? error.message : String(error)).slice(0, 1200)
+    }
+    if (requested.length || watch?.enrollment?.failure !== problem) {
+      this.options.repository.atomic((db) => {
+        const current = this.store.read(row.projectDirectory, row.targetID)
+        if (!current || current.version !== row.version) return
+        if (requested.length)
+          markReviewEnrollmentIn(
+            db,
+            row.projectDirectory,
+            row.targetID,
+            observation.head,
+            requested,
+          )
+        markReviewEnrollmentFailureIn(
+          db,
+          row.projectDirectory,
+          row.targetID,
+          observation.head,
+          problem,
+        )
+        observeReviewWatchIn(db, current, observation.review, policy, this.now())
+        this.options.repository.changed()
+      })
     }
   }
 }

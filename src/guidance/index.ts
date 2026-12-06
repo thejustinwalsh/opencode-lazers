@@ -6,6 +6,7 @@ import planningDraft from "./planning-draft.md" with { type: "text" }
 import planningGithub from "./planning-github.md" with { type: "text" }
 import planningResolve from "./planning-resolve.md" with { type: "text" }
 import planningShow from "./planning-show.md" with { type: "text" }
+import projectSkills from "./project-skills.md" with { type: "text" }
 import projectSetup from "./project-setup.md" with { type: "text" }
 import recoveryBundle from "./recovery-bundle.md" with { type: "text" }
 import recoveryControls from "./recovery-controls.md" with { type: "text" }
@@ -32,6 +33,7 @@ export const runbooks = {
   "planning-resolve": planningResolve,
   "planning-show": planningShow,
   "project-setup": projectSetup,
+  "project-skills": projectSkills,
   "recovery-bundle": recoveryBundle,
   "recovery-controls": recoveryControls,
   "scope-divergence": scopeDivergence,

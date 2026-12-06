@@ -1,3 +1,7 @@
+import { prepareSkillHandoff } from "../gambits/skills/handoff.ts"
+import { configuredSkillJudge } from "../gambits/skills/selection.ts"
+import { configuredDecisions } from "../planning/decision/configured.ts"
+import { GambitStore } from "../gambits/store.ts"
 import { roleFailureLimit } from "../runner/role-completion.ts"
 import { acquireScheduleOwner } from "../tasks/schedule/owner.ts"
 import { taskEventsProjection } from "../events/task-events-refresh.ts"
@@ -267,12 +271,50 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   const nativeRunnerHost = nativeHost(host, repository, undefined, workerAgentSetup)
   let scheduler: ReturnType<typeof sharedScheduler.register> | undefined
   setFallowThreads(parseFallowThreads(info.options.fallowThreads))
+  const gambitStore = new GambitStore(repository)
   const runtime: TaskRuntime = new TaskRuntime(runnerStore, nativeRunnerHost, projectID, progress, {
     publicationHost: githubPublicationHost(repository),
     prDeliveryHost: githubPrDeliveryHost(),
     stackWatchHost: { observeStack, appendStack, linkStack },
     completionFailureLimit: (agentID) =>
       roleFailureLimit(info.options.completionFailureLimits, agentID),
+    skillGuidance: async (attempt, scope) => {
+      const task = repository.get(attempt.task_id)
+      if (!task) return ""
+      const ctx = hub.contextAt(attempt.workspace)
+      const index = indexFor(attempt.workspace)
+      const principal = {
+        sessionID: attempt.session_id,
+        agent: JSON.parse(attempt.policy).agent ?? "implementor",
+        readFrom: attempt.workspace,
+      }
+      return prepareSkillHandoff({
+        skillMap: gambitStore.skillMap(),
+        root: attempt.workspace,
+        scope,
+        proposal: task.proposal,
+        catalog: async (signal) =>
+          (
+            await Effect.runPromise(
+              ctx.skill.list({ location: { directory: attempt.workspace } }),
+              { signal },
+            )
+          ).data.map(({ id, name, description, autoinvoke }) => ({
+            id,
+            name,
+            description,
+            autoinvoke,
+          })),
+        read: (path, bytes, signal) => index.readPackageFile({ ...principal, signal }, path, bytes),
+        hints: (member) => {
+          const local = gambitStore.skillHints(attempt.workspace, member)
+          return local.length || attempt.workspace === repository.projectDirectory
+            ? local
+            : gambitStore.skillHints(repository.projectDirectory, member)
+        },
+        judge: configuredSkillJudge(configuredDecisions(ctx, repository)),
+      })
+    },
     gambitRepairGuidance: (attempt, correction, evidence, signal) =>
       prepareRepairGambits(
         repository,
@@ -310,6 +352,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   }
   const gambitRoutes = agentRouteReader(repository)
   const gambits = new GambitService({
+    store: gambitStore,
     repository,
     completionFailureLimit: roleFailureLimit(
       info.options.completionFailureLimits,

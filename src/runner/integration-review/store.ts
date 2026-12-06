@@ -173,6 +173,15 @@ export class IntegrationReviewStore {
     )
   }
 
+  landedForTarget(targetID: string) {
+    return this.select(
+      "review.target_id=? AND review.state='landed'",
+      [targetID],
+      "review.updated_at DESC,review.rowid DESC",
+      1,
+    )[0]
+  }
+
   forTask(taskID: string, limit: number) {
     return this.repository.read((db) =>
       integrationReviewsForTaskIn(db, this.repository.projectDirectory, taskID, limit),

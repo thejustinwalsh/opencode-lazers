@@ -8,11 +8,31 @@ import { decodeExternalAnswers, externalQuestions } from "./external-decisions.t
 import type { ExternalGenerate } from "./external-decisions.ts"
 
 export function configuredDecisions(
-  ctx: Pick<Plugin.Context, "experimental">,
+  ctx: Pick<Plugin.Context, "experimental" | "model">,
   repository: Pick<TaskRepository, "read">,
 ) {
-  const generate: ExternalGenerate = (input, signal) =>
-    Effect.runPromise(ctx.experimental.generate.decisions(input as never), { signal }) as never
+  const generate: ExternalGenerate = async (input, signal) => {
+    const send = () =>
+      Effect.runPromise(ctx.experimental.generate.decisions(input as never), { signal })
+    try {
+      return (await send()) as never
+    } catch (error) {
+      const missing = (value: unknown) =>
+        value && typeof value === "object" && "_tag" in value && value._tag === "ModelNotFoundError"
+      if (!missing(error) && !missing(error instanceof Error ? error.cause : null)) throw error
+      const catalog = await Effect.runPromise(ctx.model.list({ types: ["decision"] }), { signal })
+      if (
+        !catalog.data.some(
+          (model) =>
+            model.id === input.model.id &&
+            model.providerID === input.model.providerID &&
+            model.enabled,
+        )
+      )
+        throw error
+      return (await send()) as never
+    }
+  }
 
   return {
     generate,

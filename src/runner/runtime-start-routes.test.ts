@@ -1212,3 +1212,89 @@ test("F-S4-2 retirement preserves a live owner's location outside the display wi
   ).toBe("reserved-by-other-attempt")
   expect(retired).toBe(false)
 })
+
+test("runtime selects the mapped Implementor before its first turn and resumes the same route after restart", async () => {
+  const f = fixture({ shared: true, delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  f.host.workerModel = async () => undefined
+  const task = f.tasks[0]!
+  const model = { providerID: "ui-provider", id: "ui-model", variant: "high" }
+  new ModelMappingStore(f.repository).update({
+    target: { scope: "project" },
+    persona: "ui",
+    expectedRevision: 0,
+    route: model,
+  })
+  let calls = 0
+  f.runtime.setImplementorJudge(async (proposal) => {
+    expect(proposal.objective).toBe(task.proposal.objective)
+    calls++
+    return { persona: "ui", reason: "confirmed" }
+  })
+  const { planID, attempt } = await holdInterruptedAttempt(f)
+  expect(JSON.parse(attempt.policy)).toMatchObject({
+    agent: "implementor",
+    model,
+    persona: "ui",
+    routeDecision: { source: "project-mapping" },
+  })
+  expect(calls).toBe(1)
+  await f.runtime.stop()
+  f.store.atomic((db) => db.query("UPDATE runner_leases SET expires_at=0").run())
+  const reopened = new TaskRuntime(f.store, f.host, "project", undefined, {
+    autoResumeInterrupted: false,
+  })
+  try {
+    reopened.setImplementorJudge(async () => {
+      calls++
+      throw Error("unexpected reroute")
+    })
+    await reopened.command(
+      {
+        requestID: "resume-inferred-worker",
+        planID,
+        action: "resume",
+        taskID: task.id,
+        attemptID: attempt.id,
+        reason: "Resume retained Implementor",
+      },
+      "owner",
+    )
+    await reopened.tick()
+    const [retained] = f.store.attempts(planID)
+    expect(retained).toMatchObject({
+      id: attempt.id,
+      session_id: attempt.session_id,
+      state: "running",
+      policy: attempt.policy,
+    })
+    expect(f.sessions.get(attempt.session_id)?.model).toEqual(model)
+    expect(calls).toBe(1)
+  } finally {
+    await reopened.stop()
+  }
+})
+
+test("an unavailable classifier admits the native general Implementor on manual Start", async () => {
+  const f = fixture({ shared: true, delayed: true, startOnly: true })
+  const task = f.tasks[0]!
+  new ModelMappingStore(f.repository).update({
+    target: { scope: "shared" },
+    persona: "systems",
+    expectedRevision: 0,
+    route: { providerID: "test", id: "specialist" },
+  })
+  f.runtime.setImplementorJudge(async () => {
+    throw Error("model unavailable")
+  })
+  const result = await f.runtime.startTask({
+    taskID: task.id,
+    revision: task.revision,
+    sessionID: "owner",
+  })
+  const [attempt] = f.store.attempts(result.planID)
+  expect(
+    f.store.latestTransition(result.planID, task.id, "IMPLEMENTOR_SPECIALTY_DECIDED"),
+  ).toMatchObject({ reason: "unavailable", persona: null })
+  expect(JSON.parse(attempt!.policy)).not.toHaveProperty("persona")
+  expect(f.sessions.get(attempt!.session_id)?.model).toEqual(await f.host.workerModel?.())
+})

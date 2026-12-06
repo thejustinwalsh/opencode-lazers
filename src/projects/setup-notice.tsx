@@ -15,12 +15,16 @@ const signal = (ctx: Ctx) => AbortSignal.any([ctx.signal, AbortSignal.timeout(5_
  * Starts the setup Architect session of the session's project and shows it. A failure is shown,
  * never thrown; the command, notice, and Settings all call this.
  */
-export async function startSetupInSession(ctx: Ctx, session: NoticeSession): Promise<boolean> {
+export async function startSetupInSession(
+  ctx: Ctx,
+  session: NoticeSession,
+  skillsOnly = false,
+): Promise<boolean> {
   try {
     const outcome = await session.server.client
       .rpc(Projects)
       .startSetup(
-        { sessionID: session.id },
+        { sessionID: session.id, ...(skillsOnly ? { skillsOnly: true } : {}) },
         { location: { directory: session.directory }, signal: signal(ctx) },
       )
     if (!outcome.ok) {
@@ -64,6 +68,19 @@ export function registerProjectSetup(ctx: Ctx): void {
       if (session) await startSetupInSession(ctx, session)
     },
   })
+  ctx.add(Command, {
+    id: "project.update-skills",
+    title: "Update project skill assignments",
+    section: "session",
+    slash: { name: "lz-update-skills" },
+    get enabled() {
+      return Boolean(ctx.sessions.current())
+    },
+    async run() {
+      const session = ctx.sessions.current()
+      if (session) await startSetupInSession(ctx, session, true)
+    },
+  })
   const raised = new Set<string>()
   const check = async (session: NoticeSession) => {
     let status
@@ -80,6 +97,16 @@ export function registerProjectSetup(ctx: Ctx): void {
     if (!status.ok) return
     const mark = `${session.server.id}\n${status.key}\n${status.state}`
     if (raised.has(mark)) return
+    if (status.skillReviewDue && !status.dismissed && status.state === "active") {
+      raised.add(mark)
+      ctx.toast.show({
+        title: `Review installed skills for ${status.code}`,
+        description: "Update which skills workers receive for each part of this repository.",
+        actions: [
+          { label: "Review skills", run: () => void startSetupInSession(ctx, session, true) },
+        ],
+      })
+    }
     if (status.state === "none" && !status.dismissed) {
       raised.add(mark)
       ctx.toast.show({

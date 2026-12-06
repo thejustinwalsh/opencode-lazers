@@ -7,6 +7,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Database } from "bun:sqlite"
+import { CodeReviewIntegrationTargetStore } from "../../src/code-review/integrations/target-store.ts"
+import { installPrDelivery, PrDeliveryStore } from "../../src/runner/pr-delivery/store.ts"
 import { validProposal } from "../proposal.ts"
 import { meterRepository } from "../../src/runner/read-meter.fixture.ts"
 import { Streams } from "../../src/streams/contract.ts"
@@ -128,6 +130,8 @@ beforeAll(async () => {
   reads = { runner: new RunnerStore(repository) }
   // The project core's host fold installs the session table the current activity joins.
   ensureHostSessionStateSchema(repository)
+  new CodeReviewIntegrationTargetStore(repository)
+  installPrDelivery(repository)
   // One plan whose second step waits on the first, and the third on both.
   plan("Chain", ["one", "two", "three"], "queued", [
     ["one", "two"],
@@ -298,6 +302,7 @@ function sharedDom() {
     viewportHeight: 320,
     headHeight: 0,
     itemHeights: { task: ROW, loader: ROW },
+    deferScrollEvent: true,
   })
   const previous = new Map<string, PropertyDescriptor | undefined>()
   for (const name of globalNames) {
@@ -373,6 +378,7 @@ async function mountPanel(dom: Window, options: Options) {
     },
   })
   const opens: { source: string; filter: Record<string, unknown>; window: number }[] = []
+  const externalURLs: string[] = []
   const slides: Array<{ stream: string; delta: number }> = []
   /** Live streams by id; the detail and activity reads open and close one-shot windows. */
   const live = new Map<string, string>()
@@ -480,7 +486,8 @@ async function mountPanel(dom: Window, options: Options) {
     // As the host serves them: declared global stores, and session stores through public storage.
     stores: { taskStateDefaults: defaultsStore },
     storage: {
-      store: (key: string, options: { scope: { session: { id: string } } }) => {
+      store: (key: string, options: { initial?: unknown; scope?: { session: { id: string } } }) => {
+        if (!options.scope) return host.createReactiveStore(options.initial)
         expect(options.scope.session.id).toBe(session.id)
         return key === "taskView" ? taskStore : host.createReactiveStore({ projects: {} })
       },
@@ -490,7 +497,7 @@ async function mountPanel(dom: Window, options: Options) {
       open: (session: { server: string; id: string }, options: { focus: boolean }) =>
         tabOpens.push({ session, focus: options.focus }),
     },
-    system: { copy: async () => {} },
+    system: { copy: async () => {}, openExternal: (url: string) => externalURLs.push(url) },
     servers: { get: () => ({ connected: true, client }) },
   }
   const disposeSetup = host.setupGui(host.gui, context) as () => void
@@ -563,6 +570,7 @@ async function mountPanel(dom: Window, options: Options) {
     opens,
     slides,
     rpcDirectories,
+    externalURLs,
     detailReads,
     tabOpens,
     taskStore,
@@ -652,6 +660,88 @@ test("the first window renders in the stored order, with one start-of-list state
   })
 })
 
+test("a collapsed task opens its own PR in the system browser and follows GitHub observations", async () => {
+  await withPanel(async (h) => {
+    const taskID = ids["R2 only"]!
+    const link = () => h.row(taskID)?.querySelector<HTMLAnchorElement>(".lazers-tasks-row-pr")
+    await until(() => !!h.row(taskID))
+    expect(link()).toBeNull()
+    const repo = "github.com/acme/tools"
+    const url = `https://${repo}/pull/52`
+    const head = "a".repeat(40)
+    const branch = "feature"
+    const targetStore = new CodeReviewIntegrationTargetStore(repository)
+    const { target } = repository.atomic((db) =>
+      targetStore.createOrExtendIn(db, {
+        taskIDs: [taskID],
+        projectID: "global",
+        branch,
+        baseBranch: "main",
+        baseRevision: head,
+        currentHead: head,
+        expectedHead: head,
+        remote: "github",
+        repository: repo,
+        landingTaskID: taskID,
+        pullRequest: { id: "PR52", number: 52, url, title: null },
+      }),
+    )
+    const waitFor = (state: string) => until(() => link()?.dataset.status === state)
+    await waitFor("Attached")
+    expect(link()!.nextElementSibling?.closest(".lazers-tasks-row-signals")).toBeTruthy()
+    expect(link()!.getAttribute("aria-label")).toContain("PR #52")
+    const selected = h.row(taskID)!.getAttribute("aria-selected")
+    link()!.click()
+    expect(h.externalURLs).toEqual([url])
+    expect(h.row(taskID)!.getAttribute("aria-selected")).toBe(selected)
+    expect(h.row(ids["R1 only"]!)!.querySelector(".lazers-tasks-row-pr")).toBeNull()
+    const store = new PrDeliveryStore(repository)
+    store.bind({
+      projectDirectory: PROJECT,
+      taskID,
+      targetID: target.id,
+      remote: "github",
+      repository: repo,
+      pullRequestID: "PR52",
+      pullRequestNumber: 52,
+      pullRequestURL: url,
+      branch,
+      baseBranch: "main",
+      baseRevision: head,
+      reviewedHead: head,
+    })
+    const observe = (state: "OPEN" | "CLOSED" | "MERGED", draft = false, revision = head) =>
+      store.observe(PROJECT, target.id, {
+        repository: repo,
+        pullRequestNumber: 52,
+        branch,
+        head: revision,
+        base: "main",
+        state,
+        draft,
+        mergedAt: state === "MERGED" ? "2026-10-31T00:00:00Z" : null,
+      })
+    observe("OPEN", true)
+    await waitFor("Draft")
+    observe("OPEN")
+    await waitFor("Open")
+    repository.atomic((db) =>
+      db
+        .query(
+          "INSERT INTO runner_pr_review_watches(project_directory,target_id,snapshot) VALUES(?,?,?)",
+        )
+        .run(PROJECT, target.id, JSON.stringify({ head, state: "checkFailed" })),
+    )
+    await waitFor("Checks failed")
+    observe("OPEN", false, "b".repeat(40))
+    await waitFor("Open")
+    observe("CLOSED")
+    await waitFor("Closed")
+    observe("MERGED")
+    await waitFor("Merged")
+  })
+})
+
 test("scrolling down and back up slides the window without moving what is read", async () => {
   await withPanel(async (h) => {
     await until(() => h.topLevel().length > 0)
@@ -663,11 +753,16 @@ test("scrolling down and back up slides the window without moving what is read",
     // Walk down a screen at a time until a row far past the first window is shown.
     const far = order[120]!
     // The anchor moves scrollTop when the window slides, so each step goes from where it is.
-    for (let step = 0; step < 300 && !h.row(far); step++) {
+    const farInView = () => {
+      if (!h.row(far)) return false
+      const top = h.rowTop(far)
+      return top >= 0 && top + ROW <= h.list().clientHeight
+    }
+    for (let step = 0; step < 300 && !farInView(); step++) {
       h.scrollTo(h.list().scrollTop + ROW * 6)
       await settle(30)
     }
-    await until(() => Boolean(h.row(far)))
+    await until(farInView)
     // The row in view holds still across the slide: its place is the same before and after.
     const before = h.rowTop(far)
     await settle(150)
@@ -1127,6 +1222,7 @@ test("the state menu marks the current chip and shows the stored counts", async 
 
 test("the list remembers the first row in view and reopens around it", async () => {
   const open = "retired=0 AND bucket IN ('running','queued','paused','blocked','open')"
+  const order = storedOrder(open)
   let remembered: string | undefined
   await withPanel(async (h) => {
     await until(() => h.topLevel().length > 0)
@@ -1135,17 +1231,32 @@ test("the list remembers the first row in view and reopens around it", async () 
       await settle(30)
       const stored = (h.taskStore.value as { projects: Record<string, { anchorTaskID?: string }> })
         .projects[PROJECT]!.anchorTaskID
-      if (stored && storedOrder(open).indexOf(stored) > 40) remembered = stored
+      if (stored && order.indexOf(stored) > 40) remembered = stored
     }
     expect(remembered).toBeDefined()
   })
+  const selectedID = order[order.indexOf(remembered!) + 20]!
   await withPanel(
     async (h) => {
       await until(() => Boolean(h.row(remembered!)))
-      expect(h.row(storedOrder(open)[0]!)).toBeNull()
-      expect(h.list().scrollTop).toBeGreaterThanOrEqual(0)
+      await settle()
+      expect(h.slides).toHaveLength(0)
+      expect(h.row(order[0]!)).toBeNull()
+      expect(h.row(remembered!)).not.toBeNull()
+      expect(Math.abs(h.rowTop(remembered!))).toBeLessThan(2)
     },
-    { view: { anchorTaskID: remembered } },
+    { view: { anchorTaskID: remembered, selectedID } },
+  )
+  // An explicit link to the already-selected task takes precedence over the saved viewport.
+  await withPanel(
+    async (h) => {
+      await until(() => !h.taskStore.value.projects[PROJECT]?.revealTaskID)
+      await settle()
+      expect(h.dom.document.activeElement as unknown as HTMLElement).toBe(h.row(selectedID)!)
+      expect(h.rowTop(selectedID)).toBeGreaterThanOrEqual(0)
+      expect(h.rowTop(selectedID) + ROW).toBeLessThanOrEqual(h.list().clientHeight)
+    },
+    { view: { anchorTaskID: remembered, selectedID, revealTaskID: selectedID } },
   )
   // A task the chip does not list cannot anchor: the list opens at its head.
   await withPanel(

@@ -21,6 +21,7 @@ export const TASK_SOURCES = {
   activityPayloads: "tasks.activityPayloads",
   attemptCalls: "tasks.attemptCalls",
   currentActivity: "tasks.currentActivity",
+  pullRequests: "tasks.pullRequests",
   searchFields: "tasks.searchFields",
 } as const
 
@@ -349,6 +350,20 @@ export type TaskCurrentActivityFilter = {
   session?: string
   tasks: readonly string[]
 }
+export const taskPullRequestColumns = {
+  project_directory: "text",
+  task_id: "text",
+  url: "text",
+  state: "text",
+  draft: "bool",
+  review: "text",
+} as const satisfies Columns
+
+export const taskPullRequestsRef: SourceRef<
+  TaskCurrentActivityFilter,
+  typeof taskPullRequestColumns
+> = sourceRef({ name: TASK_SOURCES.pullRequests, columns: taskPullRequestColumns })
+
 export const taskCurrentActivityColumns = {
   task_id: "text",
   project_directory: "text",

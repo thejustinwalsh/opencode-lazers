@@ -218,6 +218,7 @@ export class PlanTasker {
       objective: body.plan.objective,
       ...(body.plan.draft !== undefined ? { draft: body.plan.draft } : {}),
       ...(body.plan.priority !== undefined ? { priority: body.plan.priority } : {}),
+      ...(body.plan.delivery !== undefined ? { delivery: body.plan.delivery } : {}),
       ...(body.plan.afterPlans ? { afterPlans: body.plan.afterPlans } : {}),
       ...(baseCommit !== undefined ? { baseCommit } : {}),
       workspaceMode: body.plan.workspaceMode,

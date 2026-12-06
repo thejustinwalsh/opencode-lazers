@@ -21,6 +21,15 @@ export function nextDuty(
         action: "delivered",
         brief: `GitHub confirmed delivery of PR #${delivery.pullRequestNumber}.`,
       }
+    if (delivery.review) {
+      const { state, brief } = delivery.review
+      const role = ["feedback", "checkFailed", "reviewSetup"].includes(state)
+        ? "architect"
+        : state === "humanReviewReady" || state === "mergeReady"
+          ? "user"
+          : "runtime"
+      return { role, action: state, brief }
+    }
     return {
       role: "runtime",
       action: "observePullRequest",

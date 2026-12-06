@@ -1,4 +1,4 @@
-import { sameObservedPullRequest } from "./pr-identity.ts"
+import { pullRequestAddress, sameObservedPullRequest } from "./pr-identity.ts"
 import { randomUUID } from "node:crypto"
 import type { Database } from "bun:sqlite"
 import type { TaskRepository } from "../../storage.ts"
@@ -8,6 +8,8 @@ import {
   CodeReviewIntegrationTargetSchema,
   type CodeReviewIntegrationPullRequest,
   type CodeReviewIntegrationTarget,
+  CodeReviewReviewPolicySchema,
+  type CodeReviewReviewPolicy,
 } from "./contract.ts"
 
 type IntegrationTargetRow = {
@@ -21,6 +23,7 @@ type IntegrationTargetRow = {
   landing_task_id: string | null
   merge_policy: "manual" | "auto" | null
   stack_policy: "independent" | "together" | null
+  review_policy_json: string | null
   pull_request_json: string | null
   observed_head: string
   created_at: number
@@ -30,6 +33,13 @@ type IntegrationTargetRow = {
 export type StoredIntegrationTarget = {
   target: CodeReviewIntegrationTarget
   observedHead: string
+}
+
+export type EffectiveCodeReviewPolicy = {
+  mergePolicy: "manual" | "auto" | null
+  reviewers: string[]
+  requiredJobs: string[]
+  humanApprovals: number
 }
 
 type IntegrationTargetWrite = {
@@ -45,29 +55,14 @@ type IntegrationTargetWrite = {
   landingTaskID?: string
   mergePolicy?: "manual" | "auto"
   stackPolicy?: "independent" | "together"
+  reviewPolicy?: CodeReviewReviewPolicy | null
   /** The branch moved forward from its recorded head; a rewrite needs reconciliation first. */
   advanced?: boolean
   pullRequest?: CodeReviewIntegrationPullRequest | null
   now?: number
 }
 
-function pullRequestAddress(
-  pullRequest: CodeReviewIntegrationPullRequest,
-): { repository: string; number: number } | undefined {
-  const url = URL.parse(pullRequest.url)
-  if (!url || url.protocol !== "https:" || url.username || url.password) return undefined
-  if (url.search || url.hash) return undefined
-  const match = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)\/?$/.exec(url.pathname)
-  if (!match) return undefined
-  const number = Number(match[3])
-  if (!Number.isSafeInteger(number) || number < 1) return undefined
-  return {
-    repository: `${url.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`,
-    number,
-  }
-}
-
-function enrolledPullRequest(
+export function enrolledPullRequest(
   pullRequest: CodeReviewIntegrationPullRequest,
   repository: string,
 ): CodeReviewIntegrationPullRequest {
@@ -267,6 +262,11 @@ function assertTargetCanExtend(
     existing.target.stackPolicy !== input.stackPolicy
   )
     throw new Error("Integration target already has a different stack policy")
+  if (
+    input.reviewPolicy !== undefined &&
+    JSON.stringify(existing.target.reviewPolicy ?? null) !== JSON.stringify(input.reviewPolicy)
+  )
+    throw new Error("Integration target already has a different review policy")
   if (existing.observedHead !== input.expectedHead && !input.advanced)
     throw new Error("Integration target is stale; its recorded head was rewritten")
 }
@@ -298,6 +298,7 @@ function updateTarget(
   const nextLandingTaskID = target.landingTaskID ?? input.landingTaskID ?? null
   const nextMergePolicy = target.mergePolicy ?? input.mergePolicy ?? null
   const nextStackPolicy = target.stackPolicy ?? input.stackPolicy ?? null
+  const nextReviewPolicy = target.reviewPolicy ?? input.reviewPolicy ?? null
   const nextPullRequest =
     suppliedPR && nextRepository ? enrolledPullRequest(suppliedPR, nextRepository) : suppliedPR
   if (target.pullRequest && nextRepository) {
@@ -326,10 +327,11 @@ function updateTarget(
     nextRepository !== (target.repository ?? null) ||
     nextLandingTaskID !== (target.landingTaskID ?? null) ||
     nextMergePolicy !== (target.mergePolicy ?? null) ||
-    nextStackPolicy !== (target.stackPolicy ?? null)
+    nextStackPolicy !== (target.stackPolicy ?? null) ||
+    JSON.stringify(nextReviewPolicy) !== JSON.stringify(target.reviewPolicy ?? null)
   if (!changed) return
   db.query(
-    `UPDATE code_review_integration_targets SET remote_name=?,repository=?,landing_task_id=?,merge_policy=?,stack_policy=?,pull_request_json=?,updated_at=?
+    `UPDATE code_review_integration_targets SET remote_name=?,repository=?,landing_task_id=?,merge_policy=?,stack_policy=?,review_policy_json=?,pull_request_json=?,updated_at=?
      WHERE project_directory=? AND target_id=? AND observed_head=?`,
   ).run(
     nextRemote,
@@ -337,6 +339,7 @@ function updateTarget(
     nextLandingTaskID,
     nextMergePolicy,
     nextStackPolicy,
+    nextReviewPolicy ? JSON.stringify(CodeReviewReviewPolicySchema.parse(nextReviewPolicy)) : null,
     nextPullRequest ? JSON.stringify(nextPullRequest) : null,
     now,
     repository.projectDirectory,
@@ -392,9 +395,9 @@ function createTargetIn(
   db.query(
     `INSERT INTO code_review_integration_targets(
        project_directory,target_id,project_id,branch,base_branch,base_revision,
-       remote_name,repository,landing_task_id,merge_policy,stack_policy,
+       remote_name,repository,landing_task_id,merge_policy,stack_policy,review_policy_json,
        pull_request_json,observed_head,created_at,updated_at
-     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     repository.projectDirectory,
     targetID,
@@ -407,6 +410,9 @@ function createTargetIn(
     input.landingTaskID ?? null,
     input.mergePolicy ?? (input.landingTaskID ? "manual" : null),
     input.stackPolicy ?? (input.landingTaskID ? "independent" : null),
+    input.reviewPolicy
+      ? JSON.stringify(CodeReviewReviewPolicySchema.parse(input.reviewPolicy))
+      : null,
     pullRequest ? JSON.stringify(pullRequest) : null,
     input.currentHead,
     now,
@@ -424,7 +430,7 @@ function targetByIDIn(
   const row = db
     .query<IntegrationTargetRow, [string, string]>(
       `SELECT target_id,project_id,branch,base_branch,base_revision,
-              remote_name,repository,landing_task_id,merge_policy,stack_policy,pull_request_json,
+              remote_name,repository,landing_task_id,merge_policy,stack_policy,review_policy_json,pull_request_json,
               observed_head,created_at,updated_at
        FROM code_review_integration_targets WHERE project_directory=? AND target_id=?`,
     )
@@ -443,6 +449,9 @@ function targetByIDIn(
       landingTaskID: row.landing_task_id,
       mergePolicy: row.merge_policy,
       stackPolicy: row.stack_policy,
+      reviewPolicy: row.review_policy_json
+        ? CodeReviewReviewPolicySchema.parse(JSON.parse(row.review_policy_json))
+        : null,
       pullRequest: row.pull_request_json ? JSON.parse(row.pull_request_json) : null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -472,6 +481,17 @@ export class CodeReviewIntegrationTargetStore {
 
   target(targetID: string): StoredIntegrationTarget | undefined {
     return this.repository.read((db) => targetByIDIn(db, this.repository, targetID))
+  }
+
+  readReviewPolicy(targetID: string): EffectiveCodeReviewPolicy | undefined {
+    const target = this.target(targetID)?.target
+    if (!target) return undefined
+    return {
+      mergePolicy: target.mergePolicy ?? null,
+      reviewers: target.reviewPolicy?.requiredReviewers ?? [],
+      requiredJobs: target.reviewPolicy?.requiredChecks ?? [],
+      humanApprovals: target.reviewPolicy?.requiredHumanApprovals ?? 0,
+    }
   }
 
   targetIn(db: Database, targetID: string): StoredIntegrationTarget | undefined {

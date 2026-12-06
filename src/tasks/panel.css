@@ -292,6 +292,22 @@
   line-height: 1.5;
   margin: 0;
 }
+.lazers-tasks-row-pr {
+  color: var(--text-weak);
+}
+.lazers-tasks-row-pr:is(:hover, :focus-visible) {
+  background: var(--surface-base-hover);
+}
+.lazers-tasks-row-pr:is([data-status="Open"], [data-status="Ready to merge"]) {
+  color: var(--task-tone-success);
+}
+.lazers-tasks-row-pr:is([data-status="Closed"], [data-status="Checks failed"]) {
+  color: var(--task-tone-critical);
+}
+.lazers-tasks-row-pr[data-status="Merged"] {
+  color: var(--v2-purple-500, #9469d6);
+}
+
 /* Done when: a muted label over a list of 16px square checkboxes with one 10px rhythm. */
 .lazers-tasks-detail h4 {
   margin: 0;
@@ -592,6 +608,7 @@
  * Row status is icons only at every width, so the title alone yields width: the themed state icon
  * names the state, and a link icon that never shrinks opens the first blocker.
  */
+.lazers-tasks-row-pr,
 .lazers-tasks-row-blocker {
   display: inline-grid;
   flex: none;
@@ -610,6 +627,7 @@
   background: var(--surface-base-hover);
   color: var(--text-strong);
 }
+.lazers-tasks-row-pr:focus-visible,
 .lazers-tasks-row-blocker:focus-visible {
   outline: 2px solid var(--border-selected);
   outline-offset: -2px;

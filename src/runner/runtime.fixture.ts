@@ -30,6 +30,7 @@ import { agentRouteReader, architectSessionModel } from "../models/agent-route-a
 import type { HostSession, RunnerHost } from "./host.ts"
 import { UNCERTAIN_EFFECT_RECEIPT_SCHEMA } from "./startup-recovery.ts"
 import { TaskRuntime as ProductionTaskRuntime } from "./runtime.ts"
+import type { StackWatchHost } from "./stack-watch/service.ts"
 import type { PublicationHost } from "./publication/service.ts"
 import type { FallowReview } from "./fallow-check.ts"
 import type { AuditorReport } from "./auditor-report.ts"
@@ -187,6 +188,7 @@ export function fixture(
     compactionHost?: Pick<RunnerHost, "requestCompaction" | "message">
     architectPromptHook?: boolean
     wakeScheduler?: () => void
+    stackWatchHost?: StackWatchHost
     publicationHost?: PublicationHost
     now?: () => number
     workerNoProgressWindowMs?: number
@@ -687,6 +689,7 @@ export function fixture(
     ...(options.auditorReportRun ? { auditorReportRun: options.auditorReportRun } : {}),
     architectPromptHook: options.architectPromptHook,
     wakeScheduler: options.wakeScheduler,
+    stackWatchHost: options.stackWatchHost,
     publicationHost: options.publicationHost,
     ...(options.verificationTimeoutDefaults === undefined
       ? {}
@@ -831,6 +834,7 @@ export function fixture(
     notifications,
     instructions,
     host,
+    stackWatchHost: options.stackWatchHost,
     publicationHost: options.publicationHost,
     now: options.now,
     inbox,
@@ -1137,6 +1141,7 @@ export function reopenRuntime(
     autoResumeInterrupted: false,
     verificationTimeoutDefaults,
     wakeScheduler,
+    stackWatchHost: f.stackWatchHost,
     publicationHost: f.publicationHost,
     now: f.now,
   })

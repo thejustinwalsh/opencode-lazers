@@ -276,7 +276,13 @@ test.each(["unchanged", "advanced", "rewritten", "divergent", "unconfirmed"] as 
   },
 )
 
-async function publishThroughLocalRemote(scenario: "new branch" | "concurrent rollback") {
+const localScenarios = [
+  "new branch",
+  "rollback of advanced tip",
+  "rollback of expected tip",
+] as const
+
+async function publishThroughLocalRemote(scenario: (typeof localScenarios)[number]) {
   const root = await mkdtemp(join(tmpdir(), "lazers-host-test-"))
   const checkout = join(root, "checkout")
   const bare = join(root, "remote.git")
@@ -306,7 +312,7 @@ async function publishThroughLocalRemote(scenario: "new branch" | "concurrent ro
       "https://github.com/acme/widget.git",
     ])
     await realGit(checkout, ["push", bare, `${base}:refs/heads/main`])
-    const rollback = scenario === "concurrent rollback"
+    const rollback = scenario !== "new branch"
     if (rollback) {
       expect(
         (await realGit(checkout, ["push", bare, `${advanced}:refs/heads/feat/widget`])).code,
@@ -345,7 +351,10 @@ async function publishThroughLocalRemote(scenario: "new branch" | "concurrent ro
         ...input,
         directory: checkout,
         reviewedCommit: reviewed,
-        ...(rollback && { expectedRemoteHead: base, boundPullRequest: pullRequest() }),
+        ...(rollback && {
+          expectedRemoteHead: scenario === "rollback of expected tip" ? advanced : base,
+          boundPullRequest: pullRequest(),
+        }),
       },
       command,
     )
@@ -364,7 +373,7 @@ async function publishThroughLocalRemote(scenario: "new branch" | "concurrent ro
   }
 }
 
-test.each(["new branch", "concurrent rollback"] as const)(
+test.each(localScenarios)(
   "publishes through a real local bare Git remote with fake GitHub (%s)",
   publishThroughLocalRemote,
 )
