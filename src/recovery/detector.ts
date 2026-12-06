@@ -387,6 +387,7 @@ export type OpenConcern = {
   attemptID: string
   ruleID: string
   reason: string
+  failingAttemptID?: string
   /** The advice the rule recorded; null for a concern recorded before rules carried advice. */
   advice: { action: ConcernAction; because: string } | null
   boundary: { fromSequence: number; throughSequence: number }
@@ -434,20 +435,21 @@ export function openConcerns(
     )
     .all(projectDirectory, ...(filter?.taskID ? [filter.taskID] : []))
   const open: OpenConcern[] = []
-  const passing = new Map<string, Set<string>>()
-  /** The concerns of a task's checks that pass now; one ledger read per task that has one. */
-  const passed = (taskID: string, concernID: string) => {
-    let ids = passing.get(taskID)
-    if (!ids)
-      passing.set(
-        taskID,
-        (ids = new Set(
-          readCheckLedger(db, projectDirectory, taskID)
-            .filter((episode) => episode.lastPass && episode.failedRuns === 0)
-            .map((episode) => checkConcernID(taskID, episode.key)),
-        )),
-      )
-    return ids.has(concernID)
+  const checkStates = new Map<string, Map<string, { passed: boolean; failingAttemptID?: string }>>()
+  function checkState(taskID: string, concernID: string) {
+    let states = checkStates.get(taskID)
+    if (!states) {
+      states = new Map()
+      for (const episode of readCheckLedger(db, projectDirectory, taskID)) {
+        states.set(checkConcernID(taskID, episode.key), {
+          passed: Boolean(episode.lastPass && episode.failedRuns === 0),
+          failingAttemptID:
+            episode.latest.outcome === "failed" ? episode.latest.attemptID : undefined,
+        })
+      }
+      checkStates.set(taskID, states)
+    }
+    return states.get(concernID)
   }
   for (const row of rows) {
     if (row.node_state !== null && !canStruggle(row.node_state)) continue
@@ -464,8 +466,11 @@ export function openConcerns(
     }
     if (record.ruleID === HEALTH_CHECK_RULE && record.version === 1 && !filter?.healthChecks)
       continue
-    if (record.ruleID === "check-recurring" && passed(record.source.taskID, record.concernID))
-      continue
+    const check =
+      record.ruleID === "check-recurring"
+        ? checkState(record.source.taskID, record.concernID)
+        : undefined
+    if (check?.passed) continue
     const advised = ADVICE_NOTE.exec(record.evidence[0]?.note ?? "")
     open.push({
       concernID: record.concernID,
@@ -473,6 +478,7 @@ export function openConcerns(
       planID: record.source.planID,
       taskID: record.source.taskID,
       attemptID: record.source.attemptID,
+      ...(check?.failingAttemptID && { failingAttemptID: check.failingAttemptID }),
       ruleID: record.ruleID,
       reason: record.reason,
       advice: advised ? { action: advised[1] as ConcernAction, because: advised[2]! } : null,

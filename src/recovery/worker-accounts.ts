@@ -120,7 +120,7 @@ export class WorkerAccounts {
           attempt,
           concerns.filter(
             (concern) =>
-              concern.attemptID === attempt.id &&
+              (concern.failingAttemptID ?? concern.attemptID) === attempt.id &&
               concern.taskID === taskID &&
               this.accountable(concern),
           ),

@@ -1,3 +1,4 @@
+import { retainedVerification, saveRetainedVerification } from "../retained-verification/store.ts"
 import { installTaskPhases, taskPhase } from "../task-phase.ts"
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -1357,13 +1358,10 @@ test("an upgrade preserves a live Auditor's report while an older verification d
   await advanceIntegrationReviews(f)
   expect(phase()?.phase).toBe("verification")
   expect(review.current().state).toBe("reported")
-  f.store.atomic((db) =>
-    db
-      .query(
-        "UPDATE runner_retained_verifications SET state=lz_runner_transition('retained',state,'cancelled') WHERE id=?",
-      )
-      .run(phase()!.operation_id),
-  )
+  f.store.atomic((db) => {
+    const operation = retainedVerification(db, phase()!.operation_id!)!
+    saveRetainedVerification(db, { ...operation, state: "cancelled" })
+  })
   await advanceIntegrationReviews(f)
   expect(phase()).toMatchObject({ phase: "settling", session_id: auditor.id })
   await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow("settle")
