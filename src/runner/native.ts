@@ -787,8 +787,11 @@ function continuesNativeAssignment(message: NativeMessage) {
   if (message.type !== "synthetic") return false
   const metadata = message.metadata
   if (metadata?.notice === "restart") return true
+  // The pinned host supplies a job ID for tool notifications, not user-run shell results.
   return (
     metadata?.source === "shell" &&
+    typeof metadata.jobID === "string" &&
+    metadata.jobID.length > 0 &&
     typeof metadata.shellID === "string" &&
     metadata.shellID.length > 0 &&
     (metadata.state === "completed" || metadata.state === "cancelled" || metadata.state === "error")
@@ -796,8 +799,8 @@ function continuesNativeAssignment(message: NativeMessage) {
 }
 
 /**
- * Read only the current turn's messages. OpenCode emits a new synthetic input when it restarts;
- * track which assignment that input continues without retaining prior turns' message bodies.
+ * Keep the current input's messages and trace shell job and restart continuations back to
+ * their assignment without retaining earlier turns' message bodies.
  */
 async function currentTurn(client: NativeInboxClient, sessionID: string) {
   const newestFirst: NativeMessage[] = []
