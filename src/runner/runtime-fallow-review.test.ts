@@ -8,6 +8,7 @@ import { outcomeText } from "./outcome.ts"
 import { TaskProposalSchema } from "../task.ts"
 import { settleVerification } from "../../test/runner/verification-driver.ts"
 import {
+  architectBacklog,
   cleanFallowResult,
   drive,
   fallowFinding,
@@ -299,6 +300,17 @@ test("the Architect receives inherited findings as context without another attem
   const received = f.notifications.filter((notice) => notice.text.includes("src/c.ts"))
   expect(received).toHaveLength(1)
   expect(received[0]!.text).toContain("inherited")
+  const { ids, emit, deliver } = architectBacklog(f, 1)
+  f.sessions.get("owner")!.busy = true
+  emit(ids[0]!, { status: "blocked", reason: "second plan requires a decision" })
+  await deliver()
+  const queued = await f.host.outcomeInbox!("owner")
+  expect(queued).toHaveLength(1)
+  expect(queued[0]!.id).not.toBe(received[0]!.id)
+  const replacement = f.notifications.find((n) => n.id === queued[0]!.id)!
+  expect(replacement.text).toContain("second plan requires a decision")
+  expect(replacement.text).toContain("src/c.ts")
+  expect(replacement.text).toContain("inherited")
 })
 
 test("after the one repair, each finding of the first audit is fixed, remaining or suppressed", async () => {
