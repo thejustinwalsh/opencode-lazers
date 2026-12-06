@@ -1,3 +1,4 @@
+import { chromeExecutable } from "../chrome-executable.ts"
 import { build } from "vite"
 import solid from "vite-plugin-solid"
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises"
@@ -75,7 +76,7 @@ async function runProbe(dir: string, width: number, height: number, css: string)
   await Bun.write(path, fixture(width, height, css))
   const child = Bun.spawn(
     [
-      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      chromeExecutable(),
       "--headless=new",
       "--no-first-run",
       "--no-default-browser-check",
