@@ -861,9 +861,9 @@ test("a stalled queue requests one Architect review and leaves scheduling decisi
   expect(review()).toHaveLength(1)
   architect.pendingForms = 0
   await f.runtime.tick()
-  expect(review()).toHaveLength(2)
+  expect(review()).toHaveLength(1)
   await f.runtime.tick()
-  expect(review()).toHaveLength(2)
+  expect(review()).toHaveLength(1)
 })
 
 test("project timing configuration overrides legacy task and combined timeout metadata", async () => {

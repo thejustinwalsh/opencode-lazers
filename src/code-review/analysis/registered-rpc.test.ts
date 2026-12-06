@@ -1,3 +1,4 @@
+import { schemaModules } from "../../database-schema.ts"
 import { afterEach, expect, test } from "bun:test"
 import { rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -487,5 +488,5 @@ test("the reviewed-baseline schema upgrade preserves existing comparison rows", 
           )
           .get("code-review")?.generation,
     ),
-  ).toBe(4)
+  ).toBe(schemaModules["code-review"].generation)
 })

@@ -19,7 +19,7 @@ function consume(f: ReturnType<typeof fixture>, sessionID = "owner") {
   owner.busy = false
 }
 
-test("a delivered combined-check failure wakes Architect again until the setup is repaired", async () => {
+test("a delivered combined-check failure stays with its Architect until the setup is repaired", async () => {
   let now = Date.now()
   const setup = mkdtempSync(join(tmpdir(), "lazers-follow-through-"))
   cleanup.push(() => rmSync(setup, { recursive: true, force: true }))
@@ -40,19 +40,20 @@ test("a delivered combined-check failure wakes Architect again until the setup i
   const currentArchitect = () => f.store.plan(f.receipt.planID)!.owner
   consume(f, currentArchitect())
   const before = reviews().length
+  expect(before).toBe(1)
   now += 5 * 60_000
   await f.runtime.tick()
-  expect(reviews()).toHaveLength(before + 1)
+  expect(reviews()).toHaveLength(before)
   expect(reviews().at(-1)).toMatchObject({ sessionID: currentArchitect(), resume: true })
   expect(reviews().at(-1)?.text).toContain(f.receipt.planID)
   expect(reviews().at(-1)?.text).toContain('"state":"blocked"')
   await f.runtime.tick()
-  expect(reviews()).toHaveLength(before + 1)
+  expect(reviews()).toHaveLength(before)
   consume(f, currentArchitect())
   now += 5 * 60_000
   f.sessions.get(currentArchitect())!.pendingForms = 1
   await f.runtime.tick()
-  expect(reviews()).toHaveLength(before + 1)
+  expect(reviews()).toHaveLength(before)
   f.sessions.get(currentArchitect())!.pendingForms = 0
   writeFileSync(ready, "built")
   await f.runtime.command(
@@ -94,7 +95,8 @@ test("an idle Architect reviews accepted work while an unrelated worker remains 
   now += 5 * 60_000
   await f.runtime.tick()
   const reviews = f.notifications.filter((n) => n.text.includes('"status":"queue-review"'))
-  expect(reviews).toHaveLength(before + 1)
+  expect(reviews).toHaveLength(before)
+  expect(reviews).toHaveLength(1)
   expect(reviews.at(-1)?.text).toContain(plan.planID)
   expect(f.sessions.get(worker.session_id)?.busy).toBe(true)
   expect(f.store.attempts(f.receipt.planID)).toHaveLength(1)

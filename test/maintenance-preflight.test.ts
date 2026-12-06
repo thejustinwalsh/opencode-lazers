@@ -12,7 +12,8 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { fingerprint } from "../src/identity.ts"
 import { verificationEnvironmentIdentity } from "../src/runner/artifacts.ts"
 import type { ProcessObservation } from "../src/verification/opencode/owned-launch.ts"
@@ -26,7 +27,8 @@ import {
   type MaintenanceReaders,
 } from "../src/verification/maintenance/preflight.ts"
 
-const artifact = "a".repeat(40)
+const source = realpathSync(fileURLToPath(new URL("../", import.meta.url)))
+const artifact = git(source, ["rev-parse", "HEAD"]).trim()
 const planID = "11111111-1111-4111-8111-111111111111"
 const taskID = "22222222-2222-4222-8222-222222222222"
 const attemptID = "33333333-3333-4333-8333-333333333333"
@@ -68,21 +70,7 @@ const productionEnvironmentIdentity = (() => {
 
 type Fixture = { request: MaintenanceRequest; inspection: MaintenanceInspection }
 
-function fixture(candidateArtifact = artifact): Fixture {
-  const candidateReceiptPath = `/runtime/receipts/${attemptID}/runner-${candidateArtifact}.json`
-  const candidatePayload = {
-    ...effectPayload,
-    artifact: candidateArtifact,
-    identity: candidateArtifact,
-    receiptPath: candidateReceiptPath,
-  }
-  const candidateEffectID = fingerprint({
-    planID,
-    taskID,
-    attemptID,
-    kind: effectKind,
-    payload: candidatePayload,
-  })
+function fixture(): Fixture {
   const binding: MaintenanceRequest["binding"] = {
     projectID: "project-lz72",
     projectDirectory,
@@ -96,16 +84,16 @@ function fixture(candidateArtifact = artifact): Fixture {
     attemptNumber: 1,
     attemptSessionID: "worker-session",
     attemptMessageID: "assigned-message",
-    effectID: candidateEffectID,
+    effectID,
     effectKind,
     effectState: "uncertain",
-    artifact: candidateArtifact,
+    artifact,
     workspace,
     checkID: "runner",
     command,
     timeoutMs: 120_000,
-    inputIdentity: candidateArtifact,
-    receiptPath: candidateReceiptPath,
+    inputIdentity: artifact,
+    receiptPath,
   }
   return {
     request: {
@@ -130,7 +118,7 @@ function fixture(candidateArtifact = artifact): Fixture {
         revision: binding.taskRevision,
         nodeVersion: binding.nodeVersion,
         state: "running",
-        artifact: candidateArtifact,
+        artifact,
       },
       attempts: [
         {
@@ -141,24 +129,24 @@ function fixture(candidateArtifact = artifact): Fixture {
           sessionID: binding.attemptSessionID,
           messageID: binding.attemptMessageID,
           workspace,
-          artifact: candidateArtifact,
+          artifact,
           state: "verifying",
         },
       ],
       effects: [
         {
           ordinal: 1,
-          id: candidateEffectID,
+          id: effectID,
           planID,
           taskID,
           attemptID,
           kind: effectKind,
           state: "uncertain",
-          payload: JSON.stringify(candidatePayload),
+          payload: JSON.stringify(effectPayload),
           receipt: null,
         },
       ],
-      candidate: { workspace, head: candidateArtifact, clean: true, unmerged: false },
+      candidate: { workspace, head: artifact, clean: true, unmerged: false },
       receipt: { status: "missing" },
       claims: { ready: true, containmentProven: true, executionPermitted: true },
     },
@@ -877,31 +865,20 @@ function byteManifest(directory: string): string[] {
   return rows
 }
 
-function createCandidate(root: string) {
-  const directory = join(root, "candidate")
-  git(root, ["init", "--quiet", directory])
-  writeFileSync(join(directory, "candidate.txt"), "maintenance preflight candidate\n")
-  git(directory, ["add", "candidate.txt"])
-  git(directory, [
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "-c",
-    "commit.gpgsign=false",
-    "commit",
-    "--quiet",
-    "-m",
-    "Create candidate fixture",
-  ])
-  return { directory, head: git(directory, ["rev-parse", "HEAD"]).trim() }
+function createCandidateFixture(root: string): string {
+  const worktree = join(root, "candidate")
+  git(root, ["clone", "--quiet", "--shared", "--no-checkout", source, worktree])
+  git(worktree, ["sparse-checkout", "set", "--no-cone", "/src/task.ts"])
+  git(root, ["-C", worktree, "checkout", "--quiet", "--detach", artifact])
+  return worktree
 }
 
 test("spawned offline CLI accepts production bindings and leaves candidate and receipts unchanged", () => {
   const root = mkdtempSync(join(tmpdir(), "lazers-maintenance-preflight-"))
   try {
-    const { directory: candidate, head } = createCandidate(root)
-    const fixtureData = fixture(head)
+    const candidate = createCandidateFixture(root)
+    expect(readFileSync(join(candidate, "src/task.ts"), "utf8").length).toBeGreaterThan(0)
+    const fixtureData = fixture()
     const projectPath = realpathSync(dirname(candidate))
     const workspacePath = realpathSync(candidate)
     const marker = join(root, "must-not-run")
@@ -914,7 +891,7 @@ test("spawned offline CLI accepts production bindings and leaves candidate and r
       "runtime",
       "receipts",
       attemptID,
-      `runner-${head}.json`,
+      `runner-${artifact}.json`,
     )
     const effect = fixtureData.inspection.effects[0]!
     const payload = JSON.parse(effect.payload) as { check: Record<string, unknown> } & Record<
@@ -935,12 +912,7 @@ test("spawned offline CLI accepts production bindings and leaves candidate and r
     const requestFile = join(root, "request.json")
     const inspectionFile = join(root, "inspection.json")
     const receiptFile = fixtureData.request.binding.receiptPath
-    const actualReceipt = receiptSnapshot({
-      command: checkCommand,
-      cwd: workspacePath,
-      artifact: head,
-      inputIdentity: head,
-    })
+    const actualReceipt = receiptSnapshot({ command: checkCommand, cwd: workspacePath })
     fixtureData.inspection.receipt = { status: "present", receipt: actualReceipt }
     mkdirSync(dirname(receiptFile), { recursive: true, mode: 0o700 })
     writeFileSync(requestFile, JSON.stringify(fixtureData.request), { mode: 0o600 })
@@ -971,7 +943,7 @@ test("spawned offline CLI accepts production bindings and leaves candidate and r
         inspectionFile,
       ],
       {
-        cwd: realpathSync(resolve(new URL("../", import.meta.url).pathname)),
+        cwd: source,
         encoding: "utf8",
         timeout: 60_000,
         env: {
@@ -993,7 +965,7 @@ test("spawned offline CLI accepts production bindings and leaves candidate and r
       containment: "unproven",
       executionPermitted: false,
       suppliedSnapshot: { bindingMatched: true, claimsIgnored: true },
-      candidate: { source: "revalidated", status: "matches", head, clean: true },
+      candidate: { source: "revalidated", status: "matches", head: artifact, clean: true },
       receipt: { source: "revalidated", status: "matches" },
     })
     expect(result.handoff.binding).toEqual(fixtureData.request.binding)

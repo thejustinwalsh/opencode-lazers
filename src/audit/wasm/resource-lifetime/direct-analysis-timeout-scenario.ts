@@ -30,13 +30,11 @@ const result = {
   nextFixture: "",
 }
 
-let releaseGate!: () => void
-let markBlockStarted!: () => void
-let markTerminationEntered!: () => void
-let blockStarted!: Promise<void>
-let terminationEntered!: Promise<void>
+const gate = Promise.withResolvers<void>()
+const blockStarted = Promise.withResolvers<void>()
+const terminationEntered = Promise.withResolvers<void>()
+const termination = Promise.withResolvers<void>()
 let blockerOperation: Promise<void> | undefined
-let releaseTermination!: () => void
 
 beforeAll(() => {
   const extra = Object.fromEntries(
@@ -48,22 +46,14 @@ beforeAll(() => {
   result.fixture = makeFixture(extra)
   if (scenario === "queued") {
     result.blocker = makeFixture()
-    blockStarted = new Promise<void>((resolve) => {
-      markBlockStarted = resolve
-    })
   } else {
     const pool = new ThreadPool()
     pool.take()
     result.pool = pool
     const originalTerminateAll = pool.terminateAll.bind(pool)
-    terminationEntered = new Promise<void>((resolve) => {
-      markTerminationEntered = resolve
-    })
     pool.terminateAll = async () => {
-      markTerminationEntered()
-      await new Promise<void>((resolve) => {
-        releaseTermination = resolve
-      })
+      terminationEntered.resolve()
+      await termination.promise
       await originalTerminateAll()
     }
   }
@@ -74,12 +64,10 @@ test(`${scenario} direct analysis body times out at its runOp boundary`, async (
   if (scenario === "queued") {
     const blockerScope = directAnalysisScopeFor(result.blocker)
     blockerOperation = blockerScope.run(async () => {
-      markBlockStarted()
-      await new Promise<void>((resolve) => {
-        releaseGate = resolve
-      })
+      blockStarted.resolve()
+      await gate.promise
     })
-    await blockStarted
+    await blockStarted.promise
     completion = runOp(
       "health",
       result.fixture,
@@ -100,7 +88,7 @@ test(`${scenario} direct analysis body times out at its runOp boundary`, async (
       },
       "threads",
     )
-    await terminationEntered
+    await terminationEntered.promise
   }
 
   try {
@@ -136,12 +124,12 @@ test(`${scenario} direct analysis body times out at its runOp boundary`, async (
 afterEach(async () => {
   const lifetimeDrain = closeOutstandingDirectAnalysisTestLifetimes()
   if (scenario === "queued") {
-    releaseGate()
+    gate.resolve()
     await lifetimeDrain
     await Promise.all([disposeFixture(result.fixture), blockerOperation])
     await disposeFixture(result.blocker)
   } else {
-    releaseTermination()
+    termination.resolve()
     await lifetimeDrain
     await disposeFixture(result.fixture)
   }

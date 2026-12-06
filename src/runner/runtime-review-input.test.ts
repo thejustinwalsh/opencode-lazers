@@ -407,8 +407,6 @@ test("cancellation and assignment changes during review observation fence stale 
     }
     return snapshot
   }
-  // Ownership is advisory: the command is re-read after the reassignment and its live
-  // Architect caller is adopted, so the review alias is recorded once, against the current plan.
   await expect(
     reassigned.f.runtime.command(
       reviewInputCommand(
@@ -419,15 +417,15 @@ test("cancellation and assignment changes during review observation fence stale 
       ),
       "owner",
     ),
-  ).resolves.toMatchObject({ status: "reconciling" })
-  expect(reassigned.f.store.plan(reassigned.f.receipt.planID)?.owner).toBe("owner")
+  ).rejects.toThrow("Review input reconciliation owner is no longer current and active")
+  expect(reassigned.f.store.plan(reassigned.f.receipt.planID)?.owner).toBe(replacementOwner.id)
   expect(
     reassigned.f.store.latestTransition(
       reassigned.f.receipt.planID,
       reassigned.attempt.task_id,
       "WORKER_REVIEW_INPUT_RECONCILED",
     ),
-  ).toBeDefined()
+  ).toBeUndefined()
 })
 
 test.each(["new-input", "new-execution"] as const)(

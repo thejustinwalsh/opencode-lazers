@@ -207,7 +207,7 @@ export async function run(mode: "pinned" | "target" | "windowed") {
         emptyOutDir: true,
         minify: false,
         lib: { entry, formats: ["es"], fileName: `trajectory-streams-${mode}-dom-test` },
-        rolldownOptions: { output: { codeSplitting: false } },
+        rolldownOptions: { external: ["electron"], output: { codeSplitting: false } },
       },
     })
 
@@ -323,7 +323,11 @@ export async function run(mode: "pinned" | "target" | "windowed") {
       // As the host serves them: no declared session stores; they open through public storage.
       stores: {},
       storage: {
-        store: (key: string, options: { scope: { session: { id: string } } }) => {
+        store: (
+          key: string,
+          options: { initial: unknown; scope?: { session: { id: string } } },
+        ) => {
+          if (!options.scope) return createReactiveStore(options.initial)
           if (options.scope.session.id !== session.id)
             throw new Error(`Session store ${key} opened for another session`)
           return sessionStores[key] ?? createReactiveStore({ projects: {} })
