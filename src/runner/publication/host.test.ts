@@ -276,7 +276,7 @@ test.each(["unchanged", "advanced", "rewritten", "divergent", "unconfirmed"] as 
   },
 )
 
-test("publishes through a real local bare Git remote with fake GitHub", async () => {
+async function publishThroughLocalRemote(scenario: "new branch" | "concurrent rollback") {
   const root = await mkdtemp(join(tmpdir(), "lazers-host-test-"))
   const checkout = join(root, "checkout")
   const bare = join(root, "remote.git")
@@ -292,6 +292,8 @@ test("publishes through a real local bare Git remote with fake GitHub", async ()
     await realGit(checkout, ["commit", "-m", "chore: base"])
     const base = (await realGit(checkout, ["rev-parse", "HEAD"])).stdout
     await realGit(checkout, ["checkout", "-b", "feat/widget"])
+    await realGit(checkout, ["commit", "--allow-empty", "-m", "feat: advance published branch"])
+    const advanced = (await realGit(checkout, ["rev-parse", "HEAD"])).stdout
     await writeFile(join(checkout, "README.md"), "reviewed\n")
     await realGit(checkout, ["commit", "-am", "feat: widget"])
     const reviewed = (await realGit(checkout, ["rev-parse", "HEAD"])).stdout
@@ -304,24 +306,19 @@ test("publishes through a real local bare Git remote with fake GitHub", async ()
       "https://github.com/acme/widget.git",
     ])
     await realGit(checkout, ["push", bare, `${base}:refs/heads/main`])
+    const rollback = scenario === "concurrent rollback"
+    if (rollback) {
+      expect(
+        (await realGit(checkout, ["push", bare, `${advanced}:refs/heads/feat/widget`])).code,
+      ).toBe(0)
+      pull = pullRequest({ headRefOid: advanced })
+    }
     const command: HostCommand = async (directory, executable, args) => {
       if (executable === "gh") {
         if (args[0] === "pr" && args[1] === "list")
           return { code: 0, stdout: JSON.stringify(pull ? [pull] : []), stderr: "" }
         if (args[0] === "pr" && args[1] === "create") {
-          pull = {
-            id: "PR_kwDO123",
-            number: 12,
-            url: "https://github.com/acme/widget/pull/12",
-            title: "feat: widget",
-            state: "OPEN",
-            isDraft: true,
-            isCrossRepository: false,
-            baseRefName: "main",
-            headRefName: "feat/widget",
-            headRefOid: reviewed,
-            headRepository: { nameWithOwner: "acme/widget" },
-          }
+          pull = pullRequest({ headRefOid: reviewed })
           return { code: 0, stdout: String(pull.url), stderr: "" }
         }
         if (args[0] === "pr" && args[1] === "view")
@@ -333,22 +330,41 @@ test("publishes through a real local bare Git remote with fake GitHub", async ()
       if (args[0] === "push") {
         const separator = rewritten.indexOf("--")
         rewritten[separator + 1] = bare
+        if (rollback) {
+          expect(
+            (await realGit(bare, ["update-ref", "refs/heads/feat/widget", base, advanced])).code,
+          ).toBe(0)
+        }
       }
-      return realGit(directory, rewritten)
+      const result = await realGit(directory, rewritten)
+      if (args[0] === "push" && result.code === 0 && pull) pull.headRefOid = reviewed
+      return result
     }
-    const result = await publishReviewedCommit(
+    const publish = publishReviewedCommit(
       {
         ...input,
         directory: checkout,
         reviewedCommit: reviewed,
+        ...(rollback && { expectedRemoteHead: base, boundPullRequest: pullRequest() }),
       },
       command,
     )
-    expect(result.pullRequest.headRefOid).toBe(reviewed)
+    if (rollback) {
+      await expect(publish).rejects.toThrow(
+        "The remote branch does not contain the reviewed commit",
+      )
+    } else {
+      expect((await publish).pullRequest.headRefOid).toBe(reviewed)
+    }
     expect(
       (await realGit(checkout, ["ls-remote", bare, "refs/heads/feat/widget"])).stdout,
-    ).toContain(reviewed)
+    ).toContain(rollback ? base : reviewed)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
-})
+}
+
+test.each(["new branch", "concurrent rollback"] as const)(
+  "publishes through a real local bare Git remote with fake GitHub (%s)",
+  publishThroughLocalRemote,
+)
