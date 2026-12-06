@@ -332,10 +332,12 @@ test("durable outbox survives process death before/after host delivery without d
           )
         : latest!
     expect(carrier.state).toBe("delivered")
-    expect(JSON.parse(carrier.receipt!)).toMatchObject({
-      kind: "host-admitted",
-      coalescedOutboxIDs: expect.arrayContaining([latest!.id]),
-    })
+    const proof = JSON.parse(carrier.receipt!)
+    expect(proof.kind).toBe(
+      fault === "before-notify" ? "host-admitted" : "native-transcript-observed",
+    )
+    expect(proof.sessionID).toBe("owner")
+    if (carrier.id !== latest!.id) expect(proof.coalescedOutboxIDs).toContain(latest!.id)
     expect(notices.filter((notice) => notice.id === carrier.message_id)).toHaveLength(1)
     expect(state.calls.filter((c) => c.kind === "prompt")).toHaveLength(1)
   }

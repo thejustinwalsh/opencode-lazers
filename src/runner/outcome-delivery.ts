@@ -511,13 +511,13 @@ export class OutcomeDelivery {
         this.outcomeState(
           row,
           "delivered",
-          {
-            kind: queuedCarrier ? "native-inbox-observed" : "native-transcript-observed",
-            sessionID,
-            ...(row.id === carrier.id && covered.size > 1
-              ? { coalescedOutboxIDs: [...covered] }
-              : {}),
-          },
+          row.id === carrier.id
+            ? {
+                kind: queuedCarrier ? "native-inbox-observed" : "native-transcript-observed",
+                sessionID,
+                ...(covered.size > 1 ? { coalescedOutboxIDs: [...covered] } : {}),
+              }
+            : { kind: "merged-into-notice", byOutboxID: carrier.id },
           "OUTCOME_HOST_DELIVERED",
           fence,
         )
