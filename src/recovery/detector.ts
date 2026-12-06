@@ -443,8 +443,7 @@ export function openConcerns(
       for (const episode of readCheckLedger(db, projectDirectory, taskID)) {
         states.set(checkConcernID(taskID, episode.key), {
           passed: Boolean(episode.lastPass && episode.failedRuns === 0),
-          failingAttemptID:
-            episode.latest.outcome === "failed" ? episode.latest.attemptID : undefined,
+          failingAttemptID: episode.failedRuns > 0 ? episode.lastFailure?.attemptID : undefined,
         })
       }
       checkStates.set(taskID, states)
