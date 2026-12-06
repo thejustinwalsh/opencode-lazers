@@ -25,7 +25,11 @@ jobs:
         run: |
           version="$(node -p 'require("./package.json").packageManager.replace(/^bun@/, "")')"
           npm install --prefix "$RUNNER_TEMP/lazers-bun" --no-audit --no-fund "bun@$version"
-          echo "$RUNNER_TEMP/lazers-bun/node_modules/.bin" >> "$GITHUB_PATH"
+          # The npm launcher resolves to bun.exe even on Linux. Isolated checks
+          # discover `bun` beside the running executable when PATH is stripped.
+          launcher="$RUNNER_TEMP/lazers-bun/node_modules/.bin/bun"
+          install -Dm755 "$("$launcher" -p 'process.execPath')" "$RUNNER_TEMP/lazers-bin/bun"
+          echo "$RUNNER_TEMP/lazers-bin" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
       - run: bun run verify
       - run: git diff --exit-code
