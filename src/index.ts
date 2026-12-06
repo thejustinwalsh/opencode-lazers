@@ -5,6 +5,8 @@ import { registerDecisionTool } from "./planning/decision/tool.ts"
 import { configuredDecisions } from "./planning/decision/configured.ts"
 import { registerResearchCompletion } from "./runner/role-completion-tools.ts"
 import { roleFailureLimit } from "./runner/role-completion.ts"
+import { configuredImplementorJudge } from "./runner/implementor-routing.ts"
+import { configuredCommentJudge } from "./runner/pr-delivery/comment-triage.ts"
 import { configuredCompletionJev } from "./runner/completion-jev.ts"
 import { registerAuditTools } from "./audit/tools.ts"
 import { acquireFallowAnalyzer } from "./audit/wasm-analyzer.ts"
@@ -23,6 +25,8 @@ import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
 import { registerPlanningAgents, PLANNING_COMPLETION_TOOL } from "./planning/register.ts"
 import { registerStackControls, StackControls } from "./planning/stack-tool.ts"
+import { createStackReviewGate } from "./planning/stack-review-gate.ts"
+import { autoMergeReviewAction } from "./planning/auto-merge.ts"
 import { registerArchitectAutomation } from "./architect-automation.ts"
 import {
   createPlanningDecisions,
@@ -225,6 +229,8 @@ export default Plugin.define({
       const decisionModels = configuredDecisions(ctx, repository)
       const completionJudge = configuredCompletionJev(decisionModels)
       runtime.setCompletionJevJudge(completionJudge)
+      runtime.setImplementorJudge(configuredImplementorJudge(decisionModels))
+      runtime.setCommentJudge(configuredCommentJudge(decisionModels))
       const planningDecisions = createPlanningDecisions(decisionModels, repository, projectID)
       const sessionAgents = core.sessionAgents
       yield* sectionEffect("setup:PackagedAgentRequests", () =>
@@ -382,22 +388,27 @@ export default Plugin.define({
               planningReviews.cancelForPlanning(planningID, reason),
             ),
           )
-          yield* registerStackControls(
-            ctx,
-            new StackControls(
-              repository,
-              projectID,
-              repository.projectDirectory,
-              undefined,
-              () => core.wake(),
-              async (targetID) => {
-                await runtime.reconcileTaskPR(targetID)
-              },
-              async (input) => {
-                await runtime.replanTaskPR(input)
-              },
-            ),
+          const stackControls = new StackControls(
+            repository,
+            projectID,
+            repository.projectDirectory,
+            undefined,
+            () => core.wake(),
+            (targetID) => runtime.reconcileTaskPR(targetID),
+            async (input) => {
+              await runtime.replanTaskPR(input)
+            },
+            createStackReviewGate(repository, repository.projectDirectory),
           )
+          runtime.setPrReviewActionHandler((action) =>
+            autoMergeReviewAction({
+              repository,
+              controls: stackControls,
+              directory: repository.projectDirectory,
+              action,
+            }),
+          )
+          yield* registerStackControls(ctx, stackControls)
           yield* registerPlanResolveTool(
             ctx,
             new PlanResolver(

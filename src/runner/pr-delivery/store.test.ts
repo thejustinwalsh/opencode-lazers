@@ -424,3 +424,69 @@ test("schema upgrade backfills every existing PR target with its landing task ow
   ).toEqual({ task_id: "99999999-9999-4999-8999-999999999999", pull_request_number: 99 })
   db.close()
 })
+
+test("a prefix rewrite updates the target and survivor together only after verification", () => {
+  const repo = repository()
+  const bound = input({ baseBranch: "feature/base" })
+  target(repo, bound)
+  const store = new PrDeliveryStore(repo)
+  store.bind(bound)
+  const parent = {
+    number: 11,
+    branch: bound.baseBranch,
+    head: bound.baseRevision,
+    base: "main",
+    state: "OPEN",
+    mergedAt: null,
+  } as const
+  const child = {
+    number: 12,
+    branch: bound.branch,
+    head: bound.reviewedHead,
+    base: parent.branch,
+    state: "OPEN",
+    mergedAt: null,
+  } as const
+  const stack = { repository: bound.repository, number: 3, trunk: "main", members: [parent, child] }
+  store.observe(projectDirectory, targetID, observation({ base: parent.branch, stack }))
+  const rewritten = observation({
+    head: commit("c"),
+    defaultBranch: "main",
+    stack: {
+      ...stack,
+      members: [
+        { ...parent, state: "MERGED", mergedAt: "2026-12-05", mergeCommit: commit("d") },
+        { ...child, base: "main", head: commit("c") },
+      ],
+    },
+  })
+  const held = store.observe(projectDirectory, targetID, {
+    ...rewritten,
+    rewriteFailure: { reason: "Architect review required. lint failed" },
+  })
+  expect(held).toMatchObject({
+    state: "reconcile",
+    reviewedHead: child.head,
+    reason: "Architect review required. lint failed",
+  })
+  expect(
+    store.observe(projectDirectory, targetID, { ...rewritten, base: "release" }, undefined, true)
+      .state,
+  ).toBe("reconcile")
+  const healed = store.observe(projectDirectory, targetID, rewritten, undefined, true)
+  expect(healed).toMatchObject({
+    state: "stacked",
+    reviewedHead: commit("c"),
+    expectedBaseBranch: "main",
+    reason: null,
+  })
+  expect(
+    repo.read((db) =>
+      db
+        .query(
+          "SELECT observed_head,base_branch FROM code_review_integration_targets WHERE target_id=?",
+        )
+        .get(targetID),
+    ),
+  ).toEqual({ observed_head: commit("c"), base_branch: "main" })
+})

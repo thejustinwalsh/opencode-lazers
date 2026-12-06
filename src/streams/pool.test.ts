@@ -114,7 +114,9 @@ test("a buffer from a dead worker is dropped, not handed to its replacement", as
   const seeded = seedItems(50)
   const pool = testPool(seeded.path)
   try {
-    const frames: ArrayBuffer[] = []
+    const first = Promise.withResolvers<ArrayBuffer>()
+    const reopened = Promise.withResolvers<void>()
+    let receivedFirst = false
     const stream = pool.attach(
       {
         source: itemSource.name,
@@ -125,13 +127,18 @@ test("a buffer from a dead worker is dropped, not handed to its replacement", as
         tier: "transfer",
       },
       (message) => {
-        if (message.type === "frame" && message.buffer) frames.push(message.buffer)
+        if (message.type !== "frame" || !message.buffer) return
+        if (receivedFirst) reopened.resolve()
+        else {
+          receivedFirst = true
+          first.resolve(message.buffer)
+        }
       },
     )
-    while (frames.length === 0) await new Promise((resolve) => setTimeout(resolve, 10))
+    const buffer = await first.promise
     await pool.terminateWorkerOf(stream.id)
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    stream.release(frames[0]!)
+    await reopened.promise
+    stream.release(buffer)
     const [stats] = await pool.stats()
     expect(stats!.buffersPooled).toBe(0)
     stream.close()

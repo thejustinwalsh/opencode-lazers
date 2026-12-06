@@ -1,4 +1,6 @@
 import type { Database } from "bun:sqlite"
+import type { SkillMap, SkillRule } from "./skills/project-map.ts"
+import { platformOf } from "./skills/platforms.ts"
 import { schemaModules } from "../database-schema.ts"
 import { lifecycleTransition, registerLifecycleTransitions } from "../runner/lifecycle-machines.ts"
 import type { TaskRepository } from "../storage.ts"
@@ -152,6 +154,12 @@ function installGambitsSchema(db: Database) {
       next_due_at INTEGER,
       parent_session_id TEXT,
       updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS gambit_skill_maps (
+      checkout TEXT PRIMARY KEY, revision INTEGER NOT NULL, reviewed_at INTEGER NOT NULL, rules TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS gambit_skill_workspace_hints (
+      checkout TEXT NOT NULL, member TEXT NOT NULL, paths TEXT NOT NULL, PRIMARY KEY(checkout,member)
     );
     CREATE TABLE IF NOT EXISTS gambit_inventories (
       id TEXT PRIMARY KEY,
@@ -333,6 +341,51 @@ export class GambitStore {
     repository.installSchema("gambits", MODULE.generation, MODULE.tables, installGambitsSchema)
   }
 
+  skillReviewDue() {
+    const row = this.repository.read((db) =>
+      db
+        .query<{ reviewed_at: number }, [string]>(
+          "SELECT reviewed_at FROM gambit_skill_maps WHERE checkout=?",
+        )
+        .get(this.repository.projectDirectory),
+    )
+    return !row || Date.now() - row.reviewed_at >= 30 * 86400000
+  }
+
+  skillMap(): SkillMap | null {
+    const row = this.repository.read((db) =>
+      db
+        .query<{ revision: number; reviewed_at: number; rules: string }, [string]>(
+          "SELECT revision,reviewed_at,rules FROM gambit_skill_maps WHERE checkout=?",
+        )
+        .get(this.repository.projectDirectory),
+    )
+    return row
+      ? { revision: row.revision, reviewedAt: row.reviewed_at, rules: JSON.parse(row.rules) }
+      : null
+  }
+
+  saveSkillMap(expectedRevision: number, rules: SkillRule[]) {
+    return this.repository.atomic((db) => {
+      const checkout = this.repository.projectDirectory
+      const reviewedAt = Date.now()
+      const json = JSON.stringify(rules)
+      const updated =
+        expectedRevision === 0
+          ? db
+              .query(
+                "INSERT OR IGNORE INTO gambit_skill_maps(checkout,revision,reviewed_at,rules) VALUES(?,1,?,?)",
+              )
+              .run(checkout, reviewedAt, json)
+          : db
+              .query(
+                "UPDATE gambit_skill_maps SET revision=revision+1, reviewed_at=?, rules=? WHERE checkout=? AND revision=?",
+              )
+              .run(reviewedAt, json, checkout, expectedRevision)
+      return updated.changes === 1
+    })
+  }
+
   settings(projectKey: string): GambitProjectSettings {
     return this.repository.read((db) =>
       settingsOf(
@@ -374,10 +427,37 @@ export class GambitStore {
     return next
   }
 
+  skillHints(checkout: string, member: string): string[] {
+    return this.repository.read((db) => {
+      const row = db
+        .query<{ paths: string }, [string, string]>(
+          "SELECT paths FROM gambit_skill_workspace_hints WHERE checkout=? AND member=?",
+        )
+        .get(checkout, member)
+      return row ? JSON.parse(row.paths) : []
+    })
+  }
+
   saveInventory(projectKey: string, inventory: PackageInventory): GambitInventoryRow {
     const id = crypto.randomUUID()
     const createdAt = now()
     this.repository.atomic((db) => {
+      const hints = new Map<string, Map<string, string>>()
+      for (const entry of inventory.packages) {
+        const platform = platformOf(entry.name)
+        const location = entry.locations.find((l) => l.sourceClass === "product")
+        if (!location || !platform || platform === "react") continue
+        const members = hints.get(entry.workspace) ?? new Map()
+        if (!members.has(platform)) members.set(platform, location.path)
+        hints.set(entry.workspace, members)
+      }
+      db.query(
+        "DELETE FROM gambit_skill_workspace_hints WHERE checkout=? AND member NOT IN (SELECT value FROM json_each(?))",
+      ).run(inventory.workspaceDirectory, JSON.stringify([...hints.keys()]))
+      for (const [member, paths] of hints)
+        db.query(
+          "INSERT INTO gambit_skill_workspace_hints(checkout,member,paths) VALUES(?,?,?) ON CONFLICT(checkout,member) DO UPDATE SET paths=excluded.paths WHERE paths<>excluded.paths",
+        ).run(inventory.workspaceDirectory, member, JSON.stringify([...new Set(paths.values())]))
       const existing = db
         .query<InventoryRow, [string, string, string]>(
           `SELECT id,project_key,workspace_directory,inventory_hash,source_revision,source_identity,

@@ -75,9 +75,17 @@ export const schemaModules = {
     ],
   },
   "runner-pr-delivery": {
-    generation: 1,
+    generation: 7,
     source: "src/runner/pr-delivery/store.ts",
-    tables: ["runner_pr_deliveries"],
+    tables: [
+      "runner_pr_deliveries",
+      "runner_pr_check_workspaces",
+      "runner_pr_review_watches",
+      "runner_pr_review_actions",
+      "runner_pr_check_decisions",
+      "runner_pr_comment_decisions",
+      "runner_pr_feedback_responses",
+    ],
   },
   runner: {
     // 34: index reviewed parent relationships for cross-plan handoffs.
@@ -173,11 +181,13 @@ export const schemaModules = {
     ],
   },
   gambits: {
-    generation: 6,
+    generation: 8,
     source: "src/gambits/store.ts",
     tables: [
       "gambit_project_settings",
       "gambit_inventories",
+      "gambit_skill_workspace_hints",
+      "gambit_skill_maps",
       "gambit_builder_runs",
       "gambit_run_transitions",
       "gambit_run_selections",
@@ -262,7 +272,7 @@ export const schemaModules = {
     tables: ["runner_integration_reviews"],
   },
   "code-review": {
-    generation: 6,
+    generation: 7,
     source: "src/code-review/comparisons/store.ts",
     tables: [
       "code_review_comparisons",

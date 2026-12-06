@@ -25,8 +25,12 @@ function temp(prefix: string) {
 
 async function run(cwd: string, ...args: string[]) {
   const proc = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" })
-  const out = await new Response(proc.stdout).text()
-  expect(await proc.exited).toBe(0)
+  const [out, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  expect(exitCode, `git ${args.join(" ")}: ${stderr.trim()}`).toBe(0)
   return out.trim()
 }
 
@@ -38,6 +42,9 @@ async function commit(dir: string, message: string) {
 async function repoWithConfig(config: object | undefined) {
   const dir = temp("lz-fallow-config-repo-")
   await run(dir, "init", "-q", "-b", "main")
+  await run(dir, "config", "--local", "user.name", "Fallow config fixture")
+  await run(dir, "config", "--local", "user.email", "fixture@example.invalid")
+  await run(dir, "config", "--local", "commit.gpgsign", "false")
   writeFileSync(join(dir, "README.md"), "x")
   if (config) writeFileSync(join(dir, ".fallowrc.json"), JSON.stringify(config))
   await run(dir, "add", "-A")

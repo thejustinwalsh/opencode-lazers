@@ -2,7 +2,7 @@ import { retainedVerification, saveRetainedVerification } from "../retained-veri
 import { installTaskPhases, taskPhase } from "../task-phase.ts"
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { getTaskDetail } from "../../tasks/stream-query.ts"
 import { inspectTrajectory } from "../../trajectory/read.ts"
 import { git } from "../artifacts.ts"
@@ -1322,21 +1322,26 @@ test("an upgrade preserves a live Auditor's report while an older verification d
   auditor.busy = true
   // Reproduce the 0.3.1 working set, which could admit both operations independently.
   f.store.atomic((db) => db.query("DELETE FROM runner_task_phases WHERE task_id=?").run(task.id))
-  await f.runtime.command(
-    {
-      requestID: "legacy-verification",
-      planID: plan.id,
-      action: "verify-retained",
-      projectID: "project",
-      planRevision: plan.revision,
-      taskID: task.id,
-      taskRevision: task.revision,
-      attemptID: attempt.id,
-      artifact: attempt.artifact!,
-      reason: "Verify retained changes.",
-    },
-    "owner",
-  )
+  const tick = spyOn(f.runtime, "tick").mockResolvedValue(undefined)
+  try {
+    await f.runtime.command(
+      {
+        requestID: "legacy-verification",
+        planID: plan.id,
+        action: "verify-retained",
+        projectID: "project",
+        planRevision: plan.revision,
+        taskID: task.id,
+        taskRevision: task.revision,
+        attemptID: attempt.id,
+        artifact: attempt.artifact!,
+        reason: "Verify retained changes.",
+      },
+      "owner",
+    )
+  } finally {
+    tick.mockRestore()
+  }
   f.store.atomic((db) => {
     db.exec("DROP TABLE runner_task_phases")
     installTaskPhases(db)

@@ -1,3 +1,4 @@
+import type { PrDeliveryRow } from "../runner/pr-delivery/store.ts"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
 import { z } from "zod"
@@ -19,6 +20,10 @@ import {
   type StackMergeClaim,
   type StackWatchRow,
 } from "../runner/stack-watch/store.ts"
+import type { StackReviewGate } from "./stack-review-gate.ts"
+import { feedbackResponses } from "../runner/pr-delivery/feedback-responses.ts"
+import { readReviewConversation } from "../runner/pr-delivery/github-review.ts"
+import { acknowledgePrFeedback } from "../runner/pr-delivery/review-watch.ts"
 
 const targetSelection = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("whole") }),
@@ -33,7 +38,18 @@ const targetSelection = z.discriminatedUnion("kind", [
 ])
 
 export const StackControlInput = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("comment-triage-history"),
+    taskID: z.uuid(),
+    before: z.int().positive().optional(),
+  }),
   z.strictObject({ action: z.literal("inspect"), taskID: z.uuid() }),
+  z.strictObject({
+    action: z.literal("acknowledge-feedback"),
+    taskID: z.uuid(),
+    actionID: z.string().trim().min(1).max(256),
+    responses: feedbackResponses,
+  }),
   z.strictObject({ action: z.literal("select"), taskID: z.uuid(), selection: targetSelection }),
   z.strictObject({
     action: z.literal("hold"),
@@ -51,6 +67,7 @@ export const StackControlInput = z.discriminatedUnion("action", [
     taskID: z.uuid(),
     mergeMethod: z.enum(["merge", "squash", "rebase"]),
     authorized: z.literal(true).describe("Explicit Architect authorization for this merge."),
+    actionID: z.string().trim().min(1).max(256).optional(),
   }),
   z.strictObject({
     action: z.literal("heal"),
@@ -113,20 +130,31 @@ export function selectedStackMembers(snapshot: StackSnapshot, selection: StackSe
 }
 
 export type StackControlResult =
+  | { status: "comment-triage-history"; rows: Record<string, unknown>[] }
   | { status: "inspected"; stack: StackInspection }
+  | {
+      status: "feedback-acknowledged"
+      taskID: string
+      actionID: string
+      threadsToResolve: string[]
+    }
   | { status: "selected"; stack: StackInspection }
   | { status: "replanned"; stack: StackInspection }
   | { status: "held"; taskID: string; reason: string }
   | { status: "merge-requested"; merge: StackMergeResult }
   | { status: "healed"; taskID: string; targetID: string; snapshot: StackSnapshot }
-  | { status: "unavailable"; reason: string }
+  | { status: "unavailable"; reason: string; standalone?: true }
 
 type Caller = { sessionID: string }
 type CurrentMembership =
   | { kind: "stack"; snapshot: StackSnapshot }
   | { kind: "standalone"; pullRequest: Awaited<ReturnType<typeof observePullRequest>> }
 
-export type StackTaskReconciler = (targetID: string) => Promise<unknown>
+export type StackTaskReconciler = (
+  targetID: string,
+) => Promise<
+  Pick<PrDeliveryRow, "state" | "currentHead" | "currentBaseBranch" | "currentBaseRevision">
+>
 export type StackTaskReplanner = (input: {
   targetID: string
   expectedHead: string
@@ -147,6 +175,7 @@ export class StackControls {
     private readonly wake?: () => void,
     private readonly reconcileTaskPR?: StackTaskReconciler,
     private readonly replanTaskPR?: StackTaskReplanner,
+    private readonly reviewGate?: StackReviewGate,
   ) {
     this.targets = new CodeReviewIntegrationTargetStore(repository)
     this.watches = new StackWatchStore(repository)
@@ -165,6 +194,60 @@ export class StackControls {
         status: "unavailable",
         reason: "Publish and bind the task's PR before using stack controls.",
       }
+    if (input.action === "comment-triage-history") {
+      const rows = this.repository.read((db) =>
+        db
+          .query<Record<string, unknown>, [string, string, number]>(
+            `SELECT rowid AS cursor,pr,head,created_at AS judgedAt,cutoff,items,substr(brief,1,2000) AS excerpt,scores,decision,reason,architect_response AS architectResponse FROM runner_pr_comment_decisions WHERE project_directory=? AND repository=? AND rowid<? ORDER BY rowid DESC LIMIT 12`,
+          )
+          .all(
+            this.repository.projectDirectory,
+            target.repository!,
+            input.before ?? Number.MAX_SAFE_INTEGER,
+          ),
+      )
+      return {
+        status: "comment-triage-history",
+        rows: rows.map((row) => ({
+          ...row,
+          items: JSON.parse(String(row.items)),
+          scores: row.scores ? JSON.parse(String(row.scores)) : null,
+        })),
+      }
+    }
+    if (input.action === "acknowledge-feedback") {
+      try {
+        const [host, owner, name] = target.repository.split("/")
+        if (!host || !owner || !name) throw new Error("The task has an invalid GitHub repository.")
+        const pr = target.pullRequest.number
+        const facts = await readReviewConversation({
+          command: this.command ?? stackHostCommand,
+          directory: this.directory,
+          host,
+          owner,
+          name,
+          pullRequestNumber: pr,
+        })
+        const threadsToResolve = acknowledgePrFeedback(this.repository, target.id, input.actionID, {
+          answers: input.responses,
+          facts,
+          repository: target.repository,
+          pr,
+        })
+        this.wake?.()
+        return {
+          status: "feedback-acknowledged",
+          threadsToResolve,
+          taskID: input.taskID,
+          actionID: input.actionID,
+        }
+      } catch (error) {
+        return {
+          status: "unavailable",
+          reason: error instanceof Error ? error.message : String(error),
+        }
+      }
+    }
     if (input.action === "hold") {
       try {
         if (!input.confirmedMergeFailed)
@@ -224,6 +307,7 @@ export class StackControls {
           return this.replanPullRequest(input, target, storedTarget, membership.pullRequest)
         return {
           status: "unavailable",
+          standalone: true,
           reason: "The task's PR is standalone and has no stack controls to change.",
         }
       }
@@ -395,6 +479,7 @@ export class StackControls {
       if (current.kind !== "stack")
         return {
           status: "unavailable",
+          standalone: true,
           reason: "A standalone PR cannot merge through stack controls.",
         }
       this.assertBoundTarget(current.snapshot, target, storedTarget.observedHead)
@@ -408,14 +493,49 @@ export class StackControls {
           reason: "The selected prefix has no approved member heads.",
         }
       if (!watch.selectedTrunk)
-        return { status: "unavailable", reason: "The selected stack has no pinned destination." }
-      if (!watch.selectedTrunk)
         return {
           status: "unavailable",
           reason:
             "The selected prefix predates destination tracking; select it again before merging.",
         }
       const selectedTrunk = watch.selectedTrunk
+      if (this.reconcileTaskPR) {
+        for (const member of current.snapshot.members.filter((candidate) =>
+          approved.some((selected) => selected.number === candidate.number),
+        )) {
+          if (member.state === "MERGED") continue
+          const memberTargetID = this.targetIDForPullRequest(target.repository, member.number)
+          if (!memberTargetID)
+            return {
+              status: "unavailable",
+              reason: `PR #${member.number} has no enrolled task target to reconcile before merge.`,
+            }
+          const row = await this.reconcileTaskPR(memberTargetID)
+          if (
+            row.state !== "stacked" ||
+            row.currentHead !== member.head ||
+            row.currentBaseBranch !== member.base ||
+            (member.baseHead !== undefined && row.currentBaseRevision !== member.baseHead)
+          )
+            return {
+              status: "unavailable",
+              reason: `PR #${member.number} changed during pre-merge reconciliation. Re-inspect the stack.`,
+            }
+        }
+      }
+      if (this.reviewGate) {
+        const review = await this.reviewGate({
+          taskID: input.taskID,
+          repository: target.repository,
+          remote: target.remote,
+          mergePolicy: target.mergePolicy,
+          actionID: input.actionID,
+          members: current.snapshot.members.filter((member) =>
+            approved.some((selected) => selected.number === member.number),
+          ),
+        })
+        if (!review.allowed) return { status: "unavailable", reason: review.reason }
+      }
       const merged = await mergeStack(
         {
           directory: this.directory,
@@ -481,6 +601,21 @@ export class StackControls {
         reason,
       }
     }
+  }
+
+  private targetIDForPullRequest(repository: string, number: number): string | undefined {
+    return this.repository.read(
+      (db) =>
+        db
+          .query<{ targetID: string }, [string, string, number]>(
+            `SELECT target_id AS targetID
+           FROM code_review_integration_targets
+           WHERE project_directory=? AND repository=?
+             AND json_extract(pull_request_json,'$.number')=?
+           ORDER BY updated_at DESC,target_id LIMIT 1`,
+          )
+          .get(this.repository.projectDirectory, repository, number)?.targetID,
+    )
   }
 
   private view(
@@ -671,7 +806,7 @@ export function registerStackControls(
     editor.add({
       name: "lz-stack",
       description:
-        "Inspect the task's enrolled GitHub PR stack, choose a whole stack or an inclusive prefix, and request an explicitly authorized merge. The runtime re-reads the remote stack and rejects stale snapshots.",
+        "Inspect the task's enrolled GitHub PR stack, choose a whole stack or an inclusive prefix, and request an explicitly authorized merge. The runtime re-reads the remote stack and rejects stale snapshots. Use comment-triage-history to review this repository’s scored comment batches and recommend a confidence cutoff.",
       input: StackControlInput,
       output: z.record(z.string(), z.unknown()),
       options: { codemode: true, permission: "lz-stack" },

@@ -83,6 +83,26 @@ test("a session of a project without a profile raises one toast with Set up and 
   w.dispose()
 })
 
+test("a due skill review prompts once and starts only after the user selects it", async () => {
+  const w = notice({ status: { ...none, state: "active", skillReviewDue: true } })
+  try {
+    w.mount("ses_1")
+    await tick()
+    w.mount("ses_2")
+    await tick()
+    expect(w.toasts.map((t) => t.title)).toEqual(["Review installed skills for ALP"])
+    expect(w.calls.some((c) => c.method === "startSetup")).toBe(false)
+    w.toasts[0]!.actions![0]!.run()
+    await tick()
+    expect(w.calls.at(-1)).toMatchObject({
+      method: "startSetup",
+      input: { sessionID: "ses_1", skillsOnly: true },
+    })
+  } finally {
+    w.dispose()
+  }
+})
+
 test("Set up starts the session and opens its tab focused", async () => {
   const w = notice({ status: none })
   w.mount("ses_1")

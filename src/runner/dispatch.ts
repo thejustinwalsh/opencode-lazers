@@ -1,3 +1,7 @@
+import { currentAgentID } from "../agents/names.ts"
+import { TaskPersonaSchema } from "../personas/schema.ts"
+import type { TaskSpec } from "../task.ts"
+import type { ImplementorJudge, ImplementorDecision } from "./implementor-routing.ts"
 import { reviewedParentForTask } from "./integration/stack-parent.ts"
 import { reviewedParentBaseline } from "./integration/reviewed-parent.ts"
 import { completionRole } from "./task-completion.ts"
@@ -79,6 +83,7 @@ export type DispatchDeps = {
  * the private aliases below keep the member bodies identical to what they were.
  */
 export class Dispatch {
+  implementorJudge?: ImplementorJudge
   private readonly delegatedAgentCapacity: DelegatedAgentCapacity
   private readonly modelMappingResolver: ModelMappingResolver
   private readonly fallowReviewEnabled: boolean
@@ -448,7 +453,7 @@ export class Dispatch {
       return
     }
     const input = PlanInput.parse(JSON.parse(plan.body))
-    const workerRoute = await this.workerDispatchRoute(plan, task.id, input)
+    const workerRoute = await this.workerDispatchRoute(plan, task, input, fence)
     if (!workerRoute) return
     const { selectedAgent, persona, routeDecision, model } = workerRoute
     const id = crypto.randomUUID()
@@ -851,17 +856,63 @@ export class Dispatch {
     )
   }
 
+  canRouteImplementor(agent: string, taskID: string): boolean {
+    return (
+      currentAgentID(agent) === "implementor" &&
+      !!this.implementorJudge &&
+      TaskPersonaSchema.options.some(
+        (persona) => this.modelMappingResolver.resolve({ persona, taskID }).status === "assigned",
+      )
+    )
+  }
+
+  private async inferredPersona(plan: PlanRow, task: TaskSpec, fence: number) {
+    const event = "IMPLEMENTOR_SPECIALTY_DECIDED"
+    const previous = this.store.latestTransition<
+      ImplementorDecision & { revision: number; retryAt?: number }
+    >(plan.id, task.id, event)
+    if (
+      previous?.revision === task.revision &&
+      (previous.reason !== "unavailable" || (previous.retryAt ?? 0) > Date.now())
+    )
+      return previous.persona
+    let decision: ImplementorDecision
+    try {
+      decision = await this.implementorJudge!(task.proposal)
+    } catch {
+      decision = { persona: null, reason: "unavailable" }
+    }
+    this.store.fencedAtomic(this.owner, fence, () =>
+      this.store.recordOnce(plan.id, task.id, event, {
+        ...decision,
+        revision: task.revision,
+        ...(decision.reason === "unavailable" && { retryAt: Date.now() + 300_000 }),
+      }),
+    )
+    return decision.persona
+  }
+
   private async workerDispatchRoute(
     plan: PlanRow,
-    taskID: string,
+    task: TaskSpec,
     input: PlanInput,
+    fence: number,
   ): Promise<WorkerDispatchRoute | undefined> {
+    const taskID = task.id
     const node = input.nodes.find((candidate) => candidate.taskID === taskID)!
     const selectedAgent = plannedWorkerAgent(input, node)
     if (!(await this.selectedAgentAvailable(plan, selectedAgent))) return undefined
-    const persona = node.persona
     const configuredAgent = await this.currentAgentRoute(plan, selectedAgent, input.workerModel)
     if (configuredAgent === undefined) return undefined
+    let persona = node.persona
+    if (!persona && !input.workerModel && this.canRouteImplementor(selectedAgent, taskID)) {
+      const inferred = await this.inferredPersona(plan, task, fence)
+      if (
+        inferred &&
+        this.modelMappingResolver.resolve({ persona: inferred, taskID }).status === "assigned"
+      )
+        persona = inferred
+    }
     const routeDecision = this.workerRouteDecision(
       input,
       taskID,

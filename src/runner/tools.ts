@@ -1,3 +1,4 @@
+import { PrCheckDecision } from "./pr-delivery/check-decision.ts"
 import { completionContracts, type CompletionTool } from "./task-completion.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Tool } from "@opencode/schema/tool"
@@ -56,8 +57,11 @@ export function registerRunnerTools(
     for (const definition of [
       ...Object.entries(completionContracts).map(([name, schema]) => ({
         name,
-        schema,
+        schema: name === "lz-complete-architect-task" ? z.union([schema, PrCheckDecision]) : schema,
         description:
+          (name === "lz-complete-architect-task"
+            ? "For a PR Watch CI failure, record the published fix, request an Auditor, or request a Verifier with actionID, taskID, commit, summary and outcome. "
+            : "") +
           "Submit the work and required evidence. On commit-bound assignments, select dirty paths with commitPaths, identify exclusions with leaveUncommittedPaths and supply a Conventional Commit commitMessage for the selected edits. Follow the response: address a failed check, supply the requested self-evaluation packet, or revise it. End the turn when the tool instructs you to end.",
         run: (
           input: unknown,
@@ -80,7 +84,7 @@ export function registerRunnerTools(
       {
         name: "lz-submit-plan",
         description:
-          "Persist a versioned task dependency plan referencing existing exact task revisions. `workerModel` is an optional exact user-selected native route; each node may independently choose one optional UI, Systems or Small task/refactoring persona. Use priority for dispatch order (1 is top, 0 is none, larger integers are lower) and afterPlans for integration prerequisites. Overlapping scopes serialize in a shared checkout or for the same enrolled integration target; distinct enrolled isolated targets may overlap. Resolve duplicate candidates with an explicit relation. Submitting admits the plan and the scheduler runs its tasks, with no separate run command; set draft true only to save it without admitting (run it later with lz-plan-command run). Stable requestID is mandatory for safe retries.",
+          "Persist a versioned task dependency plan referencing existing exact task revisions. `workerModel` is an optional exact user-selected native route; leave the node persona unset for runtime specialist selection unless the user requests a specific persona. Use priority for dispatch order (1 is top, 0 is none, larger integers are lower) and afterPlans for integration prerequisites. Overlapping scopes serialize in a shared checkout or for the same enrolled integration target; distinct enrolled isolated targets may overlap. Resolve duplicate candidates with an explicit relation. Submitting admits the plan and the scheduler runs its tasks, with no separate run command; set draft true only to save it without admitting (run it later with lz-plan-command run). Stable requestID is mandatory for safe retries.",
         schema: PlanSubmissionInput,
         run: (input: unknown, sessionID: string) =>
           submitPlanReceipt(runtime, onPlanSubmitted, input, sessionID),

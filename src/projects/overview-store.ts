@@ -246,7 +246,7 @@ function setupOverviewFields(
 }
 
 /** Recompute one stored row from the source tables, in the caller's transaction. */
-function refreshOverview(db: Database, ref: string) {
+function refreshOverview(db: Database, ref: string, settingsDefaults = defaults()) {
   const pause = pauseOf(db, ref)
   const paused = {
     paused: Number(Boolean(pause)),
@@ -258,7 +258,7 @@ function refreshOverview(db: Database, ref: string) {
     writeIfChanged(db, "project_global", "id", {
       id: 1,
       ...paused,
-      settings: JSON.stringify(globalSettingsIn(db, defaults().global)),
+      settings: JSON.stringify(globalSettingsIn(db, settingsDefaults.global)),
     })
     return
   }
@@ -326,10 +326,20 @@ function queueEverything(db: Database) {
  * transaction.
  */
 export function setProjectOverviewDefaults(repository: TaskRepository, next: ProjectsDefaults) {
-  if (JSON.stringify(host[defaultsKey]) === JSON.stringify(next)) return
+  if (JSON.stringify(host[defaultsKey]) === JSON.stringify(next)) {
+    const stale = repository.read((db) => {
+      const row = db
+        .query<{ settings: string }, []>("SELECT settings FROM project_global WHERE id=1")
+        .get()
+      return row?.settings !== JSON.stringify(globalSettingsIn(db, next.global))
+    })
+    if (stale) repository.atomic((db) => refreshOverview(db, GLOBAL_SCOPE))
+    return
+  }
   repository.atomic((db) => {
     queueEverything(db)
     drainOverview(db)
+    refreshOverview(db, GLOBAL_SCOPE, next)
   })
   // Recorded once written: a busy database leaves the next call to write them.
   host[defaultsKey] = next
@@ -341,7 +351,7 @@ export function setProjectOverviewDefaults(repository: TaskRepository, next: Pro
  */
 export const projectOverviewProjection: ProjectionSpec = {
   name: PROJECT_OVERVIEW,
-  generation: 1,
+  generation: 2,
   backfill: [
     {
       name: "rows",

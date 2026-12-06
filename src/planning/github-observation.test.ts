@@ -15,12 +15,20 @@ test("a fork checkout watches the planned upstream and base through gh, across f
     const url = "https://" + target
     const base = "stack/parent"
     const head = "1".repeat(40)
-    const repository = {
+    const repository: {
+      url: string
+      defaultBranchRef: { name: string }
+      mergeCommitAllowed: boolean
+      rebaseMergeAllowed: boolean
+      squashMergeAllowed: boolean
+      autoMergeAllowed: boolean | null
+    } = {
       url,
       defaultBranchRef: { name: "trunk" },
       mergeCommitAllowed: true,
       rebaseMergeAllowed: false,
       squashMergeAllowed: true,
+      autoMergeAllowed: true,
     }
     const pr = {
       number: 7,
@@ -71,6 +79,16 @@ test("a fork checkout watches the planned upstream and base through gh, across f
       base,
       examples: [],
     })
+    const observeAutoMerge = async () => {
+      const observed = await observeGithub(dir, { remote: "upstream", base }, read)
+      if (!("repository" in observed)) throw new Error("GitHub repository facts were unavailable")
+      return observed.repository.autoMergeAllowed
+    }
+    expect(await observeAutoMerge()).toBe(true)
+    repository.autoMergeAllowed = false
+    expect(await observeAutoMerge()).toBe(false)
+    repository.autoMergeAllowed = null
+    expect(await observeAutoMerge()).toBeNull()
     expect(await observe()).toMatchObject({ landing: "open" })
     offline = true
     expect(await observe()).toMatchObject({ status: "unavailable", stage: "pull request" })

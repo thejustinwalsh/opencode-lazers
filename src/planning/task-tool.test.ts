@@ -184,6 +184,36 @@ test("tasking carries one reviewed parent edge into the runtime plan", async () 
   ])
 })
 
+test("tasking carries GitHub delivery defaults into the issued plan", async () => {
+  const f = fixture()
+  f.append(f.three(), {
+    delivery: {
+      mergePolicy: "auto",
+      reviewPolicy: {
+        requiredReviewers: ["team:platform"],
+        reviewApps: ["pullfrog"],
+        requiredChecks: ["pullfrog", "build"],
+        requiredHumanApprovals: 2,
+        promoteDraft: true,
+        draftChecks: ["pullfrog"],
+      },
+    },
+  })
+  const result = await f.call()
+  if (result.status !== "tasked") throw new Error(JSON.stringify(result))
+  expect((f.plans[0] as { delivery?: unknown }).delivery).toEqual({
+    mergePolicy: "auto",
+    reviewPolicy: {
+      requiredReviewers: ["team:platform"],
+      reviewApps: ["pullfrog"],
+      requiredChecks: ["pullfrog", "build"],
+      requiredHumanApprovals: 2,
+      promoteDraft: true,
+      draftChecks: ["pullfrog"],
+    },
+  })
+})
+
 test("tasking carries an external reviewed parent task ID into the runtime node", async () => {
   const f = fixture()
   const externalParent = "11111111-1111-4111-8111-111111111111"

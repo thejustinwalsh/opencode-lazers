@@ -1,0 +1,115 @@
+import type { PrReviewAction } from "./review-watch.ts"
+import { nativeSessionHasActivity, type RunnerHost, type HostSession } from "../host.ts"
+import type { RunnerStore } from "../store.ts"
+
+export type ReviewActionDeliveryResult = "delivered" | "retry"
+
+export type ReviewActionDeliveryRuntime = {
+  directory: string
+  projectID: string
+  store: RunnerStore
+  host: RunnerHost
+  onCheckDelivered?: (id: string, sessionID: string) => void
+  validArchitect: (session: HostSession | null | undefined) => boolean
+}
+
+type TaskBinding = { planID: string; sessionID: string }
+
+export function taskBinding(
+  runtime: Pick<ReviewActionDeliveryRuntime, "directory" | "store">,
+  taskID: string,
+  targetID: string,
+): TaskBinding | undefined {
+  return runtime.store.read(
+    (db) =>
+      db
+        .query<TaskBinding, [string, string, string, string, string, string]>(
+          `WITH review_binding AS (
+           SELECT r.plan_id AS planID,p.owner AS sessionID,r.updated_at AS sortOrder,0 AS sourceOrder
+           FROM runner_integration_reviews r JOIN runner_plans p ON p.id=r.plan_id AND p.project_directory=r.project_directory
+           WHERE r.project_directory=? AND r.target_id=?
+             AND r.state NOT IN ('superseded')
+             AND EXISTS (SELECT 1 FROM json_each(r.task_ids_json) task WHERE task.value=?)
+         ), plan_binding AS (
+           SELECT p.id AS planID,p.owner AS sessionID,n.spec_revision AS sortOrder,1 AS sourceOrder
+           FROM code_review_integration_target_tasks target_task
+           JOIN runner_nodes n ON n.task_id=target_task.task_id
+           JOIN runner_plans p ON p.id=n.plan_id AND p.project_directory=target_task.project_directory
+           WHERE target_task.project_directory=? AND target_task.target_id=?
+             AND target_task.task_id=?
+         )
+         SELECT planID,sessionID FROM (
+           SELECT planID,sessionID,sortOrder,sourceOrder FROM review_binding
+           UNION ALL
+           SELECT planID,sessionID,sortOrder,sourceOrder FROM plan_binding
+         ) ORDER BY sourceOrder,sortOrder DESC,planID DESC LIMIT 1`,
+        )
+        .get(runtime.directory, targetID, taskID, runtime.directory, targetID, taskID) ?? undefined,
+  )
+}
+
+function notificationText(action: PrReviewAction): string {
+  const target = `PR #${action.pullRequestNumber}`
+  const prefix =
+    action.kind === "feedback"
+      ? "Reviewer feedback needs attention"
+      : action.kind === "checkFailed"
+        ? "A required PR check failed"
+        : action.kind === "humanReviewReady"
+          ? "This PR is ready for human review"
+          : action.kind === "mergeReady"
+            ? "This PR is ready to merge"
+            : "The PR review setup changed"
+  if (action.kind === "checkFailed")
+    return `LAZERS: ${prefix}: ${target} (${action.pullRequestURL}) at ${action.head}.\n${action.brief}\nYou own this CI fix. Inspect all failed checks. Fix PR regressions on this branch. If an unrelated failure reproduces on the remote default branch, create a linked task and separate fix PR from that base and enroll it in PR Watch. Keep this PR pending until GitHub shows the fix merged. Update this branch, verify it and publish the correction. Keep the accepted Implementor out of this turn. For a test-only or trivial fix, use your judgment about audit. Request an Auditor for independent review or a Verifier for PR evidence when needed. Finish through lz-complete-architect-task with actionID ${action.id}, taskID ${action.taskID}, commit (the current PR head), summary, and outcome fixed, request-audit, or request-verification. A note to another agent leaves this action open.`
+  return `LAZERS ${prefix}: ${target}\nAction ${action.id}\n${action.brief}\nCommand: lz-get-task ${action.taskID}. Inspect the current task and GitHub state before acting.`
+}
+
+function shouldResume(action: PrReviewAction, session: HostSession): boolean {
+  if (action.kind === "humanReviewReady" || action.kind === "mergeReady") return false
+  return !nativeSessionHasActivity(session) && session.turn?.state !== "pending"
+}
+
+function requiresWake(action: PrReviewAction): boolean {
+  return action.kind !== "humanReviewReady" && action.kind !== "mergeReady"
+}
+
+/**
+ * Deliver one watcher action to the task's existing Architect binding.
+ * Missing bindings and missing sessions retry. This function never creates or rebinds a session.
+ */
+export async function deliverReviewAction(
+  runtime: ReviewActionDeliveryRuntime,
+  action: PrReviewAction,
+  signal: AbortSignal,
+): Promise<ReviewActionDeliveryResult> {
+  signal.throwIfAborted()
+  if (runtime.store.architectContactPaused()) return "retry"
+  const binding = taskBinding(runtime, action.taskID, action.targetID)
+  if (!binding) return "retry"
+  const session = await runtime.host.session(binding.sessionID)
+  if (!session || !runtime.validArchitect(session)) return "retry"
+  if (
+    requiresWake(action) &&
+    (!shouldResume(action, session) || runtime.store.effectiveDispatchPause(binding.planID))
+  )
+    return "retry"
+  signal.throwIfAborted()
+  if (
+    runtime.store.architectContactPaused() ||
+    taskBinding(runtime, action.taskID, action.targetID)?.sessionID !== binding.sessionID
+  )
+    return "retry"
+  try {
+    await runtime.host.notify({
+      sessionID: session.id,
+      id: `msg_lazers_review_${action.id}`,
+      text: notificationText(action),
+      resume: shouldResume(action, session),
+    })
+    if (action.kind === "checkFailed") runtime.onCheckDelivered?.(action.id, session.id)
+    return "delivered"
+  } catch {
+    return "retry"
+  }
+}

@@ -77,6 +77,7 @@ export class ScriptedProvider {
   readonly unclassifiedRequests: Array<Omit<CapturedRequest, "sessionID" | "kind" | "agent">> = []
   /** Direct decision-model calls do not have a native session request to classify. */
   readonly decisionRequests: Array<Omit<CapturedRequest, "sessionID" | "kind" | "agent">> = []
+  readonly decisionQuestionNames: string[][] = []
   decisionRepliesEnabled = false
   readonly unscriptedRequests: CapturedRequest[] = []
   readonly abortedRequests: Array<Pick<CapturedRequest, "sessionID" | "agent" | "kind">> = []

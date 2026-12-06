@@ -32,6 +32,10 @@ The **Benchmark** view shows models matched to published scores. LAZERS checks f
 
 **Assignments** lists the models LAZERS runs: **Architect**, **Implementor** (with its **UI**, **Systems** and **Small task / refactoring** kinds indented beneath it) **Auditor** and **Planning agents** (one route shared by the five hidden, read-only planning agents; unset, they use the Implementor's model). Select a row to change its model, effort and whether the choice applies to all projects or this project; a kind can also apply to one task. The word at the right of a row says whose model it is: `project`, `shared`, `OpenCode` (the agent's own OpenCode setting) or `default`. An agent route applies when LAZERS starts or continues an Architect session and to every Implementor and Auditor run, and takes effect on the next session without a restart; a model you pick yourself in the composer for a session you start still applies to that session. A kind with no route of its own uses the Implementor's model. New workers use the saved route; running workers keep theirs.
 
+Assign a vision-capable model to **UI** for wireframes, design interpretation and first implementations from visual references. With a decision model selected, the dispatcher can choose that assignment from the task’s objective and acceptance criteria. Routine page reflow and component cleanup can use the general **Implementor** with the task’s suggested skills.
+
+During `/lz-setup`, the Architect reads your installed OpenCode skills and the files and directories in your checkout. It saves project-specific assignments, including custom skills. Workers automatically receive assignments that match their edit or create scope and are still installed. Matching a configured project uses zero model calls. Run `/lz-update-skills` after adding skills or reorganizing the repository. When you open a session for a configured project, Desktop offers a review if the map is missing or at least 30 days old. Selecting the action starts the Architect. [How scoped skill suggestions work](../../design/scoped-worker-skills.md)
+
 In a project session, select an agent in **Agents → Assignments**, then choose **Edit instructions**. Add your text under **Project supplement** and select **Save**. Expand **Prompt layers** to see the combined saved instructions. The supplement applies to that agent's next turn in the project and its managed worktrees.
 
 ## Automations
@@ -51,6 +55,12 @@ Every panel shows a placeholder of its layout while it first loads, and offers *
 ## Settings
 
 Open **Settings → LAZERS** in OpenCode Desktop. Architect, tasks and the panels work without local inference; everything on the page is optional.
+
+In **Pull request reviews**, set the comment quiet period (60 seconds), GitHub poll interval (240 seconds), initial reviewer discovery (240 seconds), and extra wait for missing reviewers or jobs (240 seconds). These are personal defaults across projects on this OpenCode service. Save a blank field to restore its default. A zero quiet period delivers feedback on the first observation.
+
+Under **Projects → PR rules for your project**, set the minimum human approvals (zero by default) and enter the exact GitHub job names that must pass before a draft can open for review. These checks apply to existing and future tracked drafts. Separately, list the GitHub Actions test jobs to retry once, separated by commas. Leave the list empty to disable retries. The runtime keeps stricter task and GitHub review requirements. A failed or unavailable retry goes to the bound Architect. GitHub can also rerun jobs that depend on the selected test.
+
+**Comment skip confidence** defaults to 0.95. With an external decision model selected, LAZERS skips an Architect wake when the model scores the entire comment batch as informational at or above this cutoff. Leave the field blank to disable classification. Formal change requests, unresolved threads, incomplete comment text, and model failures take the usual Architect route. Ask the Architect to review recent comment decisions and recommend a range after several PRs land.
 
 Run `/lz-setup` in a project session or choose **Set up LAZERS for this project** from the command palette. Either opens an Architect session for the current project's setup. Run it again whenever you need to revise the project's checks.
 

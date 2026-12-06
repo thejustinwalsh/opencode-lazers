@@ -1,3 +1,5 @@
+import { reviewDDL } from "./review-watch.ts"
+import type { GithubReviewFacts } from "./github-review.ts"
 import { randomUUID } from "node:crypto"
 import type { Database } from "bun:sqlite"
 import { schemaModules } from "../../database-schema.ts"
@@ -57,6 +59,8 @@ export type PrDeliveryInput = {
 }
 
 export type PrDeliveryObservation = {
+  reviewProblem?: string
+  review?: GithubReviewFacts
   repository: string
   pullRequestID?: string
   pullRequestNumber: number
@@ -72,8 +76,15 @@ export type PrDeliveryObservation = {
   stack?: PrDeliveryStack
   stackStatus?: "stacked" | "standalone" | "gone"
   defaultBranch?: string
-  landedParent?: { number: number; branch: string; destination: string; mergedAt: string }
+  landedParent?: {
+    number: number
+    branch: string
+    destination: string
+    mergedAt: string
+    mergeCommit?: string
+  }
   containment?: PrDeliveryContainment
+  rewriteFailure?: { reason: string }
   authoritative?: boolean
   reason?: string
   nextWakeAt?: number | null
@@ -132,6 +143,13 @@ type DeliverySQLRow = Omit<
 }
 
 const deliveryDDL = `
+  CREATE TABLE IF NOT EXISTS runner_pr_check_workspaces(
+    project_directory TEXT NOT NULL, target_id TEXT NOT NULL, workspace TEXT PRIMARY KEY,
+    candidate TEXT NOT NULL, next_cleanup_at INTEGER, reason TEXT
+  );
+  CREATE INDEX IF NOT EXISTS runner_pr_check_cleanup
+    ON runner_pr_check_workspaces(project_directory,next_cleanup_at) WHERE next_cleanup_at IS NOT NULL;
+
   CREATE TABLE IF NOT EXISTS runner_pr_deliveries (
     id TEXT PRIMARY KEY,
     project_directory TEXT NOT NULL,
@@ -344,6 +362,63 @@ function checkedStack(
   }
 }
 
+function landedPrefixRetarget(
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+  stackInfo: ReturnType<typeof checkedStack>,
+) {
+  const prefix = stackInfo.members.slice(0, Math.max(0, stackInfo.index))
+  const parent = prefix.at(-1)
+  const prior = observation.landedParent
+  const priorVerified =
+    !!prior &&
+    prior.branch === row.expectedBaseBranch &&
+    prior.destination === observation.base &&
+    prior.number === (row.currentBelowPullRequest ?? row.lastBelowPullRequest) &&
+    !!prior.mergedAt
+  return (
+    observation.state === "OPEN" &&
+    observation.base !== row.expectedBaseBranch &&
+    observation.base === (observation.defaultBranch ?? stackInfo.stack?.trunk) &&
+    prefix.every((member) => member.state === "MERGED" && member.mergedAt) &&
+    (parent?.branch === row.expectedBaseBranch || priorVerified) &&
+    !!(observation.baseRevision ?? stackInfo.stack?.trunkHead)
+  )
+}
+
+export function restackedParent(
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+): string | undefined {
+  if (
+    !observation.authoritative ||
+    observation.repository !== row.repository ||
+    observation.pullRequestNumber !== row.pullRequestNumber ||
+    observation.branch !== row.branch ||
+    observation.head === row.reviewedHead ||
+    !observation.baseRevision ||
+    observation.pullRequestURL !== row.pullRequestURL ||
+    observation.base !== observation.defaultBranch
+  )
+    return
+  const info = checkedStack({ ...row, reviewedHead: observation.head }, observation)
+  if (
+    info.reason ||
+    !info.validBase ||
+    (info.stack && info.stack.trunk !== observation.base) ||
+    !landedPrefixRetarget(row, observation, info)
+  )
+    return
+  const prior = row.currentBelowPullRequest ?? row.lastBelowPullRequest
+  if (!prior) return
+  const member = info.members[info.index - 1]
+  if (member && (member.number !== prior || member.branch !== row.expectedBaseBranch)) return
+  return (
+    member?.mergeCommit ??
+    (observation.landedParent?.number === prior ? observation.landedParent.mergeCommit : undefined)
+  )
+}
+
 function updateRow(
   db: Database,
   row: PrDeliveryRow,
@@ -367,6 +442,44 @@ function updateRow(
 
 export function installPrDeliverySchema(db: Database): void {
   db.exec(deliveryDDL)
+  if (
+    !db
+      .query(
+        "SELECT 1 FROM pragma_table_info('runner_pr_check_workspaces') WHERE name='verifier_pid'",
+      )
+      .get()
+  ) {
+    db.exec(`ALTER TABLE runner_pr_check_workspaces ADD COLUMN verifier_pid INTEGER;
+      ALTER TABLE runner_pr_check_workspaces ADD COLUMN check_pid INTEGER;
+      UPDATE runner_pr_check_workspaces SET next_cleanup_at=0,check_pid=0 WHERE next_cleanup_at IS NULL`)
+  }
+  db.exec(reviewDDL)
+  db.exec(`INSERT OR IGNORE INTO runner_pr_check_decisions(project_directory,target_id,action_id,action_json)
+    SELECT project_directory,target_id,id,action_json FROM runner_pr_review_actions
+    WHERE json_extract(action_json,'$.kind')='checkFailed'`)
+  if (
+    !db
+      .query("SELECT 1 FROM pragma_table_info('runner_pr_review_actions') WHERE name='attempts'")
+      .get()
+  )
+    db.exec("ALTER TABLE runner_pr_review_actions ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+  if (
+    !db
+      .query("SELECT 1 FROM pragma_table_info('runner_pr_feedback_responses') WHERE name='outcome'")
+      .get()
+  )
+    db.exec(`ALTER TABLE runner_pr_feedback_responses ADD COLUMN outcome TEXT;
+      ALTER TABLE runner_pr_feedback_responses ADD COLUMN reply_url TEXT`)
+  db.exec(`UPDATE runner_pr_deliveries SET next_wake_at=0,reason=coalesce(reason,'Refreshing queued GitHub reviewer feedback')
+    WHERE state IN ('standalone','stacked') AND (project_directory,target_id) IN (
+      SELECT project_directory,target_id FROM runner_pr_review_actions WHERE due_at IS NOT NULL AND json_extract(action_json,'$.kind')='feedback'
+    )`)
+  db.exec(`INSERT OR IGNORE INTO runner_pr_feedback_responses(project_directory,target_id,repository,pr,item,version)
+    SELECT d.project_directory,d.target_id,d.repository,d.pr,j.key,j.value FROM runner_pr_comment_decisions d,json_each(d.items) j
+     WHERE d.decision='skip' OR d.architect_response IS NOT NULL;
+    INSERT OR IGNORE INTO runner_pr_feedback_responses(project_directory,target_id,repository,pr,item,version)
+    SELECT d.project_directory,d.target_id,d.repository,d.pull_request_number,j.key,j.value FROM runner_pr_review_watches w
+     JOIN runner_pr_deliveries d USING(project_directory,target_id),json_each(w.snapshot,'$.acknowledged') j`)
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name='code_review_integration_targets'").get())
     return
   db.exec(`
@@ -546,6 +659,7 @@ export class PrDeliveryStore {
     targetID: string,
     observation: PrDeliveryObservation,
     expectedVersion?: number,
+    verifiedRewrite = false,
   ): PrDeliveryRow {
     const now = observation.now ?? Date.now()
     return this.repository.atomic((db) => {
@@ -561,8 +675,10 @@ export class PrDeliveryStore {
             : observation.branch !== row.branch
               ? "Remote observation belongs to a different branch"
               : undefined
-      const stackInfo = checkedStack(row, observation)
-      const sameReviewedHead = observation.head === row.reviewedHead
+      const rewrite = verifiedRewrite && !!restackedParent(row, observation)
+      const reviewedHead = rewrite ? observation.head : row.reviewedHead
+      const stackInfo = checkedStack({ ...row, reviewedHead }, observation)
+      const sameReviewedHead = observation.head === reviewedHead
       const canSyncBase = stackInfo.validBase && sameReviewedHead && !identityError
       const verifiedMergedContainment =
         observation.state === "MERGED" &&
@@ -571,6 +687,7 @@ export class PrDeliveryStore {
         (row.lastStackNumber ?? row.currentStackNumber) !== null
       let actionable =
         identityError ??
+        observation.rewriteFailure?.reason ??
         stackInfo.reason ??
         (!sameReviewedHead ? "Remote pull request head differs from the reviewed head" : undefined)
       if (
@@ -612,22 +729,7 @@ export class PrDeliveryStore {
         actionable ??= `Stack trunk ${stackInfo.stack.trunk} differs from repository default ${observation.defaultBranch}. Review the destination.`
       if (observation.state === "MERGED" && observation.containment?.status === "not-checked")
         actionable ??= "GitHub has not confirmed the merge commit reached the destination."
-      const prefix = stackInfo.members.slice(0, Math.max(0, stackInfo.index))
-      const parent = prefix.at(-1)
-      const prior = observation.landedParent
-      const priorVerified =
-        !!prior &&
-        prior.branch === row.expectedBaseBranch &&
-        prior.destination === observation.base &&
-        prior.number === (row.currentBelowPullRequest ?? row.lastBelowPullRequest) &&
-        !!prior.mergedAt
-      const verifiedRetarget =
-        observation.state === "OPEN" &&
-        observation.base !== row.expectedBaseBranch &&
-        observation.base === (observation.defaultBranch ?? stackInfo.stack?.trunk) &&
-        prefix.every((member) => member.state === "MERGED" && member.mergedAt) &&
-        (parent?.branch === row.expectedBaseBranch || priorVerified) &&
-        !!(observation.baseRevision ?? stackInfo.stack?.trunkHead)
+      const verifiedRetarget = landedPrefixRetarget(row, observation, stackInfo)
       if (
         observation.state === "OPEN" &&
         observation.base !== row.expectedBaseBranch &&
@@ -673,13 +775,14 @@ export class PrDeliveryStore {
             const changed = db
               .query(
                 `UPDATE code_review_integration_targets
-                 SET base_branch=?,base_revision=?,updated_at=?
+                 SET base_branch=?,base_revision=?,observed_head=?,updated_at=?
                  WHERE project_directory=? AND target_id=? AND repository=?
                    AND observed_head=? AND base_branch=? AND base_revision=?`,
               )
               .run(
                 observation.base,
                 observation.baseRevision ?? stackInfo.stack?.trunkHead ?? row.expectedBaseRevision,
+                reviewedHead,
                 now,
                 projectDirectory,
                 targetID,
@@ -766,6 +869,7 @@ export class PrDeliveryStore {
             : null,
           last_below_pull_request: lastBelow,
           last_above_pull_request: lastAbove,
+          reviewed_head: syncBase ? reviewedHead : row.reviewedHead,
           expected_base_branch: syncBase ? observation.base : row.expectedBaseBranch,
           expected_base_revision: syncBase
             ? (observation.baseRevision ?? stackInfo.stack?.trunkHead ?? row.expectedBaseRevision)
@@ -776,7 +880,7 @@ export class PrDeliveryStore {
           current_merged_at: observation.mergedAt,
           current_merge_commit: observation.mergeCommit ?? null,
           last_observed_at: now,
-          observation_json: JSON.stringify(observation),
+          observation_json: JSON.stringify({ ...observation, review: undefined }),
         },
         now,
       )

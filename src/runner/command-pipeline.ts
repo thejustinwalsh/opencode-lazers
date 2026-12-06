@@ -30,7 +30,11 @@ import {
   type ManagedTargetIntegration,
 } from "./integration/target.ts"
 import { localTargetRef, resolveLocalTargetHead } from "./integration/target-ref.ts"
-import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
+import type { observePullRequest } from "./stack-watch/host.ts"
+import {
+  CodeReviewIntegrationTargetStore,
+  enrolledPullRequest,
+} from "../code-review/integrations/target-store.ts"
 import type { HostSession } from "./host.ts"
 import { CommandInput, PlanInput, type ModelPolicy } from "./schema.ts"
 import { githubRepositoryFromRemote } from "../projects/github-remote.ts"
@@ -59,6 +63,7 @@ import { prepareReviewLanding, type ReviewLanding } from "./integration-review/g
 
 /** What `CommandPipeline` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CommandPipelineDeps = {
+  observePullRequest: typeof observePullRequest
   checkOpenTaskPR: (targetID: string) => Promise<void>
   ensureArchitectOwner: ArchitectOwnership["ensureArchitectOwner"]
   assertSchedulerActive: ArchitectSources["assertSchedulerActive"]
@@ -681,21 +686,6 @@ export class CommandPipeline {
       throw new Error("Integration target setup requires its branch and selected base")
     obs.git(directory, ["check-ref-format", "--branch", targetBranch])
     obs.git(directory, ["check-ref-format", "--branch", baseBranch])
-    const head = obs.git(directory, [
-      "rev-parse",
-      "--verify",
-      `${localTargetRef(targetBranch)}^{commit}`,
-    ])
-    const baseBranchHead = obs.git(directory, [
-      "rev-parse",
-      "--verify",
-      `${localTargetRef(baseBranch)}^{commit}`,
-    ])
-    const resolvedBaseRevision = obs.git(directory, [
-      "rev-parse",
-      "--verify",
-      `${baseRevision}^{commit}`,
-    ])
     const targetStore = new CodeReviewIntegrationTargetStore(this.store.repository)
     const existing = targetStore.targetByBranch(targetBranch)
     const remote = command.targetRemote ?? existing?.target.remote
@@ -721,12 +711,57 @@ export class CommandPipeline {
       )
         throw new Error("Choose a Git remote with a single push URL for the intended PR repository")
     }
-    return recordIntegrationTarget(this.store, db, plan, command, this.core.projectID, {
+    const pr =
+      repository && remote && command.targetPullRequest
+        ? enrolledPullRequest(command.targetPullRequest, repository)
+        : undefined
+    if (existing?.target.remote && remote !== existing.target.remote)
+      throw new Error("Integration target is already bound to a different Git remote")
+    if (
+      pr &&
+      existing?.target.pullRequest?.number &&
+      existing.target.pullRequest.number !== pr.number
+    )
+      throw new Error("Integration target is already bound to a different pull request")
+    const published =
+      pr && remote && repository
+        ? obs.read(JSON.stringify(["enroll-pr", directory, remote, repository, pr.number]), () =>
+            this.deps.observePullRequest(
+              { directory, remote, repository, pullRequest: pr.number! },
+              AbortSignal.timeout(30_000),
+            ),
+          )
+        : undefined
+    if (
+      published &&
+      (published.state !== "OPEN" ||
+        published.branch !== targetBranch ||
+        published.head !== command.expectedTargetHead ||
+        published.base !== baseBranch ||
+        !published.baseHead)
+    )
+      throw new Error(
+        `GitHub now reports PR #${published.number} ${published.state} at ${published.branch}@${published.head} targeting ${published.base}@${published.baseHead ?? "unknown"}. Re-inspect this comparison before enrolling it.`,
+      )
+    const head =
+      published?.head ??
+      obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(targetBranch)}^{commit}`])
+    const baseBranchHead =
+      published?.baseHead ??
+      obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(baseBranch)}^{commit}`])
+    const resolvedBaseRevision =
+      published?.baseHead ??
+      obs.git(directory, ["rev-parse", "--verify", `${baseRevision}^{commit}`])
+    const selected = published ? { ...command, targetBaseRevision: resolvedBaseRevision } : command
+    return recordIntegrationTarget(this.store, db, plan, selected, this.core.projectID, {
       head,
-      advanced: existing ? obs.isAncestor(directory, existing.observedHead, head) : false,
+      advanced:
+        !!existing &&
+        existing.observedHead !== head &&
+        obs.isAncestor(directory, existing.observedHead, head),
       baseBranchHead,
       baseRevision: resolvedBaseRevision,
-      baseIsAncestor: obs.isAncestor(directory, baseRevision, head),
+      baseIsAncestor: published ? undefined : obs.isAncestor(directory, baseRevision, head),
       ...(remote ? { remote } : {}),
       ...(repository ? { repository } : {}),
     })

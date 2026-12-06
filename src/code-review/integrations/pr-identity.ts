@@ -17,3 +17,19 @@ export function sameObservedPullRequest(
     (recorded.id.toLowerCase() === locator && observed.id.toLowerCase() !== locator)
   )
 }
+
+export function pullRequestAddress(pullRequest: {
+  url: string
+}): { repository: string; number: number } | undefined {
+  const url = URL.parse(pullRequest.url)
+  if (!url || url.protocol !== "https:" || url.username || url.password) return undefined
+  if (url.search || url.hash) return undefined
+  const match = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)\/?$/.exec(url.pathname)
+  if (!match) return undefined
+  const number = Number(match[3])
+  if (!Number.isSafeInteger(number) || number < 1) return undefined
+  return {
+    repository: `${url.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`,
+    number,
+  }
+}

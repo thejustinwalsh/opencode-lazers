@@ -764,6 +764,7 @@ export type CheckPhaseReceipt = {
 }
 
 export type CheckRunOptions = {
+  onSpawn?: (pid: number) => void
   /** When set, do not inherit the host environment. */
   environment?: Record<string, string>
   environmentIdentity?: string
@@ -867,7 +868,7 @@ async function bounded(
   )
 }
 
-function processGroupExists(pid: number): boolean {
+export function processGroupExists(pid: number): boolean {
   try {
     process.kill(-pid, 0)
     return true
@@ -929,7 +930,7 @@ async function terminateWindowsProcessTree(pid: number): Promise<void> {
     )
 }
 
-async function hasWindowsProcessTreeDescendants(pid: number): Promise<boolean> {
+export async function hasWindowsProcessTreeDescendants(pid: number): Promise<boolean> {
   const script = [
     "$rootProcessID = [uint32]" + pid,
     "$processes = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)",
@@ -1103,6 +1104,7 @@ export async function runCheck(
     })
   armInactivity()
   try {
+    options.onSpawn?.(child.pid)
     const [stdout, initialStderr, initialExitCode] = await Promise.all([
       bounded(child.stdout, 32768, (chunk) => {
         onProgress()

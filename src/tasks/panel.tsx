@@ -1113,6 +1113,7 @@ export function TasksSurface(props: {
   }
   const renderTaskRow = (item: Accessor<VirtualTaskItem>): JSX.Element => {
     const taskRow = () => item().row
+    const pullRequest = () => taskList()?.pullRequestLinks().get(taskRow().taskID)
     const expandable = () => item().expandable
     const expanded = () => item().expanded
     const toggle = () => setExpanded(item().key, !expanded())
@@ -1267,6 +1268,51 @@ export function TasksSurface(props: {
                 >
                   {elapsedLabel(start(), minute())}
                 </span>
+              )}
+            </Show>
+            <Show when={pullRequest()}>
+              {(pr) => (
+                <a
+                  class="lazers-tasks-row-pr"
+                  data-status={pr().status}
+                  href={pr().url}
+                  aria-label={pr().label}
+                  title={pr().label}
+                  tabIndex={rowTabIndex(item().key)}
+                  onClick={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    ctx.system.openExternal(pr().url)
+                  }}
+                >
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="4" cy="3" r="1.5" />
+                    <circle cx="4" cy="13" r="1.5" />
+                    <path d="M4 4.5v7" />
+                    <Show
+                      when={pr().status === "Merged"}
+                      fallback={
+                        <>
+                          <path d="M12 11.5V6a3 3 0 0 0-3-3H8m2-2L8 3l2 2" />
+                          <circle cx="12" cy="13" r="1.5" />
+                        </>
+                      }
+                    >
+                      <circle cx="12" cy="4" r="1.5" />
+                      <path d="M12 5.5c0 4-8 1.5-8 6" />
+                    </Show>
+                  </svg>
+                </a>
               )}
             </Show>
             <Ui.Tooltip value={taskStateTooltip(presentation())}>
