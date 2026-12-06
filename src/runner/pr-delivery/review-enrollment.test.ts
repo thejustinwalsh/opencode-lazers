@@ -55,6 +55,26 @@ test("waits for configured draft checks before promotion", async () => {
   expect(calls.some((call) => call.includes("PATCH"))).toBe(false)
 })
 
+test("waits for the first registered check while surfacing GitHub access errors", async () => {
+  const calls: string[][] = []
+  const base = commandFor(true, calls)
+  const run = (stderr: string) =>
+    enrollPullRequest(
+      { ...input, policy: { promoteDraft: true, draftChecks: ["build"] } },
+      (dir, executable, args, signal) =>
+        args[0] === "pr" && args[1] === "checks"
+          ? Promise.resolve({ code: 1, stdout: "", stderr })
+          : base(dir, executable, args, signal),
+    )
+  expect(await run("no checks reported on the 'fix/topic' branch")).toMatchObject({
+    status: "pending",
+    promoted: false,
+    missingChecks: ["build"],
+  })
+  await expect(run("HTTP 403: Resource not accessible")).rejects.toThrow("HTTP 403")
+  expect(calls.some((call) => call.includes("ready"))).toBe(false)
+})
+
 test("keeps a pending check pending for gh checks exit 8", async () => {
   const calls: string[][] = []
   const result = await enrollPullRequest(

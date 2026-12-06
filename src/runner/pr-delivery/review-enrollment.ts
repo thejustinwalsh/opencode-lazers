@@ -162,11 +162,15 @@ export async function enrollPullRequest(
     )
     if (result.code !== 0 && result.code !== 1 && result.code !== 8)
       throw new Error(result.stderr || "GitHub pull request checks failed")
+    const noChecks =
+      result.code === 1 &&
+      !result.stdout.trim() &&
+      /^no checks reported on the '.+' branch$/.test(result.stderr.trim())
     let checks: unknown
     try {
-      checks = JSON.parse(result.stdout)
+      checks = noChecks ? [] : JSON.parse(result.stdout)
     } catch {
-      throw new Error("GitHub returned invalid pull request checks")
+      throw new Error(result.stderr.trim() || "GitHub returned invalid pull request checks")
     }
     if (!Array.isArray(checks)) throw new Error("GitHub returned invalid pull request checks")
     const rows: Check[] = checks.map((check) => (check && typeof check === "object" ? check : {}))
