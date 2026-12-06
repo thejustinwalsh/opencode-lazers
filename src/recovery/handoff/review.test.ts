@@ -279,7 +279,7 @@ test("malformed, oversized, foreign, unauthorized, and stale review requests res
     {
       requestID: f.request.requestID,
       draftVersion: f.draftVersion,
-      evidence: [{ kind: "trajectory", reference: "x".repeat(2_001) }],
+      evidence: [{ kind: "trajectory", reference: "" }],
     },
     worker,
     new AbortController().signal,
@@ -292,7 +292,12 @@ test("malformed, oversized, foreign, unauthorized, and stale review requests res
     reference: `evidence:${index}`,
     note: "x".repeat(2_000),
   }))
-  const oversized = await reviewer.review(
+  const permissiveReviewer = new HandoffReviewer(
+    f.handoffs(),
+    { systemOne: async (input) => (calls++, reply(input)) },
+    authorize(),
+  )
+  const oversized = await permissiveReviewer.review(
     {
       requestID: f.request.requestID,
       draftVersion: f.draftVersion,
@@ -301,7 +306,7 @@ test("malformed, oversized, foreign, unauthorized, and stale review requests res
     worker,
     new AbortController().signal,
   )
-  expect(oversized.status).toBe("invalid")
+  expect(oversized.status).toBe("completed")
 
   await expect(
     reviewer.review(
@@ -330,6 +335,7 @@ test("malformed, oversized, foreign, unauthorized, and stale review requests res
     },
     architect,
   )
+  const callsBeforeStale = calls
   await expect(
     reviewer.review(
       { requestID: f.request.requestID, draftVersion: f.draftVersion },
@@ -337,8 +343,8 @@ test("malformed, oversized, foreign, unauthorized, and stale review requests res
       new AbortController().signal,
     ),
   ).rejects.toThrow("request generation is stale")
-  expect(calls).toBe(0)
-  expect(roundCount(f)).toBe(0)
+  expect(calls).toBe(callsBeforeStale)
+  expect(roundCount(f)).toBe(1)
 })
 
 test("fixed checks persist raw probabilities, focused feedback, rechecks, non-regression, replay and exhaustion", async () => {

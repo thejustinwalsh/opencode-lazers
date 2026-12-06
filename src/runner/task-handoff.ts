@@ -110,25 +110,35 @@ function checksFor(db: Database, attempt: Attempt | undefined) {
     !db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_evidence'").get()
   )
     return []
-  return db
-    .query<
-      {
-        id: string
-        artifact: string | null
-        checkID: string | null
-        exitCode: number | null
-        timedOut: number | null
-        aborted: number | null
-        phasesComplete: number | null
-      },
-      [string]
-    >(
-      `SELECT id,artifact,json_extract(body,'$.id') AS checkID,json_extract(body,'$.exitCode') AS exitCode,
-         json_extract(body,'$.timedOut') AS timedOut,json_extract(body,'$.aborted') AS aborted,
-         json_extract(body,'$.phasesComplete') AS phasesComplete
-       FROM runner_evidence WHERE attempt_id=? AND kind='verification' AND json_valid(body) ORDER BY rowid DESC LIMIT 32`,
-    )
-    .all(attempt.id)
+  const pageSize = 128
+  const rows: Array<{
+    rowID: number
+    id: string
+    artifact: string | null
+    checkID: string | null
+    exitCode: number | null
+    timedOut: number | null
+    aborted: number | null
+    phasesComplete: number | null
+  }> = []
+  let afterRowID = 0
+  for (;;) {
+    const page = db
+      .query<(typeof rows)[number], [string, number, number]>(
+        `SELECT rowid AS rowID,id,artifact,json_extract(body,'$.id') AS checkID,
+           json_extract(body,'$.exitCode') AS exitCode,json_extract(body,'$.timedOut') AS timedOut,
+           json_extract(body,'$.aborted') AS aborted,json_extract(body,'$.phasesComplete') AS phasesComplete
+         FROM runner_evidence
+         WHERE attempt_id=? AND kind='verification' AND json_valid(body) AND rowid>?
+         ORDER BY rowid ASC LIMIT ?`,
+      )
+      .all(attempt.id, afterRowID, pageSize)
+    rows.push(...page)
+    if (page.length < pageSize) break
+    afterRowID = page[page.length - 1]!.rowID
+  }
+  return rows
+    .reverse()
     .map(({ id, artifact, checkID, exitCode, timedOut, aborted, phasesComplete }) => ({
       id,
       artifact,
@@ -148,32 +158,29 @@ function checksFor(db: Database, attempt: Attempt | undefined) {
     }))
 }
 
-const boundedText = (value: unknown, limit = 600): string | null =>
-  typeof value === "string" && value.length > 0 ? value.slice(0, limit) : null
-
-function boundedReport(value: unknown): NonNullable<TaskHandoff["integrationReview"]>["report"] {
+function authoredReport(value: unknown): NonNullable<TaskHandoff["integrationReview"]>["report"] {
   const parsedReport = IntegrationReviewReportSchema.safeParse(value)
   if (!parsedReport.success) return null
   const report = parsedReport.data
-  const findings = report.findings.slice(0, 32).map((finding) => ({
-    id: finding.id.slice(0, 200),
+  const findings = report.findings.map((finding) => ({
+    id: finding.id,
     severity: finding.severity,
-    summary: finding.summary.slice(0, 600),
+    summary: finding.summary,
     disposition: finding.disposition,
-    ...(finding.path ? { path: finding.path.slice(0, 600) } : {}),
+    ...(finding.path ? { path: finding.path } : {}),
   }))
-  const fixes = report.fixes.slice(0, 32).map((fix) => ({
-    commit: fix.commit.slice(0, 200),
-    summary: fix.summary.slice(0, 600),
+  const fixes = report.fixes.map((fix) => ({
+    commit: fix.commit,
+    summary: fix.summary,
   }))
-  const checks = report.checks.slice(0, 32).map((check) => ({
-    id: check.id.slice(0, 200),
+  const checks = report.checks.map((check) => ({
+    id: check.id,
     exitCode: check.exitCode,
-    evidence: check.evidence.slice(0, 600),
+    evidence: check.evidence,
   }))
-  const concerns = report.concerns.slice(0, 32).map((concern) => concern.slice(0, 600))
+  const concerns = report.concerns
   return {
-    finalCommit: report.finalCommit.slice(0, 200),
+    finalCommit: report.finalCommit,
     findings,
     fixes,
     checks,
@@ -181,7 +188,7 @@ function boundedReport(value: unknown): NonNullable<TaskHandoff["integrationRevi
   }
 }
 
-function boundedCompletion(
+function authoredCompletion(
   value: unknown,
 ): NonNullable<TaskHandoff["integrationReview"]>["completion"] {
   const parsedCompletion = IntegrationReviewCompletionSchema.safeParse(value)
@@ -193,7 +200,7 @@ function boundedCompletion(
     failureCount: completion.failureCount,
     failureLimit: completion.failureLimit,
     score: completion.score ?? null,
-    feedback: completion.feedback?.slice(0, 600) ?? null,
+    feedback: completion.feedback ?? null,
     packet: packet.success ? packet.data : null,
   }
 }
@@ -213,7 +220,7 @@ function completionSummary(
       routeState: value.routeState,
       failureCount: value.failureCount,
       failureLimit: value.failureLimit,
-      ...(value.feedback ? { feedback: value.feedback.slice(0, 600) } : {}),
+      ...(value.feedback ? { feedback: value.feedback } : {}),
     }
   }
   if (!value.route_state || value.failure_count === null || value.failure_limit === null)
@@ -222,23 +229,23 @@ function completionSummary(
     routeState: value.route_state,
     failureCount: value.failure_count,
     failureLimit: value.failure_limit,
-    ...(value.jev_feedback ? { feedback: value.jev_feedback.slice(0, 600) } : {}),
+    ...(value.jev_feedback ? { feedback: value.jev_feedback } : {}),
   }
 }
 
-function boundedAuthoredResult(
-  value: unknown,
-): NonNullable<TaskHandoff["acceptedResult"]>["result"] {
+function authoredResult(value: unknown): NonNullable<TaskHandoff["acceptedResult"]>["result"] {
   const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {}
-  const summary = typeof record.summary === "string" ? record.summary.slice(0, 600) : null
-  const evidence = Array.isArray(record.evidence)
-    ? record.evidence
-        .filter((item): item is string => typeof item === "string")
-        .slice(0, 12)
-        .map((item) => item.slice(0, 600))
-    : []
-  if (!summary && evidence.length === 0 && value === null) return null
-  return { summary, evidence }
+  const summary = typeof record.summary === "string" ? record.summary : null
+  if (value === null) return null
+  const strings = (list: unknown[]) =>
+    list.filter((entry): entry is string => typeof entry === "string")
+  return {
+    summary,
+    evidence: Array.isArray(record.evidence) ? strings(record.evidence) : [],
+    ...(Array.isArray(record.findings) && { findings: strings(record.findings) }),
+    ...(Array.isArray(record.observations) && { observations: strings(record.observations) }),
+    ...(typeof record.decision === "string" && { decision: record.decision }),
+  }
 }
 
 // Older databases may not have initialized Code Review. Read only this task's target,
@@ -398,7 +405,7 @@ export function taskHandoff(
       { state: string; plan_state: string; owner: string; reason: string | null },
       [string, string]
     >(
-      "SELECT n.state,p.state AS plan_state,p.owner,substr(coalesce(n.reason,p.reason),1,600) AS reason FROM runner_nodes n JOIN runner_plans p ON p.id=n.plan_id WHERE n.plan_id=? AND n.task_id=?",
+      "SELECT n.state,p.state AS plan_state,p.owner,coalesce(n.reason,p.reason) AS reason FROM runner_nodes n JOIN runner_plans p ON p.id=n.plan_id WHERE n.plan_id=? AND n.task_id=?",
     )
     .get(assignment.plan_id, input.taskID)
   if (!placement) return undefined
@@ -406,7 +413,7 @@ export function taskHandoff(
   // while the Architect resolves the hold or a new worker corrects the previous attempt.
   const prior = db
     .query<{ id: string; session_id: string; feedback: string }, [string, string]>(
-      `SELECT a.id,a.session_id,substr(json_extract(r.verdict,'$'),1,600) AS feedback
+      `SELECT a.id,a.session_id,json_extract(r.verdict,'$') AS feedback
      FROM runner_attempts a JOIN runner_task_results r ON r.attempt_id=a.id AND r.assignment_id=a.message_id
      WHERE a.task_id=?1 AND a.plan_id=?2 AND a.state IN ('failed','exhausted') AND r.route_state='failed'
        AND json_valid(r.verdict) AND json_type(r.verdict)='text'
@@ -434,7 +441,7 @@ export function taskHandoff(
   const acceptedResultRow = resultFor(db, acceptedAttempt)
   const evidence = checksFor(db, currentAttempt ?? acceptedAttempt)
   const role = phaseRole(assignment.phase, currentAttempt)
-  const reviewCompletion = boundedCompletion(parsed(review?.completion_json ?? null))
+  const reviewCompletion = authoredCompletion(parsed(review?.completion_json ?? null))
   const auditorBound = !!review?.session_id && assignment.session_id === review.session_id
   const workerLimit = currentAttempt && stagedCompletion(currentAttempt)
   const completion = auditorBound
@@ -471,14 +478,14 @@ export function taskHandoff(
     ? {
         attemptID: acceptedAttempt.id,
         artifact: acceptedAttempt.artifact,
-        result: boundedAuthoredResult(parsed(acceptedResultRow?.result ?? null)),
+        result: authoredResult(parsed(acceptedResultRow?.result ?? null)),
         routeState: stagedCompletion(acceptedAttempt)
           ? (acceptedResultRow?.route_state ?? null)
           : null,
         packet: packet.success ? packet.data : null,
       }
     : undefined
-  const report = review ? boundedReport(parsed(review.report_json)) : null
+  const report = review ? authoredReport(parsed(review.report_json)) : null
   const problems = review ? parsed(review.problems_json) : []
   const integrationReview = review
     ? {
@@ -488,10 +495,7 @@ export function taskHandoff(
         completion: reviewCompletion,
         concerns: report?.concerns ?? [],
         problems: Array.isArray(problems)
-          ? problems
-              .filter((p): p is string => typeof p === "string")
-              .slice(0, 32)
-              .map((problem) => problem.slice(0, 600))
+          ? problems.filter((p): p is string => typeof p === "string").map((problem) => problem)
           : [],
       }
     : undefined
@@ -503,13 +507,13 @@ export function taskHandoff(
     ...(retainedWorkspace ? { retainedWorkspace } : {}),
     taskState: placement.state,
     planState: placement.plan_state,
-    reason: placement.reason?.slice(0, 600) ?? null,
+    reason: placement.reason ?? null,
     ...(prior
       ? {
           lastFailure: {
             attemptID: prior.id,
             sessionID: prior.session_id,
-            feedback: prior.feedback.slice(0, 600),
+            feedback: prior.feedback,
           },
         }
       : {}),

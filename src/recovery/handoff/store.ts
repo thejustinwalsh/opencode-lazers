@@ -1738,13 +1738,13 @@ export class HandoffStore {
               status: "admitted",
               messageID: record.messageID,
               observedAt,
-              ...(detail ? { detail: detail.slice(0, 500) } : {}),
+              ...(detail ? { detail } : {}),
             })
           : RecoveryCheckpointDelivery.parse({
               ...current,
               status: "unknown",
               observedAt,
-              ...(detail ? { detail: detail.slice(0, 500) } : {}),
+              ...(detail ? { detail } : {}),
             })
       }
       if (canonical(next) !== canonical(current)) {

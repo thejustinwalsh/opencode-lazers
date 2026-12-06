@@ -8,11 +8,10 @@ function fenced(label: string, content: string) {
 }
 
 export function gambitBuilderPrompt(inventory: PackageInventory, review?: string) {
-  const packageRows = inventory.packages.slice(0, 200)
+  const packageRows = inventory.packages
   const sourceRows = inventory.representativeSources
     .filter((source) => source.sourceClass === "product")
-    .slice(0, 40)
-    .map((source) => ({ ...source, excerpt: source.excerpt.slice(0, 1200) }))
+    .map((source) => ({ ...source }))
   const packet = {
     workspaceDirectory: inventory.workspaceDirectory,
     worktreeIdentity: inventory.worktreeIdentity,
@@ -29,9 +28,9 @@ export function gambitBuilderPrompt(inventory: PackageInventory, review?: string
     workspaces: inventory.workspaces,
     coverage: inventory.coverage,
     packages: packageRows,
-    omittedPackageRows: Math.max(0, inventory.packages.length - packageRows.length),
-    unsupported: inventory.unsupported.slice(0, 250),
-    omittedUnsupportedRows: Math.max(0, inventory.unsupported.length - 250),
+    omittedPackageRows: 0,
+    unsupported: inventory.unsupported,
+    omittedUnsupportedRows: 0,
     representativeSources: sourceRows,
   }
   const serialized = JSON.stringify(packet)

@@ -973,9 +973,7 @@ export class VerificationReview {
         return [check]
       })
     const sections = failing.map((receipt) => {
-      const command =
-        receipt.command.length > 180 ? `${receipt.command.slice(0, 177)}...` : receipt.command
-      return `- ${receipt.id}: \`${command}\` exit ${receipt.exitCode ?? "unknown"}${ownFailure && !resumed?.source ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`
+      return `- ${receipt.id}: \`${receipt.command}\` exit ${receipt.exitCode ?? "unknown"}${ownFailure && !resumed?.source ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`
     })
     const reported = this.store.latestTransition<ScopeReport>(
       attempt.plan_id,
@@ -998,7 +996,7 @@ export class VerificationReview {
             .join("\n\n")
         : ""
     if (continuing && resumed.source) {
-      const details = sections.join("\n").slice(0, 640)
+      const details = sections.join("\n")
       return `${correction}\n${details}\n${scope}\nFull check output: lz-inspect-plan ${attempt.plan_id}.`
     }
     const rebased =

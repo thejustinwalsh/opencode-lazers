@@ -119,7 +119,7 @@ export async function observeGithub(
       status: "unavailable",
       remote: watch.remote,
       stage,
-      reason: error instanceof Error ? error.message.slice(0, 600) : String(error),
+      reason: error instanceof Error ? error.message : String(error),
     }
   }
 }

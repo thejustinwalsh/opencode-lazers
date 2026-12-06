@@ -26,13 +26,13 @@ const TaskDraft = z.strictObject({
 })
 export type TaskDraft = z.infer<typeof TaskDraft>
 
-const line = z.string().trim().min(1).max(2000)
+const line = z.string().trim().min(1)
 
 export const PlanningBody = z
   .strictObject({
     title: z.string().trim().min(1).max(120),
     /** The ask as understood. */
-    ask: z.string().trim().min(1).max(8000),
+    ask: z.string().trim().min(1),
     assumptions: z.array(line).max(50).default([]),
     openDecisions: z
       .array(

@@ -97,8 +97,6 @@ export type PlanDraftResult =
   | { status: "evidence"; evidence: string[] }
 
 type Caller = { sessionID: string }
-const MAX_EVIDENCE = 20
-const MAX_EVIDENCE_CHARS = 6_000
 
 const invalid = (path: string, message: string): PlanDraftResult => ({
   status: "invalid",
@@ -326,7 +324,7 @@ export class PlanDrafts {
     }
     return {
       status: "evidence",
-      evidence: lines.slice(0, MAX_EVIDENCE).map((line) => line.slice(0, MAX_EVIDENCE_CHARS)),
+      evidence: lines,
     }
   }
 }
@@ -565,7 +563,7 @@ export const ResolveInput = z.strictObject({
         z.strictObject({
           findingID: z.string(),
           outcome: z.literal("contested"),
-          evidence: z.array(z.string().min(1)).min(1).max(10),
+          evidence: z.array(z.string().min(1)).min(1),
         }),
         z.strictObject({ findingID: z.string(), outcome: z.literal("to-owner") }),
       ]),
@@ -590,7 +588,7 @@ export const ResolveInput = z.strictObject({
           questionID: z.string(),
           route: z.literal("conversation"),
           answer: z.string().min(1),
-          citation: z.strictObject({ messageID: z.string(), quote: z.string().min(8).max(2000) }),
+          citation: z.strictObject({ messageID: z.string(), quote: z.string().min(8) }),
         }),
         z.strictObject({ questionID: z.string(), route: z.literal("owner") }),
         z.strictObject({ questionID: z.string(), route: z.literal("merged"), into: z.string() }),

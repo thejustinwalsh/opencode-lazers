@@ -85,10 +85,9 @@ export type RecoveryBrief = {
   adviceRevisions: number
 }
 
-const OUTPUT_TAIL = 600
 const iso = (at: number) => new Date(at).toISOString()
 
-/** Checks the runtime ran for the task whose latest result failed; only the tail of their output. */
+/** Checks the runtime ran for the task whose latest result failed. */
 function readFailingChecks(db: Database, taskID: string): FailingCheck[] {
   const latest = new Map<string, FailingCheck>()
   let cursor = 0
@@ -103,16 +102,16 @@ function readFailingChecks(db: Database, taskID: string): FailingCheck[] {
           err: string | null
           out: string | null
         },
-        [number, number, string, number]
+        [string, number]
       >(
         `SELECT rowid AS row,json_extract(body,'$.id') AS id,json_extract(body,'$.command') AS command,
-                json_extract(body,'$.exitCode') AS exit,substr(json_extract(body,'$.stderr'),?) AS err,
-                substr(json_extract(body,'$.stdout'),?) AS out
+                json_extract(body,'$.exitCode') AS exit,json_extract(body,'$.stderr') AS err,
+                json_extract(body,'$.stdout') AS out
            FROM runner_evidence
           WHERE attempt_id IN (SELECT id FROM runner_attempts WHERE task_id=?)
             AND kind='verification' AND rowid>? ORDER BY rowid LIMIT 64`,
       )
-      .all(-OUTPUT_TAIL, -OUTPUT_TAIL, taskID, cursor)
+      .all(taskID, cursor)
     for (const row of rows)
       if (row.exit === 0) latest.delete(row.id)
       else
@@ -120,7 +119,7 @@ function readFailingChecks(db: Database, taskID: string): FailingCheck[] {
           id: row.id,
           command: row.command,
           exitCode: row.exit,
-          output: `${row.err ?? ""}\n${row.out ?? ""}`.trim().slice(-OUTPUT_TAIL),
+          output: `${row.err ?? ""}\n${row.out ?? ""}`.trim(),
         })
     if (rows.length < 64) break
     cursor = rows.at(-1)!.row
@@ -141,7 +140,7 @@ function failingCommand(episode: CheckEpisode): FailingCommand {
     firstFailedAt: episode.firstFailure ? iso(episode.firstFailure.observedAt) : null,
     lastFailedAt: iso(last.observedAt),
     lastPassedAt: episode.lastPass ? iso(episode.lastPass.observedAt) : null,
-    output: last.output.trim().slice(-OUTPUT_TAIL),
+    output: last.output.trim(),
     evidence: { attemptID: last.attemptID, sequence: last.sequence },
   }
 }

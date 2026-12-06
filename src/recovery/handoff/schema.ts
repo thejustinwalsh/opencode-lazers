@@ -4,12 +4,10 @@ import { TaskSpecSchema } from "../../task.ts"
 const text = z
   .string()
   .min(1)
-  .max(8_000)
   .refine((value) => value.trim().length > 0)
 const reference = z
   .string()
   .min(1)
-  .max(2_000)
   .refine((value) => value.trim().length > 0)
 const identifier = z
   .string()
@@ -47,7 +45,7 @@ export const HandoffEvidence = z.strictObject({
 })
 export type HandoffEvidence = z.infer<typeof HandoffEvidence>
 
-const HandoffEvidenceList = z.array(HandoffEvidence).max(100)
+const HandoffEvidenceList = z.array(HandoffEvidence)
 
 export const HandoffDraft = z.strictObject({
   target: z.strictObject({
@@ -57,46 +55,38 @@ export const HandoffDraft = z.strictObject({
       z.strictObject({ status: z.literal("unknown"), reason: text.optional() }),
     ]),
     workerInterpretation: HandoffKnowledge,
-    contractReferences: z
-      .array(
-        z.strictObject({
-          kind: z.enum(["specification", "acceptance", "decision", "context"]),
-          reference,
-        }),
-      )
-      .max(100),
-  }),
-  completedWork: z.array(z.strictObject({ summary: text, evidence: HandoffEvidenceList })).max(100),
-  partialWork: z.array(z.strictObject({ summary: text, evidence: HandoffEvidenceList })).max(100),
-  workspaceState: HandoffKnowledge,
-  approaches: z
-    .array(
+    contractReferences: z.array(
       z.strictObject({
-        approach: text,
-        result: HandoffKnowledge,
-        evidence: HandoffEvidenceList,
+        kind: z.enum(["specification", "acceptance", "decision", "context"]),
+        reference,
       }),
-    )
-    .max(100),
+    ),
+  }),
+  completedWork: z.array(z.strictObject({ summary: text, evidence: HandoffEvidenceList })),
+  partialWork: z.array(z.strictObject({ summary: text, evidence: HandoffEvidenceList })),
+  workspaceState: HandoffKnowledge,
+  approaches: z.array(
+    z.strictObject({
+      approach: text,
+      result: HandoffKnowledge,
+      evidence: HandoffEvidenceList,
+    }),
+  ),
   failure: z.strictObject({
     status: z.enum(["observed", "blocked", "none", "unknown"]),
     behavior: HandoffKnowledge,
     cause: z.enum(["product", "implementation", "environment", "unknown", "not-applicable"]),
     evidence: HandoffEvidenceList,
   }),
-  assumptions: z
-    .array(
-      z.strictObject({
-        claim: text,
-        status: z.enum(["supported", "contradicted", "unknown"]),
-        evidence: HandoffEvidenceList,
-      }),
-    )
-    .max(100),
+  assumptions: z.array(
+    z.strictObject({
+      claim: text,
+      status: z.enum(["supported", "contradicted", "unknown"]),
+      evidence: HandoffEvidenceList,
+    }),
+  ),
   evidence: HandoffEvidenceList,
-  preservedObligations: z
-    .array(z.strictObject({ requirement: text, sourceReference: reference }))
-    .max(100),
+  preservedObligations: z.array(z.strictObject({ requirement: text, sourceReference: reference })),
   remainingWork: HandoffKnowledge,
   remainingDecisions: HandoffKnowledge,
   reportedOwnership: z.strictObject({
@@ -172,17 +162,7 @@ const RecoveryEvidenceBoundary = z
   })
 type RecoveryEvidenceBoundary = z.infer<typeof RecoveryEvidenceBoundary>
 
-const RecoveryEvidence = z
-  .array(HandoffEvidence)
-  .max(40)
-  .superRefine((evidence, context) => {
-    const bytes = new TextEncoder().encode(JSON.stringify(evidence)).byteLength
-    if (bytes > 32_000)
-      context.addIssue({
-        code: "custom",
-        message: "Recovery evidence must remain within 32,000 UTF-8 bytes.",
-      })
-  })
+const RecoveryEvidence = z.array(HandoffEvidence)
 
 export const RecoveryConcernInput = z.strictObject({
   requestID: identifier,
@@ -322,8 +302,8 @@ export const RecoveryCheckpointResponseInput = z.strictObject({
   requestID: identifier,
   responseID: identifier,
   completed: text,
-  attempted: z.array(text).max(20),
-  currentBlockers: z.array(text).max(20),
+  attempted: z.array(text),
+  currentBlockers: z.array(text),
   nextApproach: text,
   evidence: RecoveryEvidence,
 })
@@ -434,8 +414,8 @@ export const HandoffReviewOutcome = z
   .strictObject({
     status: z.enum(["feedback", "completed", "completed_with_concerns", "disabled", "unavailable"]),
     result: JsonValueSchema.nullable(),
-    concerns: z.array(text).max(100),
-    errors: z.array(text).max(100),
+    concerns: z.array(text),
+    errors: z.array(text),
     limitation: text.nullable(),
     elapsedMs: z.number().int().nonnegative().nullable(),
     usage: HandoffUsage,
@@ -464,7 +444,7 @@ export const HandoffReviewRoundRecord = z.strictObject({
   effectiveContractVersion: identifier,
   effectiveContract: JsonObjectSchema,
   checkVersion: identifier,
-  checks: z.array(HandoffReviewCheck).max(128),
+  checks: z.array(HandoffReviewCheck),
   reservedAt: z.iso.datetime(),
   outcome: HandoffReviewOutcome.optional(),
   completedAt: z.iso.datetime().optional(),
@@ -514,7 +494,7 @@ export const HandoffReportRecord = z.strictObject({
   round: z.int().positive(),
   reviewStatus: z.enum(["reviewed", "disabled", "unavailable"]),
   limitation: text.nullable(),
-  concerns: z.array(text).max(100),
+  concerns: z.array(text),
   reviewResult: JsonObjectSchema.optional(),
   source: HandoffSource,
   draft: HandoffDraftRecord,

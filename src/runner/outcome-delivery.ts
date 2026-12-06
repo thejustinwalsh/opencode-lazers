@@ -132,10 +132,10 @@ export class OutcomeDelivery {
     const tasks = taskIDs.map((taskID) => {
       const task = this.runtime.store.repository.get(taskID)
       const node = nodes.get(taskID)
-      const objective = task?.proposal.objective.replace(/\s+/g, " ").trim().slice(0, 240)
+      const objective = task?.proposal.objective.replace(/\s+/g, " ").trim()
       return [
         `- ${taskID}: ${objective || "read the current task contract"}`,
-        `node=${node?.state ?? "unknown"}${node?.reason ? ` (${node.reason.slice(0, 160)})` : ""}`,
+        `node=${node?.state ?? "unknown"}${node?.reason ? ` (${node.reason})` : ""}`,
       ].join(" · ")
     })
     return [

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { fixture, useRuntimeFixtureCleanup } from "../runtime.fixture.ts"
 import { RunnerStore } from "../store.ts"
 import { deliverReviewAction } from "./review-action-delivery.ts"
-import type { FeedbackResponses } from "./feedback-responses.ts"
+import { feedbackResponses, type FeedbackResponses } from "./feedback-responses.ts"
 import { projectsOperations } from "../../projects/rpc.ts"
 import { registerProject } from "../../project-key.ts"
 import { setProjectSetting, setGlobalSetting } from "../../projects/settings.ts"
@@ -298,6 +298,11 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       line: null,
     }
     const prURL = "https://github.com/acme/review/pull/73"
+    const moreComments = Array.from({ length: 13 }, (_, index) => ({
+      ...visitorComment,
+      id: 200 + index,
+      body: `Reviewer question ${index}: ` + "🧪".repeat(700),
+    }))
     const longReview =
       "Review summary and scope. ".repeat(120) + "\nFinding: retry an interrupted judgment."
     let replyID = 1000
@@ -340,6 +345,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         reviews: [review(1, "patch-review", "COMMENTED", reviewed, longReview)],
         comments: [
           visitorComment,
+          ...moreComments,
           { ...visitorComment, id: 91, author: "owner" },
           { ...visitorComment, id: 92, author: "unrelated-automation", authorType: "Bot" },
         ],
@@ -396,18 +402,46 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     expect(firstAction.brief).toContain(prURL + "#discussion_r10")
     expect(firstAction.brief).toContain(prURL + "#issuecomment-90")
     expect(firstAction.brief).toContain(prURL + "#issuecomment-93")
-    expect(firstAction.brief).not.toContain(longReview)
+    expect(firstAction.brief).toContain(longReview)
+    for (const comment of moreComments) expect(firstAction.brief).toContain(comment.body)
     expect(firstAction.brief).toContain("visitor: Can we support this input?")
     expect(firstAction.brief).toContain("One more question")
     expect(firstAction.brief).not.toContain("owner: Can we support this input?")
     expect(firstAction.brief).not.toContain("Working on it")
     expect(firstAction.brief).not.toContain("My own review summary")
     expect(firstAction.brief).not.toContain("unrelated-automation")
+    repository.atomic((db) => {
+      db.query(
+        "UPDATE runner_pr_review_actions SET action_json=json_set(action_json,'$.brief','old excerpt') WHERE id=?",
+      ).run(firstAction.id)
+      db.query(
+        "UPDATE runner_pr_review_watches SET snapshot=json_set(snapshot,'$.brief','old excerpt') WHERE target_id=?",
+      ).run(targetID)
+      db.query("UPDATE schema_modules SET generation=7 WHERE module='runner-pr-delivery'").run()
+    })
+    await service.stop()
+    repository.close()
+    repository = new TaskRepository(database, directory)
+    installPrDelivery(repository)
+    service = start(repository)
+    await tick(service.store.read(directory, targetID)!.nextWakeAt!)
+    expect(delivered).toHaveLength(1)
+    const refreshed = repository.read((db) =>
+      db
+        .query<{ brief: string }, [string]>(
+          "SELECT json_extract(action_json,'$.brief') AS brief FROM runner_pr_review_actions WHERE id=?",
+        )
+        .get(firstAction.id),
+    )
+    expect(refreshed?.brief).toBe(firstAction.brief)
     const answers = [
       reply("review/1", "pass", "The summary describes the existing behavior."),
       reply("comment/90", "fix", "The parser now accepts that input."),
       reply("comment/93", "pass", "The retry is covered by the original change."),
       reply("inline/10", "fix", "Handled the empty value in the parser."),
+      ...moreComments.map((comment) =>
+        reply("comment/" + comment.id, "pass", "Covered by the parser fix."),
+      ),
     ]
     expect(() =>
       acknowledgePrFeedback(repository, targetID, firstAction.id, response(answers.slice(1)), now),
@@ -434,7 +468,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         now,
       ),
     ).toThrow("Link the PR conversation answer")
-    const firstResponse = response(answers)
+    const firstResponse = response(feedbackResponses.parse(answers))
     expect(acknowledgePrFeedback(repository, targetID, firstAction.id, firstResponse, now)).toEqual(
       ["thread-1"],
     )
@@ -446,7 +480,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         .get(targetID),
     )
     expect(ackWatch).toBeTruthy()
-    expect(Object.keys(JSON.parse(ackWatch!.snapshot).acknowledged)).toHaveLength(4)
+    expect(Object.keys(JSON.parse(ackWatch!.snapshot).acknowledged)).toHaveLength(answers.length)
     expect(await service.tick()).toBe(1)
     expect(delivered).toHaveLength(2)
 

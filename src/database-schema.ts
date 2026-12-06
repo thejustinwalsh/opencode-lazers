@@ -75,7 +75,7 @@ export const schemaModules = {
     ],
   },
   "runner-pr-delivery": {
-    generation: 7,
+    generation: 8,
     source: "src/runner/pr-delivery/store.ts",
     tables: [
       "runner_pr_deliveries",

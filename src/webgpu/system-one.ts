@@ -1,8 +1,5 @@
 import { z } from "zod"
 
-/** Serialized System One RPC envelope bound; this is not the model's token context capacity. */
-export const SYSTEM_ONE_TRANSPORT_MAX_CHARS = 64_000
-
 const content = z.union([z.string(), z.record(z.string(), z.json()), z.array(z.json())])
 const question = z.discriminatedUnion("type", [
   z.strictObject({
@@ -37,20 +34,12 @@ const decisionFields = {
     .describe("Independent questions keyed by the observation each one should return."),
 }
 
-const withinEnvelope = (value: unknown) =>
-  JSON.stringify(value).length <= SYSTEM_ONE_TRANSPORT_MAX_CHARS
-const envelopeError = `System One serialized transport envelope exceeds ${SYSTEM_ONE_TRANSPORT_MAX_CHARS} characters`
-
-export const DecisionToolInput = z
-  .strictObject(decisionFields)
-  .refine(withinEnvelope, envelopeError)
-export const SystemOneRequest = z
-  .strictObject({
-    ...decisionFields,
-    model: z.string().optional(),
-    timeoutMs: z.int().min(1_000).max(120_000).default(60_000),
-  })
-  .refine(withinEnvelope, envelopeError)
+export const DecisionToolInput = z.strictObject(decisionFields)
+export const SystemOneRequest = z.strictObject({
+  ...decisionFields,
+  model: z.string().optional(),
+  timeoutMs: z.int().min(1_000).max(120_000).default(60_000),
+})
 export type SystemOneInput = z.input<typeof SystemOneRequest>
 export type SystemOneQuestion = z.infer<typeof question>
 const probability = z.number().min(0).max(1)

@@ -151,7 +151,7 @@ const defaultCommand: StackHostCommand = async (directory, executable, args, sig
     const result = await exec(executable, args, {
       cwd: directory,
       timeout: 30_000,
-      maxBuffer: 512 * 1024,
+      maxBuffer: executable === "gh" && args[0] === "api" ? Infinity : 512 * 1024,
       signal,
       env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0", ...extraEnv },
     })

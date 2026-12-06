@@ -135,7 +135,7 @@ function landingTarget({ target, binding }: TaskHandoff) {
 function retainedWorkspace(target: TaskHandoff["retainedWorkspace"]) {
   if (!target) return undefined
   const drift = target.dirtyPaths.length
-    ? ` · unapproved edits: ${target.dirtyPaths.slice(0, 8).join(", ")}`
+    ? ` · unapproved edits: ${target.dirtyPaths.join(", ")}`
     : ""
   const base = target.driftUnknown
     ? " · drift could not be observed"
@@ -149,10 +149,10 @@ function retainedWorkspace(target: TaskHandoff["retainedWorkspace"]) {
 export function renderTaskHandoff(handoff: TaskHandoff): string {
   const { binding, acceptedResult, integrationReview, nextDuty } = handoff
   const route = binding.completion
-  const summary = acceptedResult?.result?.summary?.slice(0, 400)
+  const summary = acceptedResult?.result?.summary
   const report = integrationReview?.report
   const packet = integrationReview?.completion?.packet ?? acceptedResult?.packet
-  const openFinding = report?.findings.find((finding) => finding.disposition === "open")
+  const openFindings = report?.findings.filter((finding) => finding.disposition === "open") ?? []
   return [
     `LAZERS task handoff · ${binding.taskID}`,
     `Phase ${binding.phase} · operation ${binding.operationID ?? "none"} · session ${binding.sessionID ?? "unassigned"}`,
@@ -174,19 +174,28 @@ export function renderTaskHandoff(handoff: TaskHandoff): string {
       `Completion stage ${route.routeState} · failures ${route.failureCount}/${route.failureLimit}${route.feedback ? " · " + route.feedback : ""}`,
     acceptedResult &&
       `Accepted attempt ${acceptedResult.attemptID}${summary ? " · " + summary : ""}`,
+    ...(acceptedResult?.result?.evidence ?? []).map((evidence) => `Accepted evidence: ${evidence}`),
+    ...(acceptedResult?.result?.findings ?? []).map((finding) => `Audit finding: ${finding}`),
+    ...(acceptedResult?.result?.observations ?? []).map(
+      (observation) => `Verification observation: ${observation}`,
+    ),
+    acceptedResult?.result?.decision && `Architect decision: ${acceptedResult.result.decision}`,
     integrationReview &&
       `Review ${integrationReview.reviewID} · ${integrationReview.state}${report?.finalCommit ? " · reviewed commit " + report.finalCommit : ""}`,
-    openFinding && `Open audit finding ${openFinding.id}: ${openFinding.summary}`,
-    integrationReview?.problems[0] && `Review issue: ${integrationReview.problems[0]}`,
-    packet && `Agent recommendation: ${packet.recommendations.slice(0, 400)}`,
+    ...openFindings.map((finding) => `Open audit finding ${finding.id}: ${finding.summary}`),
+    ...(report?.fixes ?? []).map((fix) => `Review fix ${fix.commit}: ${fix.summary}`),
+    ...(report?.checks ?? []).map((check) => `Review check ${check.id}: ${check.evidence ?? ""}`),
+    ...(report?.concerns ?? []).map((concern) => `Review concern: ${concern}`),
+    ...(integrationReview?.problems ?? []).map((problem) => `Review issue: ${problem}`),
+    packet && `Agent recommendation: ${packet.recommendations}`,
     "Read the full task and evidence with lz-get-task.",
   ]
     .filter(Boolean)
     .join("\n")
 }
 
-/** The worker already has its role and workspace in the assignment. Keep the durable routing
- * facts compact so check feedback remains in the same prompt under native input limits. */
+/** The worker already has its role and workspace in the assignment. Keep this routing view to
+ * durable identity and workspace facts. The full handoff carries authored result content. */
 export function renderCompactTaskHandoff(handoff: TaskHandoff): string {
   const { binding } = handoff
   return [
