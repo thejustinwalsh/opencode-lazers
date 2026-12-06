@@ -590,7 +590,7 @@ async function observeSubmittedStackMerge(
   run: StackHostCommand,
 ): Promise<StackSnapshot> {
   const after = await observeStack(
-    { ...input, expected: { ...input.expected, stackNumber: input.stackNumber } },
+    { ...input, expected: { stackNumber: input.stackNumber } },
     run,
     input.signal,
   )
