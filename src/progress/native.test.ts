@@ -46,7 +46,7 @@ function testObject(value: unknown): Record<string, unknown> | undefined {
 function callContext(sessionID: string, callID: string): Parameters<RegisteredTool["execute"]>[1] {
   return {
     sessionID: Session.ID.make(sessionID),
-    agent: Agent.ID.make("lazers-implementor"),
+    agent: Agent.ID.make("implementor"),
     messageID: SessionMessage.ID.make("msg_worker_call"),
     id: Tool.CallID.make(callID),
     progress: () => Effect.void,
@@ -147,7 +147,7 @@ function makeContext(
           Effect.succeed({
             id: sessionID,
             projectID: "project",
-            agent: "lazers-implementor",
+            agent: "implementor",
             location: { directory: fixture.directory },
             ...(sessionAssignment
               ? { metadata: { lazersAttemptID: sessionAssignment.attemptID } }
@@ -345,7 +345,7 @@ test("registered execute.before records only an assigned bounded requested targe
           yield* before!({
             tool: "read",
             sessionID: Session.ID.make("ses-accepted"),
-            agent: Agent.ID.make("lazers-implementor"),
+            agent: Agent.ID.make("implementor"),
             messageID: SessionMessage.ID.make("msg_worker_call"),
             id: Tool.CallID.make("call-read-1"),
             input: {
@@ -625,7 +625,7 @@ test("registered report tool, hook, native events, and recovery share one record
           data: {
             sessionID: "ses-accepted",
             assistantMessageID: "msg-worker-call",
-            agent: "lazers-implementor",
+            agent: "implementor",
             model: { providerID: "openai", id: "test-model" },
             started: 80,
           },
@@ -677,7 +677,7 @@ test("registered report tool, hook, native events, and recovery share one record
           yield* ctx.after()!({
             tool: "lz-report-progress",
             sessionID: "ses-accepted",
-            agent: "lazers-implementor",
+            agent: "implementor",
             messageID: "msg_worker_call",
             id: callID,
             input: { message: "must not be captured as a tool input" },
@@ -753,7 +753,7 @@ test("reconstruction diagnostics count actual native read outcomes without expos
           : Effect.succeed({
               id: sessionID,
               projectID: "project",
-              agent: "lazers-implementor",
+              agent: "implementor",
               location: { directory: fixture.directory },
             })
       },
@@ -946,7 +946,7 @@ test("early assistant commentary followed by tools is not a final handoff", asyn
     const recorder = new ProgressRecorder(fixture.store, "project")
     recorder.report({
       sessionID: "ses-accepted",
-      agent: "lazers-implementor",
+      agent: "implementor",
       callID: "early-tool-commentary",
       messageID: "msg_early_commentary",
       message: "The first change is underway; more work remains.",
@@ -1317,7 +1317,7 @@ test("project recovery is coalesced while native hooks remain per location", asy
         return Effect.succeed({
           id: sessionID,
           projectID: "project",
-          agent: "lazers-implementor",
+          agent: "implementor",
           location: { directory: fixture.directory },
         })
       },
@@ -1333,7 +1333,7 @@ test("project recovery is coalesced while native hooks remain per location", asy
         return Effect.succeed({
           id: sessionID,
           projectID: "project",
-          agent: "lazers-implementor",
+          agent: "implementor",
           location: { directory: fixture.directory },
         })
       },
@@ -1408,7 +1408,7 @@ test.each(["get", "context", "identity"] as const)(
       const sessionInfo = (sessionID: string, workspace = fixture.directory, tokens?: unknown) => ({
         id: sessionID,
         projectID: "project",
-        agent: "lazers-implementor",
+        agent: "implementor",
         location: { directory: workspace },
         ...(tokens ? { tokens } : {}),
       })
@@ -1499,7 +1499,7 @@ test.each(["get", "context", "empty-context"] as const)(
           const value = {
             id: sessionID,
             projectID: "project",
-            agent: "lazers-implementor",
+            agent: "implementor",
             location: { directory: fixture.directory },
             tokens: { input: 11, output: 7 },
             outcome: "succeeded",
@@ -1570,7 +1570,7 @@ test.each(["get", "context", "empty-context"] as const)(
                 return Effect.succeed({
                   id: sessionID,
                   projectID: "project",
-                  agent: "lazers-implementor",
+                  agent: "implementor",
                   location: { directory: fixture.directory },
                   tokens: { input: 22, output: 13 },
                   outcome: "succeeded",
@@ -1791,7 +1791,7 @@ test("finished sessions with an unchanged native stamp are neither re-read nor r
         return Effect.succeed({
           id: sessionID,
           projectID: "project",
-          agent: "lazers-implementor",
+          agent: "implementor",
           location: { directory: fixture.directory },
           time: { updated: updated.get(sessionID) },
         })
@@ -1856,7 +1856,7 @@ test("reconstruction pages the host by cursor: unchanged stamps read nothing, a 
         return Effect.succeed({
           id: sessionID,
           projectID: "project",
-          agent: "lazers-implementor",
+          agent: "implementor",
           location: { directory: fixture.directory },
           time: { updated: updated.get(sessionID) ?? 100 },
         })
