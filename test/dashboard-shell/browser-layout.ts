@@ -96,8 +96,8 @@ export function checkRTL() {
   root.dir = "rtl"
   try {
     checkLayout()
-    const primary = find(".lazers-dashboard-flow")
-    const companion = find(".lazers-dashboard-companion")
+    const primary = find(".lazers-dashboard-region:has(> .lazers-dashboard-flow)")
+    const companion = find(".lazers-dashboard-region:has(> .lazers-dashboard-companion)")
     const divider = find('[role="separator"][aria-label="Resize dashboard panes"]')
     const original = Number(divider.getAttribute("aria-valuenow"))
     near(primary.getBoundingClientRect().left, divider.getBoundingClientRect().right, "RTL Radar")

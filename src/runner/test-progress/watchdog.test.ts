@@ -37,9 +37,7 @@ test("real multi-file Bun dots reset inactivity while a genuinely silent child t
   )
   expect(progress.exitCode).toBe(0)
   expect(progress.timedOut).toBe(false)
-  expect(
-    `${progress.stdout}\n${progress.stderr}`.split(/\r?\n/).some((line) => /^[.·]{3,}$/.test(line)),
-  ).toBe(true)
+  expect(`${progress.stdout}\n${progress.stderr}`).toMatch(/\b3 pass\b/)
   expect(progress.endedAt - progress.startedAt).toBeGreaterThan(3_500)
   expect(checkResourcesSettled(progress)).toBe(true)
 

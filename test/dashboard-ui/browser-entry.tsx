@@ -98,7 +98,10 @@ async function probe() {
   const aligned = () => {
     const toolbarBounds = toolbar.getBoundingClientRect()
     const scopeBounds = scope.getBoundingClientRect()
-    const paneBounds = companion.getBoundingClientRect()
+    const paneBounds = find(
+      ".lazers-dashboard-region:has(> .lazers-dashboard-companion)",
+      dialog,
+    ).getBoundingClientRect()
     near(toolbarBounds.left, paneBounds.left, "tabs align with the right pane")
     near(toolbarBounds.right, paneBounds.right, "tab bar spans the right pane")
     requireLayout(
