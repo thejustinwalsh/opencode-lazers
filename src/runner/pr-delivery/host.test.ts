@@ -274,6 +274,9 @@ test("reruns only the failed Actions job while its original head is still on the
   let status = "in_progress"
   let attempt = 1
   let jobStatus = "in_progress"
+  let conclusion = "failure"
+  let annotation = ""
+  let latestRunID = 12
   const posts: string[] = []
   const host = githubPrDeliveryHost(async (_directory, _executable, args) => {
     const path = args.at(-1)!
@@ -285,14 +288,21 @@ test("reruns only the failed Actions job while its original head is still on the
         run_attempt: attempt,
         head_sha: head,
         head_repository: { full_name: "acme/project" },
+        workflow_id: 7,
+        event: "pull_request",
+        conclusion,
       }
     else if (args.some((arg) => arg.endsWith("/actions/runs/12/attempts/1/jobs?per_page=100")))
       result = {
         id: "31",
         name: "build",
         status: jobStatus,
-        conclusion: jobStatus === "completed" ? "failure" : null,
+        conclusion: jobStatus === "completed" ? conclusion : null,
       }
+    else if (path.endsWith("/check-runs/31/annotations?per_page=100"))
+      result = [{ annotation_level: "failure", message: annotation }]
+    else if (path.includes("/actions/workflows/7/runs?"))
+      result = { workflow_runs: [{ id: latestRunID }] }
     else if (path.endsWith("/pulls/21"))
       result = { state: "open", head: { sha: prHead, repo: { full_name: "acme/project" } } }
     else throw Error(path)
@@ -315,4 +325,18 @@ test("reruns only the failed Actions job while its original head is still on the
   attempt = 2
   await expect(retry()).rejects.toThrow("already on attempt 2")
   expect(posts).toEqual(["repos/acme/project/actions/jobs/31/rerun"])
+  attempt = 1
+  conclusion = "cancelled"
+  annotation = "The operation was canceled."
+  await expect(retry()).rejects.toThrow("did not confirm a timeout")
+  annotation = "The job has exceeded the maximum execution time of 30m0s"
+  latestRunID = 13
+  await expect(retry()).rejects.toThrow("no longer the latest run")
+  expect(posts).toHaveLength(1)
+  latestRunID = 12
+  prHead = oid("b")
+  await expect(retry()).rejects.toThrow("bound PR changed")
+  prHead = head
+  await retry()
+  expect(posts).toEqual(Array(2).fill("repos/acme/project/actions/jobs/31/rerun"))
 })

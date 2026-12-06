@@ -208,7 +208,7 @@ function failedTests(
     if (
       !job ||
       !names.includes(check.name) ||
-      !["FAILURE", "TIMED_OUT"].includes(check.conclusion ?? "")
+      !["FAILURE", "TIMED_OUT", "CANCELLED"].includes(check.conclusion ?? "")
     )
       return failure
     const previous = watch.retries?.[retryKey(job)]

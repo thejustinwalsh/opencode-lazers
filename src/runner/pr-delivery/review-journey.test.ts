@@ -517,7 +517,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
             name: "build",
             status: "COMPLETED",
             actionsJob: { jobID: "31", runID: "12", name: "build" },
-            conclusion: "FAILURE",
+            conclusion: "CANCELLED",
             startedAt: null,
             completedAt: "2026-12-05T00:03:00Z",
             url: null,

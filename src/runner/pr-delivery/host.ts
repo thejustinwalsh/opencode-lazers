@@ -205,6 +205,9 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         status: string
         head_sha: string
         run_attempt: number
+        workflow_id?: number
+        event?: string
+        conclusion?: string | null
         head_repository?: { full_name: string }
       }
       if (
@@ -237,7 +240,26 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
           `GitHub did not list ${job.name} (job ${job.jobID}) in attempt 1 of workflow ${job.runID}.`,
         )
       if (current.status !== "completed" || current.conclusion === null) return "workflow-active"
-      if (!["failure", "timed_out"].includes(current.conclusion))
+      if (current.conclusion === "cancelled") {
+        const annotations = (await api(`check-runs/${job.jobID}/annotations?per_page=100`)) as {
+          message?: string
+          annotation_level?: string
+        }[]
+        const exceededLimit = annotations.some(
+          ({ message, annotation_level }) =>
+            annotation_level === "failure" &&
+            /^The job has exceeded the maximum execution time of \d+(?:h\d*)?m\d+s\.?$/.test(
+              message?.trim() ?? "",
+            ),
+        )
+        if (run.conclusion !== "cancelled" || !exceededLimit || !run.workflow_id || !run.event)
+          throw new Error(`GitHub did not confirm a timeout for cancelled job ${job.name}.`)
+        const latest = (await api(
+          `actions/workflows/${run.workflow_id}/runs?head_sha=${head}&event=${encodeURIComponent(run.event)}&per_page=1`,
+        )) as { workflow_runs: { id: number }[] }
+        if (String(latest.workflow_runs[0]?.id) !== job.runID)
+          throw new Error(`Workflow ${job.runID} is no longer the latest run on this head.`)
+      } else if (!["failure", "timed_out"].includes(current.conclusion))
         throw new Error(`GitHub reports ${job.name} finished with ${current.conclusion}.`)
       const pr = (await api(`pulls/${input.pullRequestNumber}`)) as {
         state: string
