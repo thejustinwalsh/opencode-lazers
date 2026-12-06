@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import type { Database } from "bun:sqlite"
 import { setPause } from "../../projects/pause.ts"
 import { installTaskScheduleSchema } from "./schema.ts"
 import { backfillPage } from "./backfill.ts"
@@ -35,6 +36,24 @@ const NODE = [
 ]
 const PLAN = ["running", "blocked", "cancelled", "integrated", "accepted", "cleaning", "draft"]
 const ATTEMPT = ["preparing", "running", "verifying", "accepted", "failed", "cancelled"]
+const ACTIVE_ATTEMPT = new Set(["preparing", "running", "verifying"])
+const TERMINAL_ATTEMPT = ATTEMPT.filter((state) => !ACTIVE_ATTEMPT.has(state))
+
+function attemptStateChoices(db: Database, taskID: string, operationID: string | null) {
+  const phase = db
+    .query<{ phase: string; operation_id: string | null }, [string]>(
+      "SELECT phase,operation_id FROM runner_task_phases WHERE task_id=?",
+    )
+    .get(taskID)
+  const otherActiveAttempt = db
+    .query<{ id: string }, [string, string | null]>(
+      "SELECT id FROM runner_attempts WHERE task_id=? AND state IN ('preparing','running','verifying') AND id IS NOT ? LIMIT 1",
+    )
+    .get(taskID, operationID)
+  const phaseOwnedElsewhere =
+    phase && phase.operation_id !== operationID && !["available", "decision"].includes(phase.phase)
+  return phaseOwnedElsewhere || otherActiveAttempt ? TERMINAL_ATTEMPT : ATTEMPT
+}
 
 const SNAPSHOT_TABLES = [
   "task_schedule",
@@ -176,11 +195,12 @@ function run(seed: number, events: number) {
             "SELECT COALESCE(MAX(number),0)+1 AS n FROM runner_attempts WHERE task_id=?",
           )
           .get(node.task)!.n
+        const id = crypto.randomUUID()
         db.query(
           `INSERT INTO runner_attempts(id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,artifact,policy,state,started_at)
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
         ).run(
-          crypto.randomUUID(),
+          id,
           node.plan,
           node.task,
           number,
@@ -190,17 +210,22 @@ function run(seed: number, events: number) {
           "a".repeat(40),
           null,
           random() < 0.3 ? JSON.stringify({ takeover: { sessionID: "x" } }) : "{}",
-          pick(ATTEMPT),
+          pick(attemptStateChoices(db, node.task, id)),
           clock++,
         )
       })
     } else if (kind === "attemptState")
       f.repository.atomic((db) => {
         const attempt = db
-          .query<{ id: string }, []>("SELECT id FROM runner_attempts ORDER BY RANDOM() LIMIT 1")
+          .query<{ id: string; task_id: string }, []>(
+            "SELECT id,task_id FROM runner_attempts ORDER BY RANDOM() LIMIT 1",
+          )
           .get()
         if (attempt)
-          db.query("UPDATE runner_attempts SET state=? WHERE id=?").run(pick(ATTEMPT), attempt.id)
+          db.query("UPDATE runner_attempts SET state=? WHERE id=?").run(
+            pick(attemptStateChoices(db, attempt.task_id, attempt.id)),
+            attempt.id,
+          )
       })
     else if (kind === "dispose" && nodes.length && random() < 0.3)
       f.repository.atomic((db) =>
