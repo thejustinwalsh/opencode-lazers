@@ -1799,6 +1799,38 @@ test("live idle check counts active descendants of the worker but not unrelated 
   expect((await fixture.host.session("ses_worker"))?.activeChildren).toBe(2)
 })
 
+test("a native shell result continues only the current assignment and requires its own assistant reply", async () => {
+  const reply = (id: string) => ({
+    id,
+    type: "assistant",
+    time: { completed: 1 },
+    finish: "stop",
+    content: [],
+  })
+  const shell = {
+    id: "msg_shell",
+    type: "synthetic",
+    metadata: { source: "shell", shellID: "sh_test", state: "completed" },
+  }
+  const messages = [
+    { id: "msg_old", type: "user" },
+    { id: "msg_assigned", type: "user" },
+    reply("msg_prior_reply"),
+    shell,
+    reply("msg_report"),
+  ]
+  const { host } = nativeLivenessFixture({ messages })
+  const expected = { inputID: shell.id, restartInputs: ["msg_assigned"] }
+  expect(await host.completionInput!("ses_worker", "msg_report")).toEqual(expected)
+  expect(await host.completionInput!("ses_worker", "msg_prior_reply")).toBeUndefined()
+  expect((await host.session("ses_worker", { messages: true }))?.turn).toMatchObject(expected)
+  messages.splice(-1, 0, { id: "msg_unrelated", type: "user" })
+  expect(await host.completionInput!("ses_worker", "msg_report")).toEqual({
+    inputID: "msg_unrelated",
+    restartInputs: [],
+  })
+})
+
 test("compacted worker turns retain the actual latest input without replaying history", async () => {
   for (const latestType of ["user", "synthetic"] as const) {
     const fixture = nativeLivenessFixture({

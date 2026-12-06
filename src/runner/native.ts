@@ -783,6 +783,18 @@ function hostMessages(messages: readonly NativeMessage[]) {
   return messages.map(hostMessage)
 }
 
+function continuesNativeAssignment(message: NativeMessage) {
+  if (message.type !== "synthetic") return false
+  const metadata = message.metadata
+  if (metadata?.notice === "restart") return true
+  return (
+    metadata?.source === "shell" &&
+    typeof metadata.shellID === "string" &&
+    metadata.shellID.length > 0 &&
+    (metadata.state === "completed" || metadata.state === "cancelled" || metadata.state === "error")
+  )
+}
+
 /**
  * Read only the current turn's messages. OpenCode emits a new synthetic input when it restarts;
  * track which assignment that input continues without retaining prior turns' message bodies.
@@ -803,7 +815,7 @@ async function currentTurn(client: NativeInboxClient, sessionID: string) {
       if (!foundInput) newestFirst.push(message)
       if (!isNativeInput(message)) continue
       if (foundInput) restartInputs.push(message.id)
-      if (message.type !== "synthetic" || message.metadata?.notice !== "restart")
+      if (!continuesNativeAssignment(message))
         return { messages: newestFirst.reverse(), restartInputs }
       foundInput = true
     }
