@@ -399,12 +399,12 @@ test("stack merge stops before GitHub when the current review gate is pending", 
   expect(mergeCalls).toBe(0)
 })
 
-test("an expired review-action lease fences stack discovery before merge submission", async () => {
+test("an expired review-action lease fences the stack merge after the final GitHub read", async () => {
   const fixture = stackControlFixture()
-  const taskID = fixture.targets[1]![0]
+  const [taskID, targetID] = fixture.targets[1]!
   let armed = false
   let expired = false
-  let mergeCalls = 0
+  let commandsSubmitted = 0
   const command = async (
     _directory: string,
     executable: "git" | "gh",
@@ -413,13 +413,14 @@ test("an expired review-action lease fences stack discovery before merge submiss
   ) => {
     if (executable === "git")
       return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
-    if (armed && args.some((arg) => arg.includes("/stacks"))) expired = true
-    if (args.includes("merge")) mergeCalls++
+    if (args.includes("merge")) commandsSubmitted++
     signal?.throwIfAborted()
     if (args.some((arg) => arg.endsWith("/stacks")))
       return { code: 0, stdout: remoteStackDiscovery(0, 105), stderr: "" }
-    if (args.some((arg) => arg.endsWith("/stacks/102")))
+    if (args.some((arg) => arg.endsWith("/stacks/102"))) {
+      if (armed) expired = true
       return { code: 1, stdout: "", stderr: "HTTP 404" }
+    }
     return { code: 0, stdout: remoteStack(0, 105), stderr: "" }
   }
   const controls = new StackControls(fixture.repository, "project", "/project", command)
@@ -427,23 +428,41 @@ test("an expired review-action lease fences stack discovery before merge submiss
     { action: "select", taskID, selection: { kind: "prefix", through: 102 } },
     { sessionID: "session" },
   )
-  const controller = new AbortController()
-  const lease = {
-    signal: controller.signal,
-    assertCurrent() {
-      if (expired) {
-        controller.abort(new DOMException("The review action lease expired.", "AbortError"))
-        controller.signal.throwIfAborted()
-      }
-    },
+  const mergeWithLease = (isExpired: () => boolean) => {
+    const controller = new AbortController()
+    return controls.call(
+      { action: "merge", taskID, mergeMethod: "squash", authorized: true },
+      {
+        sessionID: "runtime-review-watch",
+        reviewActionLease: {
+          signal: controller.signal,
+          assertCurrent() {
+            if (isExpired()) {
+              controller.abort(new DOMException("The review action lease expired.", "AbortError"))
+              controller.signal.throwIfAborted()
+            }
+          },
+        },
+      },
+    )
   }
   armed = true
-  const result = await controls.call(
-    { action: "merge", taskID, mergeMethod: "squash", authorized: true },
-    { sessionID: "runtime-review-watch", reviewActionLease: lease },
-  )
-  expect(result).toMatchObject({ status: "unavailable" })
-  expect(mergeCalls).toBe(0)
+  expect(await mergeWithLease(() => expired)).toMatchObject({
+    status: "unavailable",
+    reason: expect.stringContaining("expired"),
+  })
+  expect(expired).toBe(true)
+  expect(commandsSubmitted).toBe(0)
+
+  armed = false
+  const watches = new StackWatchStore(fixture.repository)
+  const readClaim = () => watches.readMergeClaim("/project", targetID)
+  expect(await mergeWithLease(() => Boolean(readClaim()))).toMatchObject({
+    status: "unavailable",
+    reason: expect.stringContaining("expired"),
+  })
+  expect(commandsSubmitted).toBe(0)
+  expect(readClaim()).toBeUndefined()
 })
 
 test("stack controls reconcile the bound task before controls and after delivery changes", async () => {

@@ -546,17 +546,21 @@ export class StackControls {
           signal,
           beforeSubmit: () => {
             actionLease?.assertCurrent()
-            this.watches.claimMerge(
-              this.repository.projectDirectory,
-              target.id,
-              {
-                mode: watch.mode,
-                through: watch.selectedThrough,
-                trunk: selectedTrunk,
-                members: approved,
-              },
-              claimID,
-            )
+            this.repository.atomic(() => {
+              this.watches.claimMerge(
+                this.repository.projectDirectory,
+                target.id,
+                {
+                  mode: watch.mode,
+                  through: watch.selectedThrough,
+                  trunk: selectedTrunk,
+                  members: approved,
+                },
+                claimID,
+              )
+              // If acquiring the claim outlasted the review lease, roll it back before any CLI call.
+              actionLease?.assertCurrent()
+            })
             submitted = true
           },
           mergeMethod: input.mergeMethod,
