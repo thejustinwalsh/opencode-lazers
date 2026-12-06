@@ -4,8 +4,8 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { TaskRepository } from "../storage.ts"
 import { installPrDelivery, PrDeliveryStore } from "../runner/pr-delivery/store.ts"
-import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import { autoMergeReviewAction } from "./auto-merge.ts"
+import { deliverDueReviewActions } from "../runner/pr-delivery/review-watch.ts"
 
 test("auto merge submits a standalone PR with its current reviewed head and confirms GitHub state", async () => {
   const root = mkdtempSync(join(tmpdir(), "lazers-auto-merge-"))
@@ -313,6 +313,119 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
     }),
   ).toBe("manual")
   expect(calls).toEqual([])
+
+  allowed = true
+  calls.length = 0
+  repository.atomic((db) => {
+    db.query(
+      "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,due_at) VALUES(?,?,?,?,?)",
+    ).run(action.id, "/project", targetID, JSON.stringify(action), 0)
+  })
+  let now = 0
+  let firstReadStarted!: () => void
+  let releaseFirstRead!: () => void
+  const firstRead = new Promise<void>((resolve) => (firstReadStarted = resolve))
+  const blockedRead = new Promise<void>((resolve) => (releaseFirstRead = resolve))
+  let blockFirstRead = true
+  const leaseHost = {
+    observePullRequest: async (_input: unknown, signal?: AbortSignal) => {
+      if (blockFirstRead) {
+        blockFirstRead = false
+        firstReadStarted()
+        await blockedRead
+      }
+      signal?.throwIfAborted()
+      return {
+        repository: "github.com/acme/project",
+        pullRequestNumber: 1,
+        pullRequestURL: "https://github.com/acme/project/pull/1",
+        branch: "feat/pr",
+        head,
+        base: "main",
+        baseRevision: "b".repeat(40),
+        state: "OPEN" as const,
+        draft: false,
+        mergedAt: null,
+        authoritative: true,
+        stackStatus: "standalone" as const,
+        review: {
+          head,
+          authorLogin: null,
+          decision: "APPROVED" as const,
+          mergeable: "MERGEABLE" as const,
+          mergeStateStatus: "CLEAN",
+          autoMergeAllowed: allowed,
+          autoMergeEnabled: enabled,
+          requestedUsers: [],
+          requestedBots: [],
+          requestedTeams: [],
+          reviews: [],
+          threads: [],
+          comments: [],
+          checks: [],
+          complete: true,
+        },
+      }
+    },
+  }
+  let notifications = 0
+  const abort = new AbortController()
+  const dispatch = (owner: string) =>
+    deliverDueReviewActions(
+      repository,
+      () => now,
+      owner,
+      100,
+      abort.signal,
+      async () => {
+        notifications++
+        return "delivered"
+      },
+      (currentAction, lease) =>
+        autoMergeReviewAction({
+          repository,
+          controls,
+          directory: "/project",
+          action: currentAction,
+          host: leaseHost,
+          command,
+          lease,
+        }),
+    )
+  const oldOwner = dispatch("old-owner")
+  await firstRead
+  now = 100
+  const replacement = { ...action, id: "replacement-action" }
+  repository.atomic((db) => {
+    db.query("DELETE FROM runner_pr_review_actions WHERE id=?").run(action.id)
+    const current = db
+      .query<{ snapshot: string }, [string]>(
+        "SELECT snapshot FROM runner_pr_review_watches WHERE target_id=?",
+      )
+      .get(targetID)!
+    const watch = JSON.parse(current.snapshot) as { actionID: string }
+    watch.actionID = replacement.id
+    db.query("UPDATE runner_pr_review_watches SET snapshot=? WHERE target_id=?").run(
+      JSON.stringify(watch),
+      targetID,
+    )
+    db.query(
+      "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,due_at) VALUES(?,?,?,?,?)",
+    ).run(replacement.id, "/project", targetID, JSON.stringify(replacement), now)
+  })
+  await dispatch("new-owner")
+  releaseFirstRead()
+  await oldOwner
+  const storedAction = repository.read((db) =>
+    db
+      .query<{ disposition: string | null; due_at: number | null; attempts: number }, [string]>(
+        "SELECT disposition,due_at,attempts FROM runner_pr_review_actions WHERE id=?",
+      )
+      .get(replacement.id),
+  )
+  expect(calls.filter((args) => args[0] === "pr")).toHaveLength(1)
+  expect(storedAction).toEqual({ disposition: "submitted", due_at: null, attempts: 1 })
+  expect(notifications).toBe(0)
   repository.close()
   rmSync(root, { recursive: true, force: true })
 })

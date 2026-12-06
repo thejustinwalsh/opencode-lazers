@@ -399,6 +399,53 @@ test("stack merge stops before GitHub when the current review gate is pending", 
   expect(mergeCalls).toBe(0)
 })
 
+test("an expired review-action lease fences stack discovery before merge submission", async () => {
+  const fixture = stackControlFixture()
+  const taskID = fixture.targets[1]![0]
+  let armed = false
+  let expired = false
+  let mergeCalls = 0
+  const command = async (
+    _directory: string,
+    executable: "git" | "gh",
+    args: string[],
+    signal?: AbortSignal,
+  ) => {
+    if (executable === "git")
+      return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
+    if (armed && args.some((arg) => arg.includes("/stacks"))) expired = true
+    if (args.includes("merge")) mergeCalls++
+    signal?.throwIfAborted()
+    if (args.some((arg) => arg.endsWith("/stacks")))
+      return { code: 0, stdout: remoteStackDiscovery(0, 105), stderr: "" }
+    if (args.some((arg) => arg.endsWith("/stacks/102")))
+      return { code: 1, stdout: "", stderr: "HTTP 404" }
+    return { code: 0, stdout: remoteStack(0, 105), stderr: "" }
+  }
+  const controls = new StackControls(fixture.repository, "project", "/project", command)
+  await controls.call(
+    { action: "select", taskID, selection: { kind: "prefix", through: 102 } },
+    { sessionID: "session" },
+  )
+  const controller = new AbortController()
+  const lease = {
+    signal: controller.signal,
+    assertCurrent() {
+      if (expired) {
+        controller.abort(new DOMException("The review action lease expired.", "AbortError"))
+        controller.signal.throwIfAborted()
+      }
+    },
+  }
+  armed = true
+  const result = await controls.call(
+    { action: "merge", taskID, mergeMethod: "squash", authorized: true },
+    { sessionID: "runtime-review-watch", reviewActionLease: lease },
+  )
+  expect(result).toMatchObject({ status: "unavailable" })
+  expect(mergeCalls).toBe(0)
+})
+
 test("stack controls reconcile the bound task before controls and after delivery changes", async () => {
   const fixture = stackControlFixture()
   const taskID = fixture.targets[1]![0]

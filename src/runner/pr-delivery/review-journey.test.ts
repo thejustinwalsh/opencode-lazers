@@ -50,6 +50,11 @@ test("PR Watch survives restart, delivers each current action once, and closes a
   const delivered: PrReviewAction[] = []
   const wakes: number[] = []
   const retries: string[] = []
+  let interruptNextJudgment = false
+  let judgmentStarted!: () => void
+  const waitingForInterruptedJudgment = new Promise<void>((resolve) => {
+    judgmentStarted = resolve
+  })
   const host: PrDeliveryHost = {
     enrollPullRequest(input, signal) {
       return enrollPullRequest(
@@ -103,8 +108,16 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       host,
       now: () => now,
       wake: (delay) => wakes.push(delay),
-      commentJudge: async (batch) => {
+      commentJudge: async (batch, _cutoff, signal) => {
         judged.push(batch.comments)
+        if (interruptNextJudgment) {
+          interruptNextJudgment = false
+          judgmentStarted()
+          await new Promise<never>((_resolve, reject) => {
+            if (signal.aborted) reject(signal.reason)
+            else signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+          })
+        }
         return {
           model: "test/jev",
           broad: batch.comments.some((text) => text.includes("thanks")) ? 0.95 : 0.949,
@@ -593,22 +606,41 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     remote.review!.comments = [note]
     await tick(now + 90_000)
     const beforeTriage = delivered.filter((a) => a.kind === "feedback").length
-    await tick(now + 12_000)
+    interruptNextJudgment = true
+    now += 12_000
+    const interruptedTick = service.tick()
+    await waitingForInterruptedJudgment
+    await service.stop().catch(() => undefined)
+    await interruptedTick.catch(() => undefined)
+    const incompleteDecision = repository.read((db) =>
+      db
+        .query<{ decision: string; reason: string; scores: string | null }, []>(
+          "SELECT decision,reason,scores FROM runner_pr_comment_decisions ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(),
+    )
+    expect(incompleteDecision).toEqual({
+      decision: "wake",
+      reason: "interrupted",
+      scores: null,
+    })
     expect(judged).toHaveLength(1)
     expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(beforeTriage)
-    await service.stop()
     repository.close()
     repository = new TaskRepository(database, directory)
     service = start(repository)
+    now += 60_000
     await tick()
-    expect(judged).toHaveLength(1)
+    expect(judged).toHaveLength(2)
+    await tick(now)
+    expect(judged).toHaveLength(2)
     remote.review!.comments = [
       { ...note, body: "Does this also fix the Android build?", updatedAt: "2026-12-05T01:00:00Z" },
     ]
     await tick(now + 90_000)
     await tick(now + 12_000)
     expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(beforeTriage + 1)
-    expect(judged).toHaveLength(2)
+    expect(judged).toHaveLength(3)
     const decisions = repository.read((db) =>
       db
         .query(

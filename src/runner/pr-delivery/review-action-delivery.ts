@@ -1,5 +1,5 @@
 import { githubRepositoryFromRemote } from "../../projects/github-remote.ts"
-import type { PrReviewAction } from "./review-watch.ts"
+import type { PrReviewAction, PrReviewActionLease } from "./review-watch.ts"
 import { nativeSessionHasActivity, type RunnerHost, type HostSession } from "../host.ts"
 import type { RunnerStore } from "../store.ts"
 
@@ -103,18 +103,23 @@ export async function deliverReviewAction(
   runtime: ReviewActionDeliveryRuntime,
   action: PrReviewAction,
   signal: AbortSignal,
+  lease?: PrReviewActionLease,
 ): Promise<ReviewActionDeliveryResult> {
+  lease?.assertCurrent()
   signal.throwIfAborted()
   if (runtime.store.architectContactPaused()) return "retry"
   const binding = taskBinding(runtime, action.taskID, action.targetID)
   if (!binding) return "retry"
   const session = await runtime.host.session(binding.sessionID)
+  lease?.assertCurrent()
+  signal.throwIfAborted()
   if (!session || !runtime.validArchitect(session)) return "retry"
   if (
     requiresWake(action) &&
     (!shouldResume(action, session) || runtime.store.effectiveDispatchPause(binding.planID))
   )
     return "retry"
+  lease?.assertCurrent()
   signal.throwIfAborted()
   if (
     runtime.store.architectContactPaused() ||
@@ -122,12 +127,16 @@ export async function deliverReviewAction(
   )
     return "retry"
   try {
+    lease?.assertCurrent()
+    signal.throwIfAborted()
     await runtime.host.notify({
       sessionID: session.id,
       id: `msg_lazers_review_${action.id}`,
       text: notificationText(action),
       resume: shouldResume(action, session),
     })
+    lease?.assertCurrent()
+    signal.throwIfAborted()
     if (action.kind === "checkFailed") runtime.onCheckDelivered?.(action.id, session.id)
     return "delivered"
   } catch {
