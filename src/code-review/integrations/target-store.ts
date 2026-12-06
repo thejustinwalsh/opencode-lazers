@@ -1,4 +1,4 @@
-import { sameObservedPullRequest } from "./pr-identity.ts"
+import { pullRequestAddress, sameObservedPullRequest } from "./pr-identity.ts"
 import { randomUUID } from "node:crypto"
 import type { Database } from "bun:sqlite"
 import type { TaskRepository } from "../../storage.ts"
@@ -60,22 +60,6 @@ type IntegrationTargetWrite = {
   advanced?: boolean
   pullRequest?: CodeReviewIntegrationPullRequest | null
   now?: number
-}
-
-function pullRequestAddress(
-  pullRequest: CodeReviewIntegrationPullRequest,
-): { repository: string; number: number } | undefined {
-  const url = URL.parse(pullRequest.url)
-  if (!url || url.protocol !== "https:" || url.username || url.password) return undefined
-  if (url.search || url.hash) return undefined
-  const match = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)\/?$/.exec(url.pathname)
-  if (!match) return undefined
-  const number = Number(match[3])
-  if (!Number.isSafeInteger(number) || number < 1) return undefined
-  return {
-    repository: `${url.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}`,
-    number,
-  }
 }
 
 export function enrolledPullRequest(

@@ -9,6 +9,7 @@ import {
   taskAttemptCallColumns,
   taskAttemptColumns,
   taskCurrentActivityColumns,
+  taskPullRequestColumns,
   taskDetailColdColumns,
   taskDetailColumns,
   taskSearchFieldColumns,
@@ -753,6 +754,47 @@ defineSource({
     return { where: clauses.join(" AND "), params }
   },
   columns: taskCurrentActivityColumns,
+})
+
+export const taskPullRequestsSource = defineSource({
+  name: TASK_SOURCES.pullRequests,
+  table: `(SELECT m.project_directory, m.task_id, json_extract(t.pull_request_json,'$.url') AS url,
+      json_extract(d.observation_json,'$.state') AS state,
+      coalesce(json_extract(d.observation_json,'$.draft'), json_extract(w.snapshot,'$.draft')) AS draft,
+      json_extract(w.snapshot,'$.state') AS review
+    FROM code_review_integration_target_tasks m
+    JOIN code_review_integration_targets t USING(project_directory,target_id)
+    LEFT JOIN runner_pr_deliveries d ON d.project_directory=m.project_directory AND d.target_id=m.target_id
+      AND d.pull_request_url=json_extract(t.pull_request_json,'$.url') COLLATE NOCASE
+      AND json_extract(d.observation_json,'$.pullRequestNumber')=d.pull_request_number
+      AND json_extract(d.observation_json,'$.repository')=d.repository COLLATE NOCASE
+    LEFT JOIN runner_pr_review_watches w ON w.project_directory=d.project_directory AND w.target_id=d.target_id
+      AND json_extract(w.snapshot,'$.head')=d.current_head
+    WHERE t.pull_request_json IS NOT NULL) AS task_pr`,
+  tables: [
+    "code_review_integration_target_tasks",
+    "code_review_integration_targets",
+    "runner_pr_deliveries",
+    "runner_pr_review_watches",
+    "task_schedule_sessions",
+    "task_schedule_lineage",
+  ],
+  key: ["task_id"],
+  orders: { task: [{ column: "task_id", direction: "asc" }] },
+  authorize: (input: TaskCurrentActivityFilter, context) => scopedTo(input, context),
+  filter(input: TaskCurrentActivityFilter) {
+    const project = projectFilter("task_pr.project_directory", input)
+    const clauses = [project.clause, `task_pr.task_id IN (${placeholders(input.tasks)})`]
+    const params = [...project.params, ...input.tasks]
+    if (input.session !== undefined) {
+      clauses.push(
+        `EXISTS (SELECT 1 FROM task_schedule_sessions s WHERE s.task_id=task_pr.task_id AND s.lineage_key=${LINEAGE_KEY_SQL})`,
+      )
+      params.push(input.session, input.session)
+    }
+    return { where: clauses.join(" AND "), params }
+  },
+  columns: taskPullRequestColumns,
 })
 
 /** The search fields of a page's tasks, so a search hit shows where it matched. Server-side only. */

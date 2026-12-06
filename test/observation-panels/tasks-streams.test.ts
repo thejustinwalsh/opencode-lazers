@@ -7,6 +7,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Database } from "bun:sqlite"
+import { CodeReviewIntegrationTargetStore } from "../../src/code-review/integrations/target-store.ts"
+import { installPrDelivery, PrDeliveryStore } from "../../src/runner/pr-delivery/store.ts"
 import { validProposal } from "../proposal.ts"
 import { meterRepository } from "../../src/runner/read-meter.fixture.ts"
 import { Streams } from "../../src/streams/contract.ts"
@@ -128,6 +130,8 @@ beforeAll(async () => {
   reads = { runner: new RunnerStore(repository) }
   // The project core's host fold installs the session table the current activity joins.
   ensureHostSessionStateSchema(repository)
+  new CodeReviewIntegrationTargetStore(repository)
+  installPrDelivery(repository)
   // One plan whose second step waits on the first, and the third on both.
   plan("Chain", ["one", "two", "three"], "queued", [
     ["one", "two"],
@@ -239,7 +243,7 @@ function loadHost() {
         emptyOutDir: true,
         minify: false,
         lib: { entry, formats: ["es"], fileName: "tasks-streams-dom-test" },
-        rolldownOptions: { output: { codeSplitting: false } },
+        rolldownOptions: { external: ["electron"], output: { codeSplitting: false } },
       },
     })
     return (await import(
@@ -373,6 +377,7 @@ async function mountPanel(dom: Window, options: Options) {
     },
   })
   const opens: { source: string; filter: Record<string, unknown>; window: number }[] = []
+  const externalURLs: string[] = []
   const slides: Array<{ stream: string; delta: number }> = []
   /** Live streams by id; the detail and activity reads open and close one-shot windows. */
   const live = new Map<string, string>()
@@ -480,7 +485,8 @@ async function mountPanel(dom: Window, options: Options) {
     // As the host serves them: declared global stores, and session stores through public storage.
     stores: { taskStateDefaults: defaultsStore },
     storage: {
-      store: (key: string, options: { scope: { session: { id: string } } }) => {
+      store: (key: string, options: { initial?: unknown; scope?: { session: { id: string } } }) => {
+        if (!options.scope) return host.createReactiveStore(options.initial)
         expect(options.scope.session.id).toBe(session.id)
         return key === "taskView" ? taskStore : host.createReactiveStore({ projects: {} })
       },
@@ -490,7 +496,7 @@ async function mountPanel(dom: Window, options: Options) {
       open: (session: { server: string; id: string }, options: { focus: boolean }) =>
         tabOpens.push({ session, focus: options.focus }),
     },
-    system: { copy: async () => {} },
+    system: { copy: async () => {}, openExternal: (url: string) => externalURLs.push(url) },
     servers: { get: () => ({ connected: true, client }) },
   }
   const disposeSetup = host.setupGui(host.gui, context) as () => void
@@ -563,6 +569,7 @@ async function mountPanel(dom: Window, options: Options) {
     opens,
     slides,
     rpcDirectories,
+    externalURLs,
     detailReads,
     tabOpens,
     taskStore,
@@ -649,6 +656,88 @@ test("the first window renders in the stored order, with one start-of-list state
     expect(
       h.opens.filter((open) => open.source === "tasks.schedule" && open.window > 1),
     ).toHaveLength(1)
+  })
+})
+
+test("a collapsed task opens its own PR in the system browser and follows GitHub observations", async () => {
+  await withPanel(async (h) => {
+    const taskID = ids["R2 only"]!
+    const link = () => h.row(taskID)?.querySelector<HTMLAnchorElement>(".lazers-tasks-row-pr")
+    await until(() => !!h.row(taskID))
+    expect(link()).toBeNull()
+    const repo = "github.com/acme/tools"
+    const url = `https://${repo}/pull/52`
+    const head = "a".repeat(40)
+    const branch = "feature"
+    const targetStore = new CodeReviewIntegrationTargetStore(repository)
+    const { target } = repository.atomic((db) =>
+      targetStore.createOrExtendIn(db, {
+        taskIDs: [taskID],
+        projectID: "global",
+        branch,
+        baseBranch: "main",
+        baseRevision: head,
+        currentHead: head,
+        expectedHead: head,
+        remote: "github",
+        repository: repo,
+        landingTaskID: taskID,
+        pullRequest: { id: "PR52", number: 52, url, title: null },
+      }),
+    )
+    const waitFor = (state: string) => until(() => link()?.dataset.status === state)
+    await waitFor("Attached")
+    expect(link()!.nextElementSibling?.closest(".lazers-tasks-row-signals")).toBeTruthy()
+    expect(link()!.getAttribute("aria-label")).toContain("PR #52")
+    const selected = h.row(taskID)!.getAttribute("aria-selected")
+    link()!.click()
+    expect(h.externalURLs).toEqual([url])
+    expect(h.row(taskID)!.getAttribute("aria-selected")).toBe(selected)
+    expect(h.row(ids["R1 only"]!)!.querySelector(".lazers-tasks-row-pr")).toBeNull()
+    const store = new PrDeliveryStore(repository)
+    store.bind({
+      projectDirectory: PROJECT,
+      taskID,
+      targetID: target.id,
+      remote: "github",
+      repository: repo,
+      pullRequestID: "PR52",
+      pullRequestNumber: 52,
+      pullRequestURL: url,
+      branch,
+      baseBranch: "main",
+      baseRevision: head,
+      reviewedHead: head,
+    })
+    const observe = (state: "OPEN" | "CLOSED" | "MERGED", draft = false, revision = head) =>
+      store.observe(PROJECT, target.id, {
+        repository: repo,
+        pullRequestNumber: 52,
+        branch,
+        head: revision,
+        base: "main",
+        state,
+        draft,
+        mergedAt: state === "MERGED" ? "2026-10-31T00:00:00Z" : null,
+      })
+    observe("OPEN", true)
+    await waitFor("Draft")
+    observe("OPEN")
+    await waitFor("Open")
+    repository.atomic((db) =>
+      db
+        .query(
+          "INSERT INTO runner_pr_review_watches(project_directory,target_id,snapshot) VALUES(?,?,?)",
+        )
+        .run(PROJECT, target.id, JSON.stringify({ head, state: "checkFailed" })),
+    )
+    await waitFor("Checks failed")
+    observe("OPEN", false, "b".repeat(40))
+    await waitFor("Open")
+    observe("CLOSED")
+    await waitFor("Closed")
+    observe("MERGED")
+    await waitFor("Merged")
   })
 })
 
