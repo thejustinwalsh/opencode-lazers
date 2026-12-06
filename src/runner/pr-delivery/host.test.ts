@@ -273,6 +273,7 @@ test("reruns only the failed Actions job while its original head is still on the
   let prHead = head
   let status = "in_progress"
   let attempt = 1
+  let jobStatus = "in_progress"
   const posts: string[] = []
   const host = githubPrDeliveryHost(async (_directory, _executable, args) => {
     const path = args.at(-1)!
@@ -285,13 +286,12 @@ test("reruns only the failed Actions job while its original head is still on the
         head_sha: head,
         head_repository: { full_name: "acme/project" },
       }
-    else if (path.endsWith("/actions/jobs/31"))
+    else if (args.some((arg) => arg.endsWith("/actions/runs/12/attempts/1/jobs?per_page=100")))
       result = {
+        id: "31",
         name: "build",
-        run_id: 12,
-        run_attempt: 1,
-        status: "completed",
-        conclusion: "failure",
+        status: jobStatus,
+        conclusion: jobStatus === "completed" ? "failure" : null,
       }
     else if (path.endsWith("/pulls/21"))
       result = { state: "open", head: { sha: prHead, repo: { full_name: "acme/project" } } }
@@ -306,11 +306,13 @@ test("reruns only the failed Actions job while its original head is still on the
     )
   expect(await retry()).toBe("workflow-active")
   status = "completed"
+  expect(await retry()).toBe("workflow-active")
+  jobStatus = "completed"
   await retry()
   prHead = oid("b")
   await expect(retry()).rejects.toThrow("bound PR changed")
   prHead = head
   attempt = 2
-  await expect(retry()).rejects.toThrow("job changed")
+  await expect(retry()).rejects.toThrow("already on attempt 2")
   expect(posts).toEqual(["repos/acme/project/actions/jobs/31/rerun"])
 })

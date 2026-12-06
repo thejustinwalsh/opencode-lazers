@@ -216,22 +216,29 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         )
       if (!run.status) throw new Error("GitHub did not return the workflow status.")
       if (run.status !== "completed") return "workflow-active"
-      const current = (await api(`actions/jobs/${job.jobID}`)) as {
-        run_id: number
-        run_attempt?: number
-        name: string
-        status: string
-        conclusion: string
-      }
-      if (
-        run.run_attempt !== 1 ||
-        String(current.run_id) !== job.runID ||
-        (current.run_attempt ?? run.run_attempt) !== 1 ||
-        current.name !== job.name ||
-        current.status !== "completed" ||
-        !["failure", "timed_out"].includes(current.conclusion)
-      )
-        throw new Error("The test job changed before retry.")
+      if (run.run_attempt !== 1)
+        throw new Error(`Workflow ${job.runID} is already on attempt ${run.run_attempt}.`)
+      const current = (await readJSON(
+        command,
+        input,
+        [
+          "api",
+          "--hostname",
+          host,
+          "--paginate",
+          `repos/${path}/actions/runs/${job.runID}/attempts/1/jobs?per_page=100`,
+          "--jq",
+          `.jobs[] | select((.id | tostring) == ${JSON.stringify(job.jobID)}) | {id: (.id | tostring), name, status, conclusion}`,
+        ],
+        signal,
+      )) as { id: string; name: string; status: string; conclusion: string | null }
+      if (current.id !== job.jobID || current.name !== job.name)
+        throw new Error(
+          `GitHub did not list ${job.name} (job ${job.jobID}) in attempt 1 of workflow ${job.runID}.`,
+        )
+      if (current.status !== "completed" || current.conclusion === null) return "workflow-active"
+      if (!["failure", "timed_out"].includes(current.conclusion))
+        throw new Error(`GitHub reports ${job.name} finished with ${current.conclusion}.`)
       const pr = (await api(`pulls/${input.pullRequestNumber}`)) as {
         state: string
         head: { sha: string; repo?: { full_name: string } }
