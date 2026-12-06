@@ -6,7 +6,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import { Cause, Effect, Exit } from "effect"
-import { firstAttemptID, makeFixture } from "./test-fixture.ts"
+import { firstAttemptID, secondAttemptID, makeFixture } from "./test-fixture.ts"
 import { ProgressRecorder } from "./recorder.ts"
 import { TaskRepository } from "../storage.ts"
 import { RunnerStore } from "../runner/store.ts"
@@ -20,14 +20,19 @@ test("all observed agents retain canonical failures with truthful optional assig
   const fixture = makeFixture()
   try {
     const recorder = new ProgressRecorder(fixture.store, "project")
+    fixture.store.atomic((db) =>
+      db
+        .query("UPDATE runner_attempts SET policy=json_set(policy,'$.agent','auditor') WHERE id=?")
+        .run(secondAttemptID),
+    )
     const before = Date.now()
     for (const [agent, sessionID] of [
-      ["lazers-implementor", "ses-failed"],
+      ["implementor", "ses-failed"],
       ["auditor", "ses-accepted"],
       ["architect", "ses-architect"],
       ["researcher", "ses-research"],
       ["build", "ses-build"],
-      ["lazers-implementor", "ses-unassigned"],
+      ["implementor", "ses-unassigned"],
     ] as const) {
       const observed = call(agent, sessionID)
       recorder.recordToolBefore(observed)
