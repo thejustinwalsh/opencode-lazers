@@ -272,9 +272,6 @@ export default Plugin.define({
           await ensureSetupPointer(ctx.session, repository, prompt.sessionID).catch(() => false)
         }),
       )
-      yield* sectionEffect("setup:TaskReads", () =>
-        registerTaskReads(ctx, repository, runtime).pipe(Effect.orDie),
-      )
       yield* sectionEffect("setup:Streams", () =>
         registerStreams(ctx, {
           databasePath: repository.path,
@@ -343,6 +340,9 @@ export default Plugin.define({
           () => core.wake(),
           (sessionID) => runtime.checkIdleSubmission(sessionID),
         ),
+      )
+      yield* sectionEffect("setup:TaskReads", () =>
+        registerTaskReads(ctx, repository, runtime).pipe(Effect.orDie),
       )
       yield* ctx.skill.transform((editor) => {
         editor.add(
