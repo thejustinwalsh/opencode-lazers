@@ -360,6 +360,15 @@ test("one feature repairs a failed check, survives audit restart and lands on it
         const auditor = review()!.session_id
         await lifecycle.restart()
         await client.agent.list({ location })
+        for (const call of [
+          "audit-packet",
+          "request-changes",
+          "revised-packet",
+          "reaudit-packet",
+          "land-feature",
+        ]) {
+          await waitFor(() => completed(call), call)
+        }
         const blockedNotice = await waitFor(
           () =>
             db
@@ -522,6 +531,7 @@ test("one feature repairs a failed check, survives audit restart and lands on it
               )
               .all(),
             phases: db.query("SELECT * FROM fixture_phases").all(),
+            failure: String(error),
           }),
           { cause: error },
         )
