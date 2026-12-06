@@ -26,7 +26,7 @@ import {
   type MaintenanceReaders,
 } from "../src/verification/maintenance/preflight.ts"
 
-const artifact = "e6a58ea5b1c1c0fd687983d257f48a2cf48e7f55"
+const artifact = "a".repeat(40)
 const planID = "11111111-1111-4111-8111-111111111111"
 const taskID = "22222222-2222-4222-8222-222222222222"
 const attemptID = "33333333-3333-4333-8333-333333333333"
@@ -68,7 +68,21 @@ const productionEnvironmentIdentity = (() => {
 
 type Fixture = { request: MaintenanceRequest; inspection: MaintenanceInspection }
 
-function fixture(): Fixture {
+function fixture(candidateArtifact = artifact): Fixture {
+  const candidateReceiptPath = `/runtime/receipts/${attemptID}/runner-${candidateArtifact}.json`
+  const candidatePayload = {
+    ...effectPayload,
+    artifact: candidateArtifact,
+    identity: candidateArtifact,
+    receiptPath: candidateReceiptPath,
+  }
+  const candidateEffectID = fingerprint({
+    planID,
+    taskID,
+    attemptID,
+    kind: effectKind,
+    payload: candidatePayload,
+  })
   const binding: MaintenanceRequest["binding"] = {
     projectID: "project-lz72",
     projectDirectory,
@@ -82,16 +96,16 @@ function fixture(): Fixture {
     attemptNumber: 1,
     attemptSessionID: "worker-session",
     attemptMessageID: "assigned-message",
-    effectID,
+    effectID: candidateEffectID,
     effectKind,
     effectState: "uncertain",
-    artifact,
+    artifact: candidateArtifact,
     workspace,
     checkID: "runner",
     command,
     timeoutMs: 120_000,
-    inputIdentity: artifact,
-    receiptPath,
+    inputIdentity: candidateArtifact,
+    receiptPath: candidateReceiptPath,
   }
   return {
     request: {
@@ -116,7 +130,7 @@ function fixture(): Fixture {
         revision: binding.taskRevision,
         nodeVersion: binding.nodeVersion,
         state: "running",
-        artifact,
+        artifact: candidateArtifact,
       },
       attempts: [
         {
@@ -127,24 +141,24 @@ function fixture(): Fixture {
           sessionID: binding.attemptSessionID,
           messageID: binding.attemptMessageID,
           workspace,
-          artifact,
+          artifact: candidateArtifact,
           state: "verifying",
         },
       ],
       effects: [
         {
           ordinal: 1,
-          id: effectID,
+          id: candidateEffectID,
           planID,
           taskID,
           attemptID,
           kind: effectKind,
           state: "uncertain",
-          payload: JSON.stringify(effectPayload),
+          payload: JSON.stringify(candidatePayload),
           receipt: null,
         },
       ],
-      candidate: { workspace, head: artifact, clean: true, unmerged: false },
+      candidate: { workspace, head: candidateArtifact, clean: true, unmerged: false },
       receipt: { status: "missing" },
       claims: { ready: true, containmentProven: true, executionPermitted: true },
     },
@@ -863,22 +877,31 @@ function byteManifest(directory: string): string[] {
   return rows
 }
 
-function createE6Fixture(root: string): string {
-  const source = realpathSync(resolve(new URL("../", import.meta.url).pathname))
-  const worktree = join(root, "candidate")
-  git(root, ["clone", "--quiet", "--shared", "--no-checkout", source, worktree])
-  // Exercise the real captured commit without materializing unrelated product artifacts.
-  git(worktree, ["sparse-checkout", "set", "--no-cone", "/src/task.ts"])
-  git(root, ["-C", worktree, "checkout", "--quiet", "--detach", artifact])
-  return worktree
+function createCandidate(root: string) {
+  const directory = join(root, "candidate")
+  git(root, ["init", "--quiet", directory])
+  writeFileSync(join(directory, "candidate.txt"), "maintenance preflight candidate\n")
+  git(directory, ["add", "candidate.txt"])
+  git(directory, [
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "--quiet",
+    "-m",
+    "Create candidate fixture",
+  ])
+  return { directory, head: git(directory, ["rev-parse", "HEAD"]).trim() }
 }
 
 test("spawned offline CLI accepts production bindings and leaves candidate and receipts unchanged", () => {
   const root = mkdtempSync(join(tmpdir(), "lazers-maintenance-preflight-"))
   try {
-    const candidate = createE6Fixture(root)
-    expect(readFileSync(join(candidate, "src/task.ts"), "utf8").length).toBeGreaterThan(0)
-    const fixtureData = fixture()
+    const { directory: candidate, head } = createCandidate(root)
+    const fixtureData = fixture(head)
     const projectPath = realpathSync(dirname(candidate))
     const workspacePath = realpathSync(candidate)
     const marker = join(root, "must-not-run")
@@ -891,7 +914,7 @@ test("spawned offline CLI accepts production bindings and leaves candidate and r
       "runtime",
       "receipts",
       attemptID,
-      `runner-${artifact}.json`,
+      `runner-${head}.json`,
     )
     const effect = fixtureData.inspection.effects[0]!
     const payload = JSON.parse(effect.payload) as { check: Record<string, unknown> } & Record<
@@ -912,7 +935,12 @@ test("spawned offline CLI accepts production bindings and leaves candidate and r
     const requestFile = join(root, "request.json")
     const inspectionFile = join(root, "inspection.json")
     const receiptFile = fixtureData.request.binding.receiptPath
-    const actualReceipt = receiptSnapshot({ command: checkCommand, cwd: workspacePath })
+    const actualReceipt = receiptSnapshot({
+      command: checkCommand,
+      cwd: workspacePath,
+      artifact: head,
+      inputIdentity: head,
+    })
     fixtureData.inspection.receipt = { status: "present", receipt: actualReceipt }
     mkdirSync(dirname(receiptFile), { recursive: true, mode: 0o700 })
     writeFileSync(requestFile, JSON.stringify(fixtureData.request), { mode: 0o600 })
@@ -965,7 +993,7 @@ test("spawned offline CLI accepts production bindings and leaves candidate and r
       containment: "unproven",
       executionPermitted: false,
       suppliedSnapshot: { bindingMatched: true, claimsIgnored: true },
-      candidate: { source: "revalidated", status: "matches", head: artifact, clean: true },
+      candidate: { source: "revalidated", status: "matches", head, clean: true },
       receipt: { source: "revalidated", status: "matches" },
     })
     expect(result.handoff.binding).toEqual(fixtureData.request.binding)
