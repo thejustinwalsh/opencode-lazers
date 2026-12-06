@@ -1841,7 +1841,7 @@ test("a native shell result continues only the current assignment and requires i
     inputID: restart.id,
     restartInputs: [userShell.id],
   })
-  messages.splice(-2, 1, { id: "msg_unrelated", type: "user" })
+  messages.splice(messages.indexOf(userShell), 1, { id: "msg_unrelated", type: "user" })
   expect(await host.completionInput!("ses_worker", "msg_report")).toEqual({
     inputID: restart.id,
     restartInputs: ["msg_unrelated"],
