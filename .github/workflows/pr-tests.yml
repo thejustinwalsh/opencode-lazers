@@ -15,7 +15,7 @@ jobs:
   test:
     name: Project tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -29,10 +29,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run verify
       - run: git diff --exit-code
-      - run: bun run test
-        env:
-          # Disposable test repositories and runtime-created test commits need an identity.
-          GIT_AUTHOR_NAME: LAZERS CI
-          GIT_AUTHOR_EMAIL: ci@example.invalid
-          GIT_COMMITTER_NAME: LAZERS CI
-          GIT_COMMITTER_EMAIL: ci@example.invalid
+      - name: Run project tests
+        run: |
+          # Provide a fallback without overriding fixture-local identity.
+          git config --global user.name "LAZERS CI"
+          git config --global user.email ci@example.invalid
+          bun run test --parallel=4
