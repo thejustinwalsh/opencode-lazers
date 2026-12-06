@@ -55,7 +55,7 @@ export const StackControlInput = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("hold"),
     taskID: z.uuid(),
-    reason: z.string().trim().min(1).max(500),
+    reason: z.string().trim().min(1),
     confirmedMergeFailed: z
       .literal(true)
       .optional()

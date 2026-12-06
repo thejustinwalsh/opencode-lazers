@@ -58,7 +58,7 @@ export const PlanDraftInput = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("abandon"),
     planningID: z.uuid(),
-    reason: z.string().trim().min(1).max(500),
+    reason: z.string().trim().min(1),
   }),
   z.strictObject({
     action: z.literal("guide"),
@@ -568,7 +568,7 @@ export const ResolveInput = z.strictObject({
         z.strictObject({ findingID: z.string(), outcome: z.literal("to-owner") }),
       ]),
     )
-    .max(500)
+
     .default([]),
   questions: z
     .array(
@@ -600,7 +600,7 @@ export const ResolveInput = z.strictObject({
         }),
       ]),
     )
-    .max(500)
+
     .default([]),
 })
 export type ResolveInput = z.infer<typeof ResolveInput>

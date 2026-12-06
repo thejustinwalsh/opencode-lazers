@@ -6,10 +6,6 @@ import { contextOf, errorsOf, needsRepair, warningsOf } from "./audit-findings.t
  * the `lz-fallow-audit` summary all come from here. It reads typed fields only.
  */
 
-const REPAIR_LIMIT = 4000
-const CONTEXT_SHOWN = 5
-const WAIVER_KINDS = 3
-
 function location(finding: FallowFinding): string {
   return finding.endLine
     ? `${finding.file}:${finding.line}-${finding.endLine}`
@@ -27,22 +23,17 @@ export function findingLine(finding: FallowFinding): string {
   return `${finding.rule} ${location(finding)}${symbol} ${finding.message}${exemption}${estimated}${waived}`
 }
 
-function numbered(findings: readonly FallowFinding[], start: number, room: number) {
-  const lines: string[] = []
-  let used = 0
-  for (const [index, finding] of findings.entries()) {
-    const line = `${start + index}. ${findingLine(finding)}${finding.suggestion ? `\n   ${finding.suggestion}` : ""}`
-    if (used + line.length > room) break
-    lines.push(line)
-    used += line.length + 1
-  }
-  return { lines, hidden: findings.length - lines.length }
+function numbered(findings: readonly FallowFinding[], start: number) {
+  return findings.map(
+    (finding, index) =>
+      `${start + index}. ${findingLine(finding)}${finding.suggestion ? `\n   ${finding.suggestion}` : ""}`,
+  )
 }
 
 function waiver(findings: readonly FallowFinding[]): string {
   const comments = [...new Set(findings.flatMap((f) => (f.suppress ? [f.suppress.comment] : [])))]
   if (comments.length === 0) return ""
-  const shown = comments.slice(0, WAIVER_KINDS).map((comment) => `\`${comment} -- <reason>\``)
+  const shown = comments.map((comment) => `\`${comment} -- <reason>\``)
   const ahead = [
     ...new Set(
       findings.flatMap((f) => (f.class === "dead-code" && f.suppress ? [f.suppress.comment] : [])),
@@ -51,7 +42,6 @@ function waiver(findings: readonly FallowFinding[]): string {
   // Code added deliberately ahead of the task that will use it carries the comment, naming that task.
   const aheadText = ahead.length
     ? ` Code you add deliberately ahead of the task that will use it takes the comment with the consumer named: ${ahead
-        .slice(0, WAIVER_KINDS)
         .map((comment) => `\`${comment} -- consumed by <task reference>\``)
         .join(" or ")}; the Architect reads every such reason.`
     : ""
@@ -86,53 +76,53 @@ export function renderRepair(pkg: FallowPackage): string {
   ]
     .filter(Boolean)
     .join(" ")
-  const room = REPAIR_LIMIT - 1200
   const out = [summaryLine(pkg)]
-  const share = Math.max(600, Math.floor(room / (warnings.length ? 2 : 1)))
   if (errors.length) {
-    const { lines, hidden } = numbered(errors, 1, share)
-    out.push("Errors, fix these:", ...lines)
-    if (hidden) out.push(`...and ${hidden} more errors; run lz-fallow-audit for the list.`)
+    out.push("Errors, fix these:")
+    for (const line of numbered(errors, 1)) out.push(line)
   }
   if (warnings.length) {
-    const { lines, hidden } = numbered(warnings, errors.length + 1, share)
-    out.push("Warnings, consider fixing: fix each, or say in one line why you leave it:", ...lines)
-    if (hidden) out.push(`...and ${hidden} more warnings; run lz-fallow-audit for the list.`)
+    out.push("Warnings, consider fixing: fix each, or say in one line why you leave it:")
+    for (const line of numbered(warnings, errors.length + 1)) out.push(line)
   }
   if (context.length) {
     out.push(
       `Context, not introduced by this task (${pkg.summary.inherited} in the touched files; do not fix unless you must):`,
-      ...context.slice(0, CONTEXT_SHOWN).map((f) => `- ${findingLine(f)}`),
     )
+    for (const finding of context) out.push(`- ${findingLine(finding)}`)
   }
   out.push(...notChecked(pkg), closing)
-  return out.join("\n").slice(0, REPAIR_LIMIT)
+  return out.join("\n")
 }
-
-const NOTICE_LIMIT = 10
 
 /** What the Architect reads about an accepted task: what remained, and what the repair did. */
 export function renderNotice(
   pkg: FallowPackage,
   dispositions: readonly FallowDisposition[] | undefined,
+  attribution?: (finding: FallowFinding) => string,
 ): string {
   const lines = [summaryLine(pkg)]
-  const live = [...errorsOf(pkg), ...warningsOf(pkg)]
-  if (live.length)
+  for (const finding of [...errorsOf(pkg), ...warningsOf(pkg), ...contextOf(pkg)]) {
+    const inherited = finding.attribution === "inherited" ? "inherited " : ""
     lines.push(
-      ...live.slice(0, NOTICE_LIMIT).map((f) => `- ${f.severity} ${findingLine(f)}`),
-      ...(live.length > NOTICE_LIMIT ? [`- ...and ${live.length - NOTICE_LIMIT} more`] : []),
+      `- ${inherited}${finding.severity} ${findingLine(finding)}${attribution?.(finding) ?? ""}`,
     )
+    if (finding.suggestion) lines.push(`  ${finding.suggestion}`)
+  }
   if (dispositions?.length) {
     const count = (d: FallowDisposition["disposition"]) =>
       dispositions.filter((x) => x.disposition === d).length
     lines.push(
       `After the repair: ${count("fixed")} fixed, ${count("remaining")} remaining, ${count("suppressed")} suppressed.`,
     )
-    for (const d of dispositions.filter((x) => x.disposition !== "fixed").slice(0, NOTICE_LIMIT))
+    for (const d of dispositions)
       lines.push(
         `- ${d.severity} ${d.findingID}: ${d.disposition}${
-          d.reason ? `, reason: ${d.reason}` : d.severity === "warn" ? ", no reason stated" : ""
+          d.reason
+            ? `, reason: ${d.reason}`
+            : d.severity === "warn" && d.disposition !== "fixed"
+              ? ", no reason stated"
+              : ""
         }`,
       )
   }

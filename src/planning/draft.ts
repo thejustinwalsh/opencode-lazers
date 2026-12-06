@@ -33,7 +33,7 @@ export const PlanningBody = z
     title: z.string().trim().min(1).max(120),
     /** The ask as understood. */
     ask: z.string().trim().min(1),
-    assumptions: z.array(line).max(50).default([]),
+    assumptions: z.array(line).default([]),
     openDecisions: z
       .array(
         z.strictObject({
@@ -43,7 +43,6 @@ export const PlanningBody = z
           answer: line.optional(),
         }),
       )
-      .max(50)
       .default([]),
     /** The plan-level fields `lz-submit-plan` takes. */
     plan: z.strictObject({

@@ -600,7 +600,7 @@ export class RecoveryBundles {
       )
     } catch (error) {
       // One task's unreadable record must not keep the other items from the Architect.
-      return [`Recovery facts could not be read: ${String(error).slice(0, 300)}`]
+      return [`Recovery facts could not be read: ${String(error)}`]
     }
   }
 

@@ -33,8 +33,6 @@ export type ClassifyContext = {
 const DEFAULT_MAX_CRAP = 30
 export { DEFAULT_MAX_CRAP }
 /** Inherited findings kept as context in the package; the summary counts every one. */
-const INHERITED_LIMIT = 25
-
 type Action = { type: string; comment?: string }
 function suppressionOf(actions: readonly Action[] | undefined): FallowFinding["suppress"] {
   const comment = actions?.find((a) => a.type === "suppress-line")?.comment
@@ -621,7 +619,7 @@ function notChecked(report: EngineAudit): FallowPackage["config"]["classesNotChe
 
 /**
  * The typed package of one audit: every finding the engine reported for the change, introduced
- * and worsened ones first, inherited ones as context (at most 25; the summary counts all).
+ * and worsened ones first, inherited ones as context.
  */
 export function buildPackage(report: EngineAudit, context: ClassifyContext): FallowPackage {
   const worsenedMode = report.attribution.worsened
@@ -649,7 +647,7 @@ export function buildPackage(report: EngineAudit, context: ClassifyContext): Fal
     ...((context.head ?? report.head_sha) ? { head: context.head ?? report.head_sha } : {}),
     config: context.config,
     thresholds: context.thresholds,
-    findings: [...live, ...inherited.slice(0, INHERITED_LIMIT)],
+    findings: [...live, ...inherited],
     summary: {
       errors: live.filter((f) => f.severity === "error").length,
       warnings: live.filter((f) => f.severity === "warn").length,

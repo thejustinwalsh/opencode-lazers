@@ -524,7 +524,7 @@ export async function artifactDrift(
 
 export class ArtifactScopeViolation extends Error {
   constructor(readonly paths: string[]) {
-    super(`Out-of-scope changes to protected paths: ${paths.slice(0, 20).join(", ")}`)
+    super(`Out-of-scope changes to protected paths: ${paths.join(", ")}`)
   }
 }
 

@@ -520,7 +520,7 @@ export class TakeoverExecution {
       })
     } catch (error) {
       // Delivery is unknown; the notice is never resent. The window still bounds the wait.
-      noticeError = String(error).slice(0, 500)
+      noticeError = String(error)
     }
     this.move(
       this.row(row.id)!,
