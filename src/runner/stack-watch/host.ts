@@ -72,6 +72,7 @@ export type StackLinkInput = StackWatchInput & {
 
 export type StackMergeInput = StackWatchInput & {
   beforeSubmit?: () => void
+  signal?: AbortSignal
   stackNumber: number
   expectedTrunk?: string
   targetPullRequest?: number
@@ -299,14 +300,16 @@ async function assertNoStackNumberCollision(
   repository: string,
   number: number,
   command: StackHostCommand,
+  signal?: AbortSignal,
 ): Promise<void> {
   const { host, path } = githubRepositoryPath(repository)
-  const result = await command(input.directory, "gh", [
-    "api",
-    "--hostname",
-    host,
-    `repos/${path}/stacks/${number}`,
-  ])
+  const result = await command(
+    input.directory,
+    "gh",
+    ["api", "--hostname", host, `repos/${path}/stacks/${number}`],
+    signal,
+  )
+  signal?.throwIfAborted()
   if (result.code === 0) fail(`Pull request #${number} is also stack #${number}`)
   if (!/\bHTTP 404\b/i.test(result.stderr))
     fail("Cannot disambiguate the numeric parent from an existing GitHub stack")
@@ -546,10 +549,13 @@ export async function mergeStack(
 ): Promise<StackSnapshot | undefined> {
   const run = command ?? boundDefaultCommand(input.repository)
   const expected = { ...input.expected, stackNumber: input.stackNumber }
+  input.signal?.throwIfAborted()
   const before = await observeStack(
     { ...input, expected: { ...expected, members: undefined } },
     run,
+    input.signal,
   )
+  input.signal?.throwIfAborted()
   if (before.status !== "observed") fail(before.reason)
   if (input.expectedTrunk !== undefined && before.snapshot.trunk !== input.expectedTrunk)
     fail(
@@ -599,18 +605,31 @@ export async function mergeStack(
       fail("The requested merge span contains a pull request retargeted outside the stack")
     previousOpenBranch = member.branch
   }
-  await assertNoStackNumberCollision(input, before.snapshot.repository, targetMember.number, run)
+  await assertNoStackNumberCollision(
+    input,
+    before.snapshot.repository,
+    targetMember.number,
+    run,
+    input.signal,
+  )
+  input.signal?.throwIfAborted()
   const targetArg = String(targetMember.number)
   input.beforeSubmit?.()
-  const result = await run(input.directory, "gh", [
-    "stack",
-    "merge",
-    targetArg,
-    "--yes",
-    `--${input.mergeMethod}`,
-  ])
+  input.signal?.throwIfAborted()
+  const result = await run(
+    input.directory,
+    "gh",
+    ["stack", "merge", targetArg, "--yes", `--${input.mergeMethod}`],
+    input.signal,
+  )
+  input.signal?.throwIfAborted()
   if (result.code !== 0) fail(result.stderr || "gh stack merge failed")
-  const after = await observeStack({ ...input, expected: { stackNumber: input.stackNumber } }, run)
+  const after = await observeStack(
+    { ...input, expected: { stackNumber: input.stackNumber } },
+    run,
+    input.signal,
+  )
+  input.signal?.throwIfAborted()
   if (after.status === "unavailable") {
     fail("Merge was submitted but GitHub confirmation failed; do not retry automatically")
   }

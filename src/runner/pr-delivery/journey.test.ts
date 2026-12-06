@@ -172,6 +172,15 @@ test("a task follows its PR across an external split, a closed window of polling
     now += 24 * 60 * 60 * 1000
     expect(await service.tick()).toBe(0)
     expect(reads).toBe(settledReads)
+    const interrupted = Promise.withResolvers<PrDeliveryObservation>()
+    intercepted = interrupted.promise
+    const controller = new AbortController()
+    const cancelledRead = service.reconcileTaskPR(targetID, controller.signal)
+    controller.abort(new DOMException("Review action lease expired.", "AbortError"))
+    await expect(cancelledRead).rejects.toThrow("Review action lease expired.")
+    interrupted.resolve(remote)
+    await service.stop()
+    expect(current()).toMatchObject({ state: "merged", reason: null })
   } finally {
     await service.stop()
     repo.close()

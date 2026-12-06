@@ -7,6 +7,7 @@ import {
   observeReviewWatchIn,
   readReviewWatchIn,
   type PrReviewAction,
+  type PrReviewActionLease,
   type ReviewPolicy,
 } from "./review-watch.ts"
 import type { CommentJudge } from "./comment-triage.ts"
@@ -47,8 +48,12 @@ export type PrDeliveryServiceOptions = {
   deliverReviewAction?: (
     action: PrReviewAction,
     signal: AbortSignal,
+    lease: PrReviewActionLease,
   ) => Promise<"delivered" | "retry">
-  onReviewAction?: (action: PrReviewAction) => Promise<"submitted" | "manual" | "retry" | void>
+  onReviewAction?: (
+    action: PrReviewAction,
+    lease: PrReviewActionLease,
+  ) => Promise<"submitted" | "manual" | "retry" | void>
   cleanWorkspace?: (now: number) => Promise<void>
   verifyRewrite?: (
     row: PrDeliveryRow,
@@ -58,6 +63,29 @@ export type PrDeliveryServiceOptions = {
   ) => Promise<void>
   owner?: string
   onObserved?: (before: PrDeliveryRow, after: PrDeliveryRow) => void
+}
+
+function waitForSignal<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return operation
+  signal.throwIfAborted()
+  return new Promise<T>((resolve, reject) => {
+    const aborted = () => {
+      cleanup()
+      reject(signal.reason)
+    }
+    const cleanup = () => signal.removeEventListener("abort", aborted)
+    signal.addEventListener("abort", aborted, { once: true })
+    operation.then(
+      (value) => {
+        cleanup()
+        resolve(value)
+      },
+      (error: unknown) => {
+        cleanup()
+        reject(error)
+      },
+    )
+  })
 }
 
 export class PrDeliveryService {
@@ -89,27 +117,31 @@ export class PrDeliveryService {
     this.options.commentJudge = judge
   }
 
-  async reconcileTaskPR(targetID: string): Promise<PrDeliveryRow> {
+  async reconcileTaskPR(targetID: string, signal?: AbortSignal): Promise<PrDeliveryRow> {
     if (this.stopped) throw new Error("PR delivery reconciliation is stopped")
+    signal?.throwIfAborted()
     const active = this.inFlightTargets.get(targetID)
-    if (active) return active
-    const operation = this.reconcileTaskPROnce(targetID)
+    if (active) return waitForSignal(active, signal)
+    const operation = this.reconcileTaskPROnce(targetID, signal)
     this.inFlightTargets.set(targetID, operation)
-    try {
-      return await operation
-    } finally {
-      this.inFlightTargets.delete(targetID)
+    const clear = () => {
+      if (this.inFlightTargets.get(targetID) === operation) this.inFlightTargets.delete(targetID)
     }
+    operation.then(clear, clear)
+    return waitForSignal(operation, signal)
   }
 
-  private async reconcileTaskPROnce(targetID: string): Promise<PrDeliveryRow> {
+  private async reconcileTaskPROnce(
+    targetID: string,
+    signal?: AbortSignal,
+  ): Promise<PrDeliveryRow> {
     const input = this.inputForTarget(targetID)
     if (!input) throw new Error("The integration target has no bound GitHub pull request")
     this.store.bind(input)
     const ticket = this.owner + "/" + randomUUID()
     if (!claimPrDelivery(this.options.repository, targetID, this.now(), this.leaseMs, ticket))
       throw new Error("The PR reconciliation was claimed by another runtime")
-    return this.observe(targetID, ticket, true)
+    return this.observe(targetID, ticket, true, signal)
   }
 
   async replanTaskPR(input: ReplanTaskPRInput): Promise<PrDeliveryRow> {
@@ -247,10 +279,12 @@ export class PrDeliveryService {
     targetID: string,
     ticket: string,
     explicit = false,
+    signal?: AbortSignal,
   ): Promise<PrDeliveryRow> {
     const row = this.store.read(this.options.repository.projectDirectory, targetID)
     if (!row) throw new Error("The PR delivery target is not bound")
     const controller = new AbortController()
+    const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
     let renew: ReturnType<typeof setInterval> | undefined
     const previousParent = row.currentBelowPullRequest ?? row.lastBelowPullRequest
     const targetPolicy = this.targets.target(targetID)?.target.reviewPolicy
@@ -287,7 +321,7 @@ export class PrDeliveryService {
             ? { expectedStackNumber: row.currentStackNumber ?? row.lastStackNumber! }
             : {}),
         },
-        AbortSignal.any([controller.signal, AbortSignal.timeout(this.timeoutMs)]),
+        AbortSignal.any([requestSignal, AbortSignal.timeout(this.timeoutMs)]),
       )
     const tracked = read()
       .then(async (observation) => {
@@ -326,14 +360,15 @@ export class PrDeliveryService {
             )
             let failure: string | undefined
             try {
-              await this.options.verifyRewrite(row, observation, parent, controller.signal)
+              await this.options.verifyRewrite(row, observation, parent, requestSignal)
             } catch (error) {
               failure =
                 "Architect review required. " +
                 (error instanceof Error ? error.message : String(error))
             }
-            controller.signal.throwIfAborted()
+            requestSignal.throwIfAborted()
             const current = await read()
+            requestSignal.throwIfAborted()
             if (
               current.head !== observation.head ||
               current.base !== observation.base ||
@@ -347,7 +382,7 @@ export class PrDeliveryService {
             verifiedRewrite = !failure
           }
         }
-        controller.signal.throwIfAborted()
+        requestSignal.throwIfAborted()
         const observed = this.options.repository.atomic((db) => {
           const timing = globalSettingsIn(db)
           const next: PrDeliveryObservation = {
@@ -416,8 +451,9 @@ export class PrDeliveryService {
               },
               observed.reviewedHead,
               retry,
-              AbortSignal.any([controller.signal, AbortSignal.timeout(this.timeoutMs)]),
+              AbortSignal.any([requestSignal, AbortSignal.timeout(this.timeoutMs)]),
             )
+            requestSignal.throwIfAborted()
             if (result === "workflow-active")
               this.options.repository.atomic((db) =>
                 settleTestRetryIn(
@@ -430,7 +466,7 @@ export class PrDeliveryService {
                 ),
               )
           } catch (error) {
-            controller.signal.throwIfAborted()
+            requestSignal.throwIfAborted()
             this.options.repository.atomic((db) => {
               const current = this.store.read(row.projectDirectory, targetID)
               if (!current || current.version !== observed.version) return
@@ -447,11 +483,12 @@ export class PrDeliveryService {
             })
           }
         }
-        await this.enroll(observed, observation, policy, controller.signal)
+        await this.enroll(observed, observation, policy, requestSignal)
         return observed
       })
       .catch((error) => {
-        retryPrDelivery(this.options.repository, targetID, this.now(), error, row.version, ticket)
+        if (!requestSignal.aborted)
+          retryPrDelivery(this.options.repository, targetID, this.now(), error, row.version, ticket)
         throw error
       })
       .finally(() => {
@@ -547,6 +584,7 @@ export class PrDeliveryService {
         },
         signal,
       )
+      signal.throwIfAborted()
       requested = result.requestedReviewers
       if (watch && policy.promoteDraft && result.missingChecks.length) {
         const timing = this.options.repository.read(globalSettingsIn)

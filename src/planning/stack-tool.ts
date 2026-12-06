@@ -24,6 +24,7 @@ import type { StackReviewGate } from "./stack-review-gate.ts"
 import { feedbackResponses } from "../runner/pr-delivery/feedback-responses.ts"
 import { readReviewConversation } from "../runner/pr-delivery/github-review.ts"
 import { acknowledgePrFeedback } from "../runner/pr-delivery/review-watch.ts"
+import type { PrReviewActionLease } from "../runner/pr-delivery/review-watch.ts"
 
 const targetSelection = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("whole") }),
@@ -145,13 +146,14 @@ export type StackControlResult =
   | { status: "healed"; taskID: string; targetID: string; snapshot: StackSnapshot }
   | { status: "unavailable"; reason: string; standalone?: true }
 
-type Caller = { sessionID: string }
+type Caller = { sessionID: string; reviewActionLease?: PrReviewActionLease }
 type CurrentMembership =
   | { kind: "stack"; snapshot: StackSnapshot }
   | { kind: "standalone"; pullRequest: Awaited<ReturnType<typeof observePullRequest>> }
 
 export type StackTaskReconciler = (
   targetID: string,
+  signal?: AbortSignal,
 ) => Promise<
   Pick<PrDeliveryRow, "state" | "currentHead" | "currentBaseBranch" | "currentBaseRevision">
 >
@@ -181,7 +183,10 @@ export class StackControls {
     this.watches = new StackWatchStore(repository)
   }
 
-  async call(input: StackControlInput, _caller: Caller): Promise<StackControlResult> {
+  async call(input: StackControlInput, caller: Caller): Promise<StackControlResult> {
+    const actionLease = caller.reviewActionLease
+    const signal = actionLease?.signal
+    actionLease?.assertCurrent()
     const storedTarget = this.targets.targetForTask(input.taskID)
     const target = storedTarget?.target
     if (!target || target.projectID !== this.projectID)
@@ -266,7 +271,8 @@ export class StackControls {
       }
     }
     if (input.action !== "replan") {
-      const reconciliation = await this.reconcileTaskPR?.(target.id)
+      const reconciliation = await this.reconcileTaskPR?.(target.id, signal)
+      actionLease?.assertCurrent()
       if (
         input.action === "merge" &&
         reconciliation &&
@@ -283,7 +289,13 @@ export class StackControls {
     let initialWatch = this.watches.readForTarget(this.repository.projectDirectory, target.id)
     let membership: CurrentMembership | undefined
     try {
-      membership = await this.observeMembership(target.remote, target.repository, pullRequestNumber)
+      membership = await this.observeMembership(
+        target.remote,
+        target.repository,
+        pullRequestNumber,
+        signal,
+      )
+      actionLease?.assertCurrent()
     } catch (error) {
       return {
         status: "unavailable",
@@ -326,6 +338,7 @@ export class StackControls {
     let watch = initialWatch
     const claimID = crypto.randomUUID()
     let submitted = false
+    let requestedMerge: StackMergeResult | undefined
     try {
       if (input.action === "replan") {
         if (!membership) throw new Error("The PR membership is unavailable")
@@ -510,7 +523,8 @@ export class StackControls {
               status: "unavailable",
               reason: `PR #${member.number} has no enrolled task target to reconcile before merge.`,
             }
-          const row = await this.reconcileTaskPR(memberTargetID)
+          const row = await this.reconcileTaskPR(memberTargetID, signal)
+          actionLease?.assertCurrent()
           if (
             row.state !== "stacked" ||
             row.currentHead !== member.head ||
@@ -534,6 +548,7 @@ export class StackControls {
             approved.some((selected) => selected.number === member.number),
           ),
         })
+        actionLease?.assertCurrent()
         if (!review.allowed) return { status: "unavailable", reason: review.reason }
       }
       const merged = await mergeStack(
@@ -544,7 +559,9 @@ export class StackControls {
           stackNumber: watch.stackNumber,
           targetPullRequest: approved.at(-1)!.number,
           expectedTrunk: watch.selectedTrunk ?? undefined,
+          signal,
           beforeSubmit: () => {
+            actionLease?.assertCurrent()
             this.watches.claimMerge(
               this.repository.projectDirectory,
               target.id,
@@ -563,6 +580,7 @@ export class StackControls {
         },
         this.command,
       )
+      actionLease?.assertCurrent()
       this.watches.finishMerge(
         this.repository.projectDirectory,
         target.id,
@@ -570,17 +588,21 @@ export class StackControls {
         "submitted",
         null,
       )
-      await this.reconcileTaskPR?.(target.id)
+      submitted = false
+      requestedMerge = {
+        targetID: target.id,
+        selection,
+        status: "started",
+        ...(merged ? { snapshot: merged } : {}),
+      }
+      await this.reconcileTaskPR?.(target.id, signal)
+      actionLease?.assertCurrent()
       return {
         status: "merge-requested",
-        merge: {
-          targetID: target.id,
-          selection,
-          status: "started",
-          ...(merged ? { snapshot: merged } : {}),
-        },
+        merge: requestedMerge,
       }
     } catch (error) {
+      if (requestedMerge) return { status: "merge-requested", merge: requestedMerge }
       let reason = error instanceof Error ? error.message : String(error)
       if (submitted)
         this.watches.finishMerge(
@@ -590,9 +612,11 @@ export class StackControls {
           "pending",
           reason,
         )
-      if (submitted)
+      if (submitted && !signal?.aborted)
         try {
-          await this.reconcileTaskPR?.(target.id)
+          actionLease?.assertCurrent()
+          await this.reconcileTaskPR?.(target.id, signal)
+          actionLease?.assertCurrent()
         } catch (reconciliationError) {
           reason = `${reason}; task PR reconciliation failed: ${reconciliationError instanceof Error ? reconciliationError.message : String(reconciliationError)}`
         }
@@ -644,10 +668,12 @@ export class StackControls {
     remote: string,
     repository: string,
     pullRequest: number,
+    signal?: AbortSignal,
   ): Promise<CurrentMembership> {
     const stack = await observeStack(
       { directory: this.directory, remote, repository, pullRequest },
-      this.command,
+      this.command ?? signal,
+      this.command ? signal : undefined,
     )
     if (stack.status === "observed") return { kind: "stack", snapshot: stack.snapshot }
     if (stack.reason !== "No GitHub stack contains this pull request") throw new Error(stack.reason)
@@ -655,7 +681,8 @@ export class StackControls {
       kind: "standalone",
       pullRequest: await observePullRequest(
         { directory: this.directory, remote, repository, pullRequest },
-        this.command,
+        this.command ?? signal,
+        this.command ? signal : undefined,
       ),
     }
   }

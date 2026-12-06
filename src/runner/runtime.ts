@@ -209,6 +209,7 @@ export type TaskRuntimeOptions = {
   prDeliveryHost?: PrDeliveryHost
   onPrReviewAction?: (
     action: import("./pr-delivery/review-watch.ts").PrReviewAction,
+    lease: import("./pr-delivery/review-watch.ts").PrReviewActionLease,
   ) => Promise<"submitted" | "manual" | "retry" | void>
 }
 
@@ -380,7 +381,7 @@ export class TaskRuntime {
         onObserved: (before, after) => {
           this.stackWatch?.synchronizePrDeliveryObservation(before, after)
         },
-        deliverReviewAction: (action, signal) =>
+        deliverReviewAction: (action, signal, lease) =>
           deliverReviewAction(
             {
               directory: this.directory,
@@ -397,8 +398,9 @@ export class TaskRuntime {
             },
             action,
             signal,
+            lease,
           ),
-        onReviewAction: async (action) => this.prReviewActionHandler?.(action),
+        onReviewAction: async (action, lease) => this.prReviewActionHandler?.(action, lease),
         wake: (delay) => this.wakeScheduler?.(delay),
       })
     }
@@ -1842,9 +1844,9 @@ export class TaskRuntime {
       )
   }
 
-  async reconcileTaskPR(targetID: string) {
+  async reconcileTaskPR(targetID: string, signal?: AbortSignal) {
     if (!this.prDelivery) throw new Error("PR delivery reconciliation is not configured")
-    return this.prDelivery.reconcileTaskPR(targetID)
+    return this.prDelivery.reconcileTaskPR(targetID, signal)
   }
 
   async replanTaskPR(input: ReplanTaskPRInput) {

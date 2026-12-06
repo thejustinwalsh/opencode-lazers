@@ -394,18 +394,19 @@ export default Plugin.define({
             repository.projectDirectory,
             undefined,
             () => core.wake(),
-            (targetID) => runtime.reconcileTaskPR(targetID),
+            (targetID, signal) => runtime.reconcileTaskPR(targetID, signal),
             async (input) => {
               await runtime.replanTaskPR(input)
             },
             createStackReviewGate(repository, repository.projectDirectory),
           )
-          runtime.setPrReviewActionHandler((action) =>
+          runtime.setPrReviewActionHandler((action, lease) =>
             autoMergeReviewAction({
               repository,
               controls: stackControls,
               directory: repository.projectDirectory,
               action,
+              lease,
             }),
           )
           yield* registerStackControls(ctx, stackControls)
