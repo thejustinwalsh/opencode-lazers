@@ -149,10 +149,7 @@ function retainedWorkspace(target: TaskHandoff["retainedWorkspace"]) {
 export function renderTaskHandoff(handoff: TaskHandoff): string {
   const { binding, acceptedResult, integrationReview, nextDuty } = handoff
   const route = binding.completion
-  const summary = acceptedResult?.result?.summary
   const report = integrationReview?.report
-  const packet = integrationReview?.completion?.packet ?? acceptedResult?.packet
-  const openFindings = report?.findings.filter((finding) => finding.disposition === "open") ?? []
   return [
     `LAZERS task handoff · ${binding.taskID}`,
     `Phase ${binding.phase} · operation ${binding.operationID ?? "none"} · session ${binding.sessionID ?? "unassigned"}`,
@@ -172,22 +169,22 @@ export function renderTaskHandoff(handoff: TaskHandoff): string {
     `${nextDuty.role}: ${nextDuty.brief}`,
     route &&
       `Completion stage ${route.routeState} · failures ${route.failureCount}/${route.failureLimit}${route.feedback ? " · " + route.feedback : ""}`,
-    acceptedResult &&
-      `Accepted attempt ${acceptedResult.attemptID}${summary ? " · " + summary : ""}`,
-    ...(acceptedResult?.result?.evidence ?? []).map((evidence) => `Accepted evidence: ${evidence}`),
-    ...(acceptedResult?.result?.findings ?? []).map((finding) => `Audit finding: ${finding}`),
-    ...(acceptedResult?.result?.observations ?? []).map(
-      (observation) => `Verification observation: ${observation}`,
-    ),
-    acceptedResult?.result?.decision && `Architect decision: ${acceptedResult.result.decision}`,
+    acceptedResult && `Accepted attempt ${acceptedResult.attemptID}`,
+    acceptedResult?.result &&
+      `Worker result:
+${JSON.stringify(acceptedResult.result)}`,
     integrationReview &&
       `Review ${integrationReview.reviewID} · ${integrationReview.state}${report?.finalCommit ? " · reviewed commit " + report.finalCommit : ""}`,
-    ...openFindings.map((finding) => `Open audit finding ${finding.id}: ${finding.summary}`),
-    ...(report?.fixes ?? []).map((fix) => `Review fix ${fix.commit}: ${fix.summary}`),
-    ...(report?.checks ?? []).map((check) => `Review check ${check.id}: ${check.evidence ?? ""}`),
-    ...(report?.concerns ?? []).map((concern) => `Review concern: ${concern}`),
+    report &&
+      `Auditor report:
+${JSON.stringify(report)}`,
     ...(integrationReview?.problems ?? []).map((problem) => `Review issue: ${problem}`),
-    packet && `Agent recommendation: ${packet.recommendations}`,
+    acceptedResult?.packet &&
+      `Worker self-evaluation:
+${JSON.stringify(acceptedResult.packet)}`,
+    integrationReview?.completion?.packet &&
+      `Auditor self-evaluation:
+${JSON.stringify(integrationReview.completion.packet)}`,
     "Read the full task and evidence with lz-get-task.",
   ]
     .filter(Boolean)

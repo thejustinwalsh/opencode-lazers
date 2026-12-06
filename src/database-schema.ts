@@ -88,8 +88,8 @@ export const schemaModules = {
     ],
   },
   runner: {
-    // 34: index reviewed parent relationships for cross-plan handoffs.
-    generation: 34,
+    // 35: index evidence for complete attempt-scoped handoffs.
+    generation: 35,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",

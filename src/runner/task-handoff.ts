@@ -160,32 +160,7 @@ function checksFor(db: Database, attempt: Attempt | undefined) {
 
 function authoredReport(value: unknown): NonNullable<TaskHandoff["integrationReview"]>["report"] {
   const parsedReport = IntegrationReviewReportSchema.safeParse(value)
-  if (!parsedReport.success) return null
-  const report = parsedReport.data
-  const findings = report.findings.map((finding) => ({
-    id: finding.id,
-    severity: finding.severity,
-    summary: finding.summary,
-    disposition: finding.disposition,
-    ...(finding.path ? { path: finding.path } : {}),
-  }))
-  const fixes = report.fixes.map((fix) => ({
-    commit: fix.commit,
-    summary: fix.summary,
-  }))
-  const checks = report.checks.map((check) => ({
-    id: check.id,
-    exitCode: check.exitCode,
-    evidence: check.evidence,
-  }))
-  const concerns = report.concerns
-  return {
-    finalCommit: report.finalCommit,
-    findings,
-    fixes,
-    checks,
-    concerns,
-  }
+  return parsedReport.success ? parsedReport.data : null
 }
 
 function authoredCompletion(
@@ -240,6 +215,7 @@ function authoredResult(value: unknown): NonNullable<TaskHandoff["acceptedResult
   const strings = (list: unknown[]) =>
     list.filter((entry): entry is string => typeof entry === "string")
   return {
+    ...record,
     summary,
     evidence: Array.isArray(record.evidence) ? strings(record.evidence) : [],
     ...(Array.isArray(record.findings) && { findings: strings(record.findings) }),

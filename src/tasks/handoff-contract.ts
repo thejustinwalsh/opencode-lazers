@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { CodeReviewIntegrationTargetSchema } from "../code-review/integrations/contract.ts"
+import { IntegrationReviewReportSchema } from "../runner/integration-review/contract.ts"
 import { SelfEvaluationPacket } from "../runner/completion-packet.ts"
 
 export const TaskHandoffSchema = z.strictObject({
@@ -79,7 +80,7 @@ export const TaskHandoffSchema = z.strictObject({
       attemptID: z.uuid(),
       artifact: z.string().nullable(),
       result: z
-        .strictObject({
+        .looseObject({
           summary: z.string().nullable(),
           evidence: z.array(z.string()),
           findings: z.array(z.string()).optional(),
@@ -104,34 +105,7 @@ export const TaskHandoffSchema = z.strictObject({
     .strictObject({
       reviewID: z.uuid(),
       state: z.string().min(1),
-      report: z
-        .strictObject({
-          finalCommit: z.string().nullable(),
-          findings: z.array(
-            z.strictObject({
-              id: z.string().min(1),
-              severity: z.string().min(1),
-              summary: z.string().min(1),
-              disposition: z.string().min(1),
-              path: z.string().optional(),
-            }),
-          ),
-          fixes: z.array(
-            z.strictObject({
-              commit: z.string().min(1),
-              summary: z.string().min(1),
-            }),
-          ),
-          checks: z.array(
-            z.strictObject({
-              id: z.string().min(1),
-              exitCode: z.number().int().nullable(),
-              evidence: z.string().nullable(),
-            }),
-          ),
-          concerns: z.array(z.string()),
-        })
-        .nullable(),
+      report: IntegrationReviewReportSchema.partial({ coverage: true }).nullable(),
       completion: z
         .strictObject({
           routeState: z.string(),
