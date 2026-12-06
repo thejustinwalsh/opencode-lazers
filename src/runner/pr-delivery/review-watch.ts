@@ -260,8 +260,21 @@ export function settleTestRetryIn(
   else retry.error = message
   writeWatch(db, project, target, watch)
 }
+function feedbackPreview(body: string, limit: number, url: string, shortURL?: string | null) {
+  if (body.length <= limit) return shortURL ? body + " " + shortURL : body
+  const half = Math.floor(limit / 2)
+  return (
+    body.slice(0, half) +
+    "\n[…]\n" +
+    body.slice(-half) +
+    "\nRead the full item before responding: " +
+    url
+  )
+}
+
 function decision(
   facts: GithubReviewFacts,
+  pullRequestURL: string,
   policy: ReviewPolicy,
   watch: PrReviewWatch,
   now: number,
@@ -309,7 +322,7 @@ function decision(
       id: "review/" + review.id,
       clipped: review.body.length > 1800,
       version: reviewVersion(review),
-      text: `Review #${review.id} from ${review.author} (${review.state}): ${review.body.slice(0, 1800)}`,
+      text: `Review #${review.id} from ${review.author} (${review.state}): ${feedbackPreview(review.body, 1800, pullRequestURL + "#pullrequestreview-" + review.id)}`,
     })
   }
   for (const thread of facts.threads) {
@@ -319,7 +332,7 @@ function decision(
         id: "inline/" + c.id,
         clipped: c.body.length > 1200,
         version: c.updatedAt ?? c.createdAt,
-        text: `${c.author} on ${c.path ?? "the PR"}: ${c.body.slice(0, 1200)} ${c.url ?? ""}`,
+        text: `${c.author} on ${c.path ?? "the PR"}: ${feedbackPreview(c.body, 1200, c.url ?? pullRequestURL + "#discussion_r" + c.id, c.url)}`,
       })
     }
   }
@@ -331,7 +344,7 @@ function decision(
       id: "comment/" + c.id,
       clipped: c.body.length > 1200,
       version: c.updatedAt ?? c.createdAt,
-      text: `${c.author}: ${c.body.slice(0, 1200)} ${c.url ?? ""}`,
+      text: `${c.author}: ${feedbackPreview(c.body, 1200, c.url ?? pullRequestURL + "#issuecomment-" + c.id, c.url)}`,
     })
   Object.assign(watch.acknowledged, acknowledgedItems(items))
   const visible = new Map(items.map((i) => [i.id, i.version]))
@@ -644,6 +657,7 @@ export function observeReviewWatchIn(
           : facts
             ? decision(
                 facts,
+                row.pullRequestURL,
                 effectivePolicy,
                 watch,
                 now,

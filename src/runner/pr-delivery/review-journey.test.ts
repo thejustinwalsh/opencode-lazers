@@ -285,6 +285,8 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       line: null,
     }
     const prURL = "https://github.com/acme/review/pull/73"
+    const longReview =
+      "Review summary and scope. ".repeat(120) + "\nFinding: retry an interrupted judgment."
     let replyID = 1000
     function reply(itemID: string, outcome: "fix" | "pass", body: string) {
       const facts = remote.review!
@@ -322,7 +324,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
             url: null,
           },
         ],
-        reviews: [review(1, "patch-review", "COMMENTED", reviewed, "Summary is neutral")],
+        reviews: [review(1, "patch-review", "COMMENTED", reviewed, longReview)],
         comments: [
           visitorComment,
           { ...visitorComment, id: 91, author: "owner" },
@@ -376,6 +378,9 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     expect(delivered).toHaveLength(1)
     expect(delivered[0]?.kind).toBe("feedback")
     const firstAction = delivered[0]!
+    expect(firstAction.brief).toContain("Finding: retry an interrupted judgment.")
+    expect(firstAction.brief).toContain(prURL + "#pullrequestreview-1")
+    expect(firstAction.brief).not.toContain(longReview)
     expect(firstAction.brief).toContain("visitor: Can we support this input?")
     expect(firstAction.brief).toContain("One more question")
     expect(firstAction.brief).not.toContain("owner: Can we support this input?")
@@ -449,7 +454,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
             url: null,
           },
         ],
-        reviews: [review(1, "patch-review", "COMMENTED", reviewed, "Summary is neutral")],
+        reviews: [review(1, "patch-review", "COMMENTED", reviewed, longReview)],
         comments: [
           {
             ...visitorComment,
