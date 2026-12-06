@@ -27,6 +27,8 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/lazers-bun" --no-audit --no-fund "bun@$version"
           echo "$RUNNER_TEMP/lazers-bun/node_modules/.bin" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile
+        working-directory: website
       - run: bun run verify
       - run: git diff --exit-code
       - name: Run project tests
