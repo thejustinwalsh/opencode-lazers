@@ -33,7 +33,7 @@ export async function scopeAreas(input: EvidenceInput): Promise<Area[]> {
   const create = new Set(scope.create.map((item) => item.path))
   const patterns = [...scope.edit, ...create]
   const files = patterns.some((p) => wildcard.test(p))
-    ? await packageInventoryFiles(input.root)
+    ? await packageInventoryFiles(input.root, signal)
     : []
   const manifests = new Set(
     files

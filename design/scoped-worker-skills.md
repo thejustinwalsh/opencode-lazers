@@ -57,7 +57,7 @@ Jev receives the objective, acceptance assertions, and a shortlist of descriptio
 
 ### Binding, restart and upgrade
 
-Skill selection runs while preparing the existing prompt effect, after native placement and scope preparation. Dispatch rechecks prompt admission, and suppresses a suggestion if the scope changed while preparing the turn. The journal owns native delivery. A restart after the prompt was recorded resumes the existing session. A reminder for an omitted completion skips skill selection. A crash before the journal claims the prompt can repeat advisory work. The existing prompt effect controls delivery in either case.
+Skill selection runs while preparing the existing prompt effect, after native placement and scope preparation. Dispatch rechecks prompt admission, and suppresses a suggestion if the scope changed while preparing the turn. The journal owns native delivery. A restart after the prompt was recorded resumes the existing session. A warm continuation reuses the skill guidance already delivered for the same attempt and scope. A new session, custom compaction, or a scope change refreshes it. A reminder for an omitted completion skips skill selection. A crash before the journal claims the prompt can repeat advisory work. The existing prompt effect controls delivery in either case.
 
 Gambits schema generation 7 adds the member lookup without rewriting inventories or tasks. Existing installations can immediately match scoped imports and manifests. Their next Gambit inventory refresh fills the optional examples. Worker identity, task phase, model selection and acceptance follow their existing runtime paths.
 

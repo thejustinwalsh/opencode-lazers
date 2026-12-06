@@ -85,6 +85,7 @@ export async function mappedSkills(
   rules: readonly SkillRule[],
   skills: readonly SkillMetadata[],
   authored: readonly string[],
+  signal?: AbortSignal,
 ) {
   const manual = new Set(authored.map((s) => s.split(/ — |\n/)[0]?.toLowerCase()))
   const available = new Set(
@@ -98,9 +99,10 @@ export async function mappedSkills(
   const create = new Set(scope.create.map((entry) => entry.path))
   const patterns = [...new Set([...scope.edit, ...create])]
   const files = patterns.some((p) => wildcard.test(p) || p.endsWith("/"))
-    ? await packageInventoryFiles(root)
+    ? await packageInventoryFiles(root, signal, [...new Set(candidates.map((rule) => rule.path))])
     : []
   for (const pattern of patterns) {
+    signal?.throwIfAborted()
     if (!wildcard.test(pattern) && !pattern.endsWith("/")) paths.add(pattern)
     else {
       for (const file of files)

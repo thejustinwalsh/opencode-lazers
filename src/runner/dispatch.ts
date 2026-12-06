@@ -868,12 +868,13 @@ export class Dispatch {
 
   private async inferredPersona(plan: PlanRow, task: TaskSpec, fence: number) {
     const event = "IMPLEMENTOR_SPECIALTY_DECIDED"
-    const previous = this.store.latestTransition<ImplementorDecision & { revision: number }>(
-      plan.id,
-      task.id,
-      event,
+    const previous = this.store.latestTransition<
+      ImplementorDecision & { revision: number; retryAt?: number }
+    >(plan.id, task.id, event)
+    if (
+      previous?.revision === task.revision &&
+      (previous.reason !== "unavailable" || (previous.retryAt ?? 0) > Date.now())
     )
-    if (previous?.revision === task.revision && previous.reason !== "unavailable")
       return previous.persona
     let decision: ImplementorDecision
     try {
@@ -882,7 +883,11 @@ export class Dispatch {
       decision = { persona: null, reason: "unavailable" }
     }
     this.store.fencedAtomic(this.owner, fence, () =>
-      this.store.recordOnce(plan.id, task.id, event, { ...decision, revision: task.revision }),
+      this.store.recordOnce(plan.id, task.id, event, {
+        ...decision,
+        revision: task.revision,
+        ...(decision.reason === "unavailable" && { retryAt: Date.now() + 300_000 }),
+      }),
     )
     return decision.persona
   }

@@ -20,7 +20,7 @@ export async function prepareSkillHandoff(input: {
   const authored = input.proposal.requirements.skills
   if (input.skillMap)
     return formatSuggestions(
-      await mappedSkills(input.root, input.scope, input.skillMap.rules, catalog, authored),
+      await mappedSkills(input.root, input.scope, input.skillMap.rules, catalog, authored, signal),
     )
   const skills = platformSkills(catalog, authored)
   if (!skills.length) return ""

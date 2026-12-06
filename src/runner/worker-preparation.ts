@@ -435,13 +435,17 @@ export class WorkerPreparation {
           JSON.parse(e.payload).messageID === attempt.message_id,
       )
     ) {
-      const returning = existing.some(
+      const returning = existing.findLast(
         (e) =>
           e.attempt_id === attempt.id &&
           e.kind === "prompt" &&
           e.state === "completed" &&
           JSON.parse(e.payload).sessionID === attempt.session_id,
       )
+      const skillScope = this.store.effectiveScope(attempt.task_id)
+      let refreshSkills =
+        !returning ||
+        JSON.stringify(JSON.parse(returning.payload).skillScope) !== JSON.stringify(skillScope)
       if (returning && this.host.requestCompaction) {
         const model = attemptModel(this.store, attempt)
         const dispatch = await prepareColdDispatch(
@@ -453,6 +457,7 @@ export class WorkerPreparation {
             this.placementCurrent(plan, attempt) && sameNativeModel(session.model, model),
           this.core.now,
         )
+        refreshSkills ||= dispatch === "compacted"
         if (dispatch === "wait") {
           this.wakeScheduler?.(15_000)
           return
@@ -479,7 +484,7 @@ export class WorkerPreparation {
         : await this.repairGambits(attempt, retainedRepair, failureBrief, evidence)
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
       if (!(await this.preparePromptScope(plan, attempt, retainedRepair, fence))) return
-      const skills = missingResult ? undefined : await this.prepareSkills(attempt)
+      const skills = !missingResult && refreshSkills ? await this.prepareSkills(attempt) : undefined
       // An amendment may have superseded the delivered entry during any of the awaits above.
       if (!this.placementCurrent(plan, attempt) || !scopeInstructionConfirmed(this.core, attempt))
         return
@@ -492,6 +497,7 @@ export class WorkerPreparation {
           sessionID: attempt.session_id,
           messageID: attempt.message_id,
           workspace: attempt.workspace,
+          ...(!missingResult && { skillScope }),
           ...(retainedRepair
             ? {
                 repairID: retainedRepair.operationID,
