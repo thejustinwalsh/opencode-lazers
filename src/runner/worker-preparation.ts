@@ -1,3 +1,4 @@
+import { currentAgentID } from "../agents/names.ts"
 import { taskHandoffBrief } from "./task-handoff-brief.ts"
 import { completionRow, missingResultReason } from "./task-completion.ts"
 import { attemptPhase } from "./task-phase.ts"
@@ -235,6 +236,21 @@ export class WorkerPreparation {
     }
   }
 
+  private async prepareSkills(attempt: AttemptRow) {
+    if (
+      !this.core.skillGuidance ||
+      currentAgentID(workerAgent(JSON.parse(attempt.policy).agent)) !== "implementor"
+    )
+      return
+    const scope = this.store.effectiveScope(attempt.task_id)
+    const text = await this.core.skillGuidance(attempt, scope).catch(() => "")
+    if (text)
+      return () =>
+        JSON.stringify(scope) === JSON.stringify(this.store.effectiveScope(attempt.task_id))
+          ? text
+          : ""
+  }
+
   private async repairGambits(
     attempt: AttemptRow,
     retainedRepair: ReturnType<RetainedRepairRecords["retainedRepairForAttempt"]>,
@@ -463,6 +479,7 @@ export class WorkerPreparation {
         : await this.repairGambits(attempt, retainedRepair, failureBrief, evidence)
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
       if (!(await this.preparePromptScope(plan, attempt, retainedRepair, fence))) return
+      const skills = missingResult ? undefined : await this.prepareSkills(attempt)
       // An amendment may have superseded the delivered entry during any of the awaits above.
       if (!this.placementCurrent(plan, attempt) || !scopeInstructionConfirmed(this.core, attempt))
         return
@@ -556,6 +573,7 @@ export class WorkerPreparation {
                 failureBrief +
                 this.repairWarningBrief(attempt) +
                 personaGuidance +
+                (skills?.() ?? "") +
                 gambits) +
             "\n\n" +
             taskHandoffBrief(this.store, plan.id, [attempt.task_id], { compact: true }),

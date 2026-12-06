@@ -161,6 +161,7 @@ import type { ReplanTaskPRInput } from "./pr-delivery/replan.ts"
 // observations on every ordinary scheduler tick when durable facts are stable.
 export type TaskRuntimeOptions = {
   completionFailureLimit?: RuntimeCore["completionFailureLimit"]
+  skillGuidance?: RuntimeCore["skillGuidance"]
   gambitRepairGuidance?: RuntimeCore["gambitRepairGuidance"]
   delegatedAgentProjectKey?: string | Promise<string>
   /** Deprecated alias of `architectCacheWindowMs`. */
@@ -419,6 +420,7 @@ export class TaskRuntime {
       now: this.now,
       progress: this.progress,
       completionFailureLimit: options.completionFailureLimit,
+      skillGuidance: options.skillGuidance,
       gambitRepairGuidance: options.gambitRepairGuidance,
       ...this.planWorkspaceCoreDependencies(),
     }

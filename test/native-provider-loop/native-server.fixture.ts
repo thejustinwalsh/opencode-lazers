@@ -26,6 +26,8 @@ export type NativeServerLifecycle = {
 }
 
 type NativeServerOptions = {
+  decisionProbability?: (name: string) => number
+  setup?: (root: string, configDirectory: string) => Promise<void>
   remoteURL?: string
 }
 
@@ -98,6 +100,7 @@ export async function withNativeServer<A>(
     } else {
       await $`git clone --shared --quiet ${repository} ${root}`.quiet()
     }
+    await fixtureOptions.setup?.(root, configDirectory)
     if (fixtureOptions.remoteURL)
       await $`git -C ${root} remote add origin ${fixtureOptions.remoteURL}`.quiet()
     await mkdir(join(xdgState, "opencode"), { recursive: true })
@@ -201,8 +204,12 @@ export async function withNativeServer<A>(
           const body = (await request.json()) as {
             questions?: Record<string, unknown>
           }
+          provider.decisionQuestionNames.push(Object.keys(body.questions ?? {}))
           const answers = Object.fromEntries(
-            Object.keys(body.questions ?? {}).map((key) => [key, { type: "noul", noul: 1 }]),
+            Object.keys(body.questions ?? {}).map((key) => [
+              key,
+              { type: "noul", noul: fixtureOptions.decisionProbability?.(key) ?? 1 },
+            ]),
           )
           provider.decisionRequests.push({
             providerID: "lazers-native-decision",

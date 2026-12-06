@@ -34,6 +34,8 @@ The **Benchmark** view shows models matched to published scores. LAZERS checks f
 
 Assign a vision-capable model to **UI** for wireframes, design interpretation and first implementations from visual references. With a decision model selected, the dispatcher can choose that assignment from the task’s objective and acceptance criteria. Routine page reflow and component cleanup can use the general **Implementor** with the task’s suggested skills.
 
+Install the platform skills you want available in OpenCode. LAZERS suggests matching skills in the Implementor’s assignment using its current edit and create scope. Clear matches work without a decision model. Choosing a decision model lets LAZERS resolve shared code when several installed skills could apply. [How scoped skill suggestions work](../../design/scoped-worker-skills.md)
+
 In a project session, select an agent in **Agents → Assignments**, then choose **Edit instructions**. Add your text under **Project supplement** and select **Save**. Expand **Prompt layers** to see the combined saved instructions. The supplement applies to that agent's next turn in the project and its managed worktrees.
 
 ## Automations

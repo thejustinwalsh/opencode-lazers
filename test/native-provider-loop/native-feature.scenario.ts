@@ -2,6 +2,11 @@ import { $ } from "bun"
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { GLOBAL_SCOPE } from "../../src/projects/setting-schemas.ts"
+import {
+  setupSkillMonorepo,
+  skillQuestionBatches,
+  workerAssignment,
+} from "./skill-monorepo.fixture.ts"
 import { withNativeServer } from "./native-server.fixture.ts"
 import { RECEIPT_PATH, WRITE_TOOL, type ScriptedReply } from "./native-host.fixture.ts"
 import {
@@ -103,6 +108,8 @@ test("one feature repairs a failed check, survives audit restart and lands on it
         verificationID: "receipt",
         content: "ready",
       })
+      proposal.writeScope.push("apps/api/src/routes.ts")
+      proposal.createScope = [{ path: "apps/mobile/src/Receipt.tsx", purpose: "Mobile receipt" }]
       const pause = provider.deferReply()
       let workerTurns = 0
       let auditTurns = 0
@@ -133,6 +140,13 @@ test("one feature repairs a failed check, survives audit restart and lands on it
                 input: submitSelfEvaluation(),
               }
             return finished
+          }
+          if (workerTurns === 0) {
+            const first = workerAssignment(request)
+            expect(first).toContain('backend for "apps/api/src/routes.ts"')
+            expect(first).toContain('react-native for "apps/mobile/src/Receipt.tsx"')
+            expect(first).not.toContain("react-web for")
+            expect(skillQuestionBatches(provider)).toHaveLength(0)
           }
           workerTurns++
           if (workerTurns === 1)
@@ -508,5 +522,8 @@ test("one feature repairs a failed check, survives audit restart and lands on it
         return new Response(null, { status: 503 })
     },
     "sample",
+    {
+      setup: setupSkillMonorepo,
+    },
   )
 })
