@@ -75,13 +75,14 @@ export const schemaModules = {
     ],
   },
   "runner-pr-delivery": {
-    generation: 6,
+    generation: 7,
     source: "src/runner/pr-delivery/store.ts",
     tables: [
       "runner_pr_deliveries",
       "runner_pr_check_workspaces",
       "runner_pr_review_watches",
       "runner_pr_review_actions",
+      "runner_pr_check_decisions",
       "runner_pr_comment_decisions",
       "runner_pr_feedback_responses",
     ],

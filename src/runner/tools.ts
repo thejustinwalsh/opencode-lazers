@@ -1,3 +1,4 @@
+import { PrCheckDecision } from "./pr-delivery/check-decision.ts"
 import { completionContracts, type CompletionTool } from "./task-completion.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Tool } from "@opencode/schema/tool"
@@ -56,8 +57,11 @@ export function registerRunnerTools(
     for (const definition of [
       ...Object.entries(completionContracts).map(([name, schema]) => ({
         name,
-        schema,
+        schema: name === "lz-complete-architect-task" ? z.union([schema, PrCheckDecision]) : schema,
         description:
+          (name === "lz-complete-architect-task"
+            ? "For a PR Watch CI failure, record the published fix, request an Auditor, or request a Verifier with actionID, taskID, commit, summary and outcome. "
+            : "") +
           "Submit the work and required evidence. On commit-bound assignments, select dirty paths with commitPaths, identify exclusions with leaveUncommittedPaths and supply a Conventional Commit commitMessage for the selected edits. Follow the response: address a failed check, supply the requested self-evaluation packet, or revise it. End the turn when the tool instructs you to end.",
         run: (
           input: unknown,

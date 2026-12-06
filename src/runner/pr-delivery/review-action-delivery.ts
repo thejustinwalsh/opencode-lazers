@@ -9,13 +9,14 @@ export type ReviewActionDeliveryRuntime = {
   projectID: string
   store: RunnerStore
   host: RunnerHost
+  onCheckDelivered?: (id: string, sessionID: string) => void
   validArchitect: (session: HostSession | null | undefined) => boolean
 }
 
 type TaskBinding = { planID: string; sessionID: string }
 
-function taskBinding(
-  runtime: ReviewActionDeliveryRuntime,
+export function taskBinding(
+  runtime: Pick<ReviewActionDeliveryRuntime, "directory" | "store">,
   taskID: string,
   targetID: string,
 ): TaskBinding | undefined {
@@ -59,6 +60,8 @@ function notificationText(action: PrReviewAction): string {
           : action.kind === "mergeReady"
             ? "This PR is ready to merge"
             : "The PR review setup changed"
+  if (action.kind === "checkFailed")
+    return `LAZERS: ${prefix}: ${target} (${action.pullRequestURL}) at ${action.head}.\n${action.brief}\nYou own this CI fix. Inspect the failed job, fix it directly on the PR branch, run the affected checks and publish the correction. Keep the accepted Implementor out of this turn. For a test-only or trivial fix, use your judgment about audit. Request an Auditor for independent review or a Verifier for PR evidence when needed. Finish through lz-complete-architect-task with actionID ${action.id}, taskID ${action.taskID}, commit (the current PR head), summary, and outcome fixed, request-audit, or request-verification. A note to another agent leaves this action open.`
   return `LAZERS ${prefix}: ${target}\nAction ${action.id}\n${action.brief}\nCommand: lz-get-task ${action.taskID}. Inspect the current task and GitHub state before acting.`
 }
 
@@ -104,6 +107,7 @@ export async function deliverReviewAction(
       text: notificationText(action),
       resume: shouldResume(action, session),
     })
+    if (action.kind === "checkFailed") runtime.onCheckDelivered?.(action.id, session.id)
     return "delivered"
   } catch {
     return "retry"

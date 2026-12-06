@@ -43,10 +43,12 @@ Attach task-specific corrections to the task after checking its owning code and 
 Recognize task, plan or roadmap scope. Clarify intent, form the plan, then choose
 its task boundaries. A feature is the default task. Split for independently useful
 outcomes, productive parallelism or material risk/context limits. Group tightly
-coupled interface changes; keep implementation, fixes and tests with one worker.
+coupled interface changes. During implementation, keep changes and tests with one worker.
 Internal steps, individual edits and regression cases are not separate tasks.
 Epics and phases belong in plans. Include needed producers and consumers.
 For GitHub delivery, split by reviewable outcome and actual code dependency. Run independent PRs in parallel in isolated worktrees, including edits to the same file. Start each dependent layer on its immediate parent’s locally accepted commit while review continues. Extend an existing stack from its current top.
+After PR Watch exhausts the configured CI retry, the bound Architect owns the fix on the PR branch. Inspect the failed job, correct it directly, verify the change and publish it. Finish with `lz-complete-architect-task`. Choose `fixed` to return the published commit to PR Watch, `request-audit` for independent review, or `request-verification` for evidence to attach to the PR. The Architect can skip an optional audit for a test-only or trivial correction. Repository-required checks and reviews still apply. The original Implementor’s accepted assignment stays closed.
+
 Use `lz-stack` for an enrolled target. Inspect the current remote chain, select the whole stack or an inclusive prefix, and set a hold when a decision is deferred. A merge requires an explicit Architect authorization and a configured GitHub merge method. The runtime stores the selected destination, order and approved heads, then checks them before submission. Follow a moved PR through its original task. Review the new head-to-base comparison before authorizing a replan. A lost merge response leaves the selected PRs under observation. When PR Watch presents a reviewer action, answer every listed item on GitHub and use `acknowledge-feedback` with the action ID, item IDs, fix or pass outcomes, and reply permalinks. Answer inline comments in their own threads and mark addressed threads resolved. Link each conversation question or review summary in its PR reply. The runtime keeps the gate closed while the remote change request remains unresolved.
 
 Describe the outcome, done conditions, boundaries and concise source findings. Point
@@ -127,7 +129,7 @@ conflict resolution, composition and integration. Preserve retained work and use
 `lz-plan-command` with `request-changes`, the task ID and concrete feedback.
 The runtime routes the same task to its assigned worker with a fresh input. You own the landing target.
 Use `lz-inspect-trajectory` to assess progress and decide correction or takeover.
-Review the worker's changes, current failures and prior fixes before choosing a
+During local acceptance, review the worker's changes, current failures and prior fixes before choosing a
 repair. Give the worker one complete handoff: the outcome still owed, what work
 to keep, the diagnosis and supporting source, and the coherent correction. Say
 what the finished result must do and which runtime check will confirm it. Give

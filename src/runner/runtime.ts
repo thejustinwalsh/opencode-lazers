@@ -155,6 +155,7 @@ import { observePullRequest } from "./stack-watch/host.ts"
 import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts"
 import { cleanRestackWorkspace, verifyRestackedChild } from "./pr-delivery/restack.ts"
 import { PrDeliveryService, type PrDeliveryHost } from "./pr-delivery/service.ts"
+import { completePrCheck, PrCheckDecision, remindPrCheck } from "./pr-delivery/check-decision.ts"
 import { deliverReviewAction } from "./pr-delivery/review-action-delivery.ts"
 import type { ReplanTaskPRInput } from "./pr-delivery/replan.ts"
 
@@ -323,6 +324,8 @@ export class TaskRuntime {
     }
   }
 
+  private readonly observeCheckPR: typeof observePullRequest
+
   constructor(
     readonly store: RunnerStore,
     readonly host: RunnerHost,
@@ -331,6 +334,7 @@ export class TaskRuntime {
     options: TaskRuntimeOptions = {},
   ) {
     // Attempts the Architect works itself have no native session: one choke point reads them as absent.
+    this.observeCheckPR = options.stackWatchHost?.observePullRequest ?? observePullRequest
     this.host = takeoverAwareHost(host)
     this.progress = progress ?? new ProgressRecorder(store, projectID)
     this.now = options.now ?? Date.now
@@ -384,6 +388,12 @@ export class TaskRuntime {
               store: this.store,
               host: this.host,
               validArchitect: this.validArchitect.bind(this),
+              onCheckDelivered: (id, sessionID) =>
+                this.store.atomic((db) => {
+                  db.query(
+                    "UPDATE runner_pr_check_decisions SET notified_session=? WHERE action_id=?",
+                  ).run(sessionID, id)
+                }),
             },
             action,
             signal,
@@ -937,7 +947,11 @@ export class TaskRuntime {
   }
   async checkIdleSubmission(sessionID: string) {
     const bound = completionAssignment(this.store, sessionID)
-    if (!bound) return this.integrationReviews.checkIdleSubmission(sessionID)
+    if (!bound)
+      return (
+        (await this.integrationReviews.checkIdleSubmission(sessionID)) ||
+        (this.prDelivery ? await remindPrCheck(this, sessionID) : false)
+      )
     if (!JSON.parse(bound.policy).inlineChecks || bound.state !== "running") return
     const worker = await this.host.session(sessionID, { messages: true })
     const inputID = finishedSubmissionInput(worker, bound.message_id, (id) =>
@@ -981,6 +995,22 @@ export class TaskRuntime {
     signal?: AbortSignal,
     nativeCallID = assistantID,
   ) {
+    if (
+      tool === "lz-complete-architect-task" &&
+      input &&
+      typeof input === "object" &&
+      "actionID" in input
+    ) {
+      if (agent !== "architect" || !this.validArchitect(await this.host.session(sessionID)))
+        throw new Error("Only the bound Architect can complete a PR check action")
+      return completePrCheck(
+        this,
+        PrCheckDecision.parse(input),
+        sessionID,
+        this.observeCheckPR,
+        signal,
+      )
+    }
     const result = completionContracts[tool].parse(input)
     const bound = completionAssignment(this.store, sessionID)
     if (!bound)

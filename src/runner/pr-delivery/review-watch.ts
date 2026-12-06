@@ -109,6 +109,10 @@ export const reviewDDL = `
   CREATE TABLE IF NOT EXISTS runner_pr_review_watches (
     project_directory TEXT NOT NULL,target_id TEXT NOT NULL,snapshot TEXT NOT NULL,
     PRIMARY KEY(project_directory,target_id));
+  CREATE TABLE IF NOT EXISTS runner_pr_check_decisions (
+    project_directory TEXT NOT NULL, target_id TEXT NOT NULL, action_id TEXT NOT NULL UNIQUE,
+    action_json TEXT NOT NULL, notified_session TEXT, response TEXT, PRIMARY KEY(project_directory,target_id));
+  CREATE INDEX IF NOT EXISTS runner_pr_check_decisions_pending ON runner_pr_check_decisions(project_directory,notified_session) WHERE response IS NULL;
   CREATE TABLE IF NOT EXISTS runner_pr_review_actions (
     id TEXT PRIMARY KEY, project_directory TEXT NOT NULL,target_id TEXT NOT NULL,action_json TEXT NOT NULL,
     due_at INTEGER,lease_owner TEXT,lease_until INTEGER,disposition TEXT, attempts INTEGER NOT NULL DEFAULT 0,
@@ -740,6 +744,12 @@ export function observeReviewWatchIn(
           }
         }
       }
+      if (action.kind === "checkFailed")
+        db.query(
+          `INSERT INTO runner_pr_check_decisions(project_directory,target_id,action_id,action_json)
+          VALUES(?,?,?,?) ON CONFLICT(project_directory,target_id) DO UPDATE SET
+          action_id=excluded.action_id,action_json=excluded.action_json,response=NULL,notified_session=NULL`,
+        ).run(project, target, action.id, JSON.stringify(action))
       watch.actionID = action.id
       if ("items" in next && next.items)
         watch.items = Object.fromEntries(next.items.map((i) => [i.id, i.version]))

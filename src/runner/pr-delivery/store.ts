@@ -454,6 +454,9 @@ export function installPrDeliverySchema(db: Database): void {
       UPDATE runner_pr_check_workspaces SET next_cleanup_at=0,check_pid=0 WHERE next_cleanup_at IS NULL`)
   }
   db.exec(reviewDDL)
+  db.exec(`INSERT OR IGNORE INTO runner_pr_check_decisions(project_directory,target_id,action_id,action_json)
+    SELECT project_directory,target_id,id,action_json FROM runner_pr_review_actions
+    WHERE json_extract(action_json,'$.kind')='checkFailed'`)
   if (
     !db
       .query("SELECT 1 FROM pragma_table_info('runner_pr_review_actions') WHERE name='attempts'")
