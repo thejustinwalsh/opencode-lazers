@@ -621,7 +621,10 @@ export function observeReviewWatchIn(
           key: enrollmentProblem,
         }
       : draft
-        ? { state: "waiting", brief: "Waiting for draft checks and GitHub promotion." }
+        ? {
+            state: "waiting",
+            brief: "Waiting for local acceptance, draft checks and GitHub promotion.",
+          }
         : accessProblem
           ? {
               state:

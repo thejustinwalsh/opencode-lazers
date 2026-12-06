@@ -661,7 +661,7 @@ export function recordIntegrationTarget(
     advanced: boolean
     baseBranchHead: string
     baseRevision: string
-    baseIsAncestor: boolean
+    baseIsAncestor: boolean | undefined
     remote?: string
     repository?: string
   },
@@ -678,7 +678,7 @@ export function recordIntegrationTarget(
     throw new Error("Integration target setup requires its branch, base, task group and reason")
   if (!command.reconcileTargetHead && observed.head !== command.expectedTargetHead)
     throw new Error("Integration target head changed; re-inspect before recording it")
-  if (observed.baseRevision !== command.targetBaseRevision || !observed.baseIsAncestor)
+  if (observed.baseRevision !== command.targetBaseRevision || observed.baseIsAncestor === false)
     throw new Error("Selected target base is unavailable or is not an ancestor of the target head")
   if (command.targetTaskIDs.some((taskID) => !store.repository.get(taskID)))
     throw new Error("Integration target tasks must belong to this project")

@@ -78,7 +78,7 @@ function pullRequestAddress(
   }
 }
 
-function enrolledPullRequest(
+export function enrolledPullRequest(
   pullRequest: CodeReviewIntegrationPullRequest,
   repository: string,
 ): CodeReviewIntegrationPullRequest {

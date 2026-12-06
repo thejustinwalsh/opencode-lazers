@@ -262,8 +262,27 @@ test("a selected feature target records its exact range and retained integrated 
 
 test("a GitHub delivery target survives reopen and rejects identity drift", async () => {
   let wakes = 0
+  let remoteBase = "",
+    remoteHead = ""
   const f = fixture({
     delayed: true,
+    stackWatchHost: {
+      observeStack: async () => {
+        throw new Error("Unexpected stack read")
+      },
+      observePullRequest: async ({ repository, pullRequest }) => ({
+        repository,
+        number: pullRequest,
+        url: "https://github.com/example/repository/pull/18",
+        state: "OPEN",
+        draft: true,
+        base: "main",
+        baseHead: remoteBase,
+        branch: "feature/github-target",
+        head: remoteHead,
+        mergedAt: null,
+      }),
+    },
     wakeScheduler: () => {
       wakes++
     },
@@ -277,7 +296,15 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
   await drive(f.runtime, 3)
   const node = f.store.nodes(planID)[0]!
   const targetBranch = "feature/github-target"
-  git(f.root, ["branch", targetBranch, f.base])
+  const publishedBase = commitWithFile(
+    f.root,
+    f.base,
+    "base.txt",
+    "Remote base",
+    "test: advance remote base",
+  )
+  remoteHead = publishedBase
+  remoteBase = f.base
   git(f.root, ["remote", "add", "github", "git@github.com:Example/Repository.git"])
   git(f.root, ["remote", "add", "origin", "git@github.com:Example/Repository.git"])
 
@@ -286,7 +313,7 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
     planID,
     action: "integration-target" as const,
     targetBranch,
-    expectedTargetHead: f.base,
+    expectedTargetHead: remoteHead,
     targetBaseBranch: "main",
     targetBaseRevision: f.base,
     targetTaskIDs: [node.task_id],
@@ -325,6 +352,13 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
       "owner",
     ),
   ).rejects.toThrow("repository")
+  await expect(
+    f.runtime.command(
+      { ...target, expectedTargetHead: f.base, requestID: "remote-comparison-moved" },
+      "owner",
+    ),
+  ).rejects.toThrow("GitHub now reports PR #18")
+  remoteBase = publishedBase
   const beforeEnrollment = wakes
   await f.runtime.command(target, "owner")
   expect(wakes).toBeGreaterThan(beforeEnrollment)
@@ -332,6 +366,7 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
     new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(targetBranch),
   ).toMatchObject({
     target: {
+      baseRevision: publishedBase,
       remote: "github",
       repository: "github.com/example/repository",
       landingTaskID: node.task_id,
@@ -358,12 +393,14 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
     humanApprovals: 2,
   })
 
+  expect(git(f.root, ["rev-parse", "refs/heads/main"])).toBe(f.base)
   await f.runtime.stop()
   const reopened = reopenRuntime(f)
   expect(
     new CodeReviewIntegrationTargetStore(reopened.store.repository).targetByBranch(targetBranch),
   ).toMatchObject({
     target: {
+      baseRevision: publishedBase,
       remote: "github",
       repository: "github.com/example/repository",
       landingTaskID: node.task_id,
@@ -385,6 +422,7 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
       "owner",
     ),
   ).rejects.toThrow("different Git remote")
+  await reopened.runtime.command({ ...target, requestID: "reenroll-published-target" }, "owner")
   const reopenedTargetStore = new CodeReviewIntegrationTargetStore(reopened.store.repository)
   const normalized = reopened.store.atomic((db) =>
     reopenedTargetStore.bindPullRequestIn(

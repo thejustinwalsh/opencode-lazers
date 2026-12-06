@@ -151,6 +151,7 @@ import type { RetainedDependencyInstaller } from "./retained-verification/isolat
 import { RuntimeOperations } from "./runtime-operations.ts"
 import { PublicationService, type PublicationHost } from "./publication/service.ts"
 import { installPublication } from "./publication/store.ts"
+import { observePullRequest } from "./stack-watch/host.ts"
 import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts"
 import { cleanRestackWorkspace, verifyRestackedChild } from "./pr-delivery/restack.ts"
 import { PrDeliveryService, type PrDeliveryHost } from "./pr-delivery/service.ts"
@@ -704,6 +705,7 @@ export class TaskRuntime {
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
     this.commandPipeline = new CommandPipeline(this.core, {
+      observePullRequest: options.stackWatchHost?.observePullRequest ?? observePullRequest,
       checkOpenTaskPR: (targetID) => this.checkOpenTaskPR(targetID),
       ensureArchitectOwner: (...args) => this.ownership.ensureArchitectOwner(...args),
       assertSchedulerActive: (...args) => this.sources.assertSchedulerActive(...args),

@@ -10,6 +10,7 @@ import {
 } from "./review-watch.ts"
 import type { CommentJudge } from "./comment-triage.ts"
 import { globalSettingsIn } from "../../projects/settings.ts"
+import { readPublicationIn } from "../publication/store.ts"
 import { randomUUID } from "node:crypto"
 import type { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
@@ -524,7 +525,13 @@ export class PrDeliveryService {
           expectedBaseBranch: row.expectedBaseBranch,
           expectedBaseRevision: observation.baseRevision,
           policy: {
-            promoteDraft: policy.promoteDraft === true,
+            promoteDraft:
+              policy.promoteDraft === true &&
+              this.options.repository.read(
+                (db) =>
+                  readPublicationIn(db, row.projectDirectory, row.targetID)?.reviewedCommit ===
+                  observation.head,
+              ),
             draftChecks,
             reviewers: pendingReviewers,
             workflowReviewers: apps,

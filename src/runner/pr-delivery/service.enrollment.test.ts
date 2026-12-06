@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
+import { installPublication, PublicationStore } from "../publication/store.ts"
 import { readReviewWatchIn } from "./review-watch.ts"
 import { PrDeliveryService } from "./service.ts"
 import { installPrDelivery, type PrDeliveryObservation } from "./store.ts"
@@ -34,6 +35,7 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
   }
   let repository = new TaskRepository(database, directory)
   new CodeReviewIntegrationTargetStore(repository)
+  installPublication(repository)
   installPrDelivery(repository)
   repository.atomic((db) => {
     db.query(
@@ -74,12 +76,14 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
       0,
     )
   })
+  const promotionAttempts: boolean[] = []
   const host: PrDeliveryHost = {
     async observePullRequest() {
       return remote
     },
     async enrollPullRequest(input, _signal) {
-      if (remote.draft)
+      if (remote.draft) {
+        promotionAttempts.push(input.policy.promoteDraft === true)
         return {
           status: "pending",
           promoted: false,
@@ -88,6 +92,7 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
           pendingChecks: [],
           failedChecks: [],
         }
+      }
       enrollments.push([...(input.policy.reviewers ?? [])])
       if (enrollments.length === 1) throw new Error("GitHub unavailable")
       return {
@@ -142,6 +147,24 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
       brief: "Missing draft checks: renamed-job",
     })
 
+    expect(promotionAttempts).toEqual([false, false])
+    const publication = new PublicationStore(repository)
+    const input = {
+      projectDirectory: directory,
+      taskID,
+      targetID,
+      remote: "github",
+      repository: remote.repository,
+      headBranch: remote.branch!,
+      baseBranch: "main",
+    }
+    publication.enqueue({ ...input, reviewedCommit: "c".repeat(40) }, now)
+    now += 600_000
+    await running.tick()
+    publication.enqueue({ ...input, reviewedCommit: head }, now)
+    now += 600_000
+    await running.tick()
+    expect(promotionAttempts.slice(-2)).toEqual([false, true])
     await running.stop()
   } finally {
     repository.close()
