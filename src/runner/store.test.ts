@@ -79,6 +79,9 @@ test("active-attempt project-key migration backfills legacy rows once, not on re
       DROP TRIGGER observation_revision_runner_attempts_INSERT;
       DROP TRIGGER observation_revision_runner_attempts_UPDATE;
       DROP TRIGGER observation_revision_runner_attempts_DELETE;
+      DROP TRIGGER cleanup_revision_runner_attempts_INSERT;
+      DROP TRIGGER cleanup_revision_runner_attempts_UPDATE;
+      DROP TRIGGER cleanup_revision_runner_attempts_DELETE;
       DROP INDEX runner_attempts_active_project;
       ALTER TABLE runner_attempts DROP COLUMN project_directory;
     `),

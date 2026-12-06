@@ -1,3 +1,4 @@
+import { planIs } from "./identity-read.ts"
 import { readStackTaskIn } from "./stack-watch/store.ts"
 import { readTaskPrDeliveryIn } from "../code-review/integrations/task-delivery.ts"
 import { readPublicationIn } from "./publication/store.ts"
@@ -354,7 +355,7 @@ function retainedWorkspaceForHandoff(db: Database, planID: string, taskID: strin
   const row = db
     .query<{ payload: string; event: string }, [string, string]>(
       `SELECT payload,event FROM runner_transitions
-       WHERE plan_id=? AND task_id=?
+       WHERE ${planIs(db, "runner_transitions")} AND task_id=?
          AND event IN ('COMMITTED_WORKSPACE_DRIFT','COMMITTED_WORKSPACE_DRIFT_UNKNOWN')
        ORDER BY id DESC LIMIT 1`,
     )
