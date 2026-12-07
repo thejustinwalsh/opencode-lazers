@@ -58,12 +58,11 @@ import { observeNativeWorktreeActivity } from "./cleanup/native-worktree-activit
 import { sameCanonicalProjectDirectory } from "./cleanup/canonical-ownership.ts"
 import { nativeShellWorkingDirectories } from "./cleanup/native-shell-directories.ts"
 import {
-  nativeNoStartRevisionUnchanged,
-  nativeWorktreeCacheOption,
   observeNativeProjectRevision,
-  prepareNativeNoStartRevision,
+  prepareNativeNoStartCachePlan,
+  seedNativeTaskWorktreeCache,
+  type NativeNoStartCachePlan,
 } from "./native-worktree-cache.ts"
-import { seedNativeWorktreeCaches } from "./worktree-caches.ts"
 
 export type NativeInboxEndpoint = NonNullable<Awaited<ReturnType<typeof Service.discover>>>
 export type NativeInboxClient = {
@@ -1180,32 +1179,15 @@ export function nativeHost(
         directory: AbsolutePath.make(dirname(input.directory)),
         name: basename(input.directory),
       }
-      const requestedSibling =
-        resolve(create.from) === resolve(repository.projectDirectory) &&
-        resolve(create.directory) === resolve(`${repository.projectDirectory}.worktrees`)
-      let cachePlan:
-        | {
-            client: NativeInboxClient
-            revision: NonNullable<Awaited<ReturnType<typeof prepareNativeNoStartRevision>>>
-            option: unknown
-          }
-        | undefined
-      if (requestedSibling && (process.platform === "darwin" || process.platform === "linux"))
-        try {
-          const option = await nativeWorktreeCacheOption(
-            repository,
-            ctx.options?.worktreeCopyOnWrite,
-          )
-          if (option !== undefined) {
-            const client = await connectedClient()
-            const revision = await prepareNativeNoStartRevision(() =>
-              readNativeProjectRevision(client),
-            )
-            if (revision) cachePlan = { client, revision, option }
-          }
-        } catch {
-          // Cache eligibility is optional; native creation keeps its unmodified failure semantics.
-        }
+      const cachePlan: NativeNoStartCachePlan<NativeInboxClient> | undefined =
+        await prepareNativeNoStartCachePlan({
+          sourceDirectory: create.from,
+          directory: create.directory,
+          repository,
+          pluginOption: ctx.options?.worktreeCopyOnWrite,
+          getClient: connectedClient,
+          readRevision: readNativeProjectRevision,
+        })
       let operation: ReturnType<typeof ctx.worktree.create>
       try {
         operation = ctx.worktree.create(create)
@@ -1217,27 +1199,14 @@ export function nativeHost(
       const exit = await Effect.runPromiseExit(operation)
       if (Exit.isSuccess(exit)) {
         const directory = exit.value.directory
-        if (
-          cachePlan &&
-          resolve(dirname(directory)) === resolve(`${repository.projectDirectory}.worktrees`)
-        )
-          try {
-            if (
-              (await registeredGitWorktree(cachePlan.client, directory)) &&
-              (await nativeNoStartRevisionUnchanged(cachePlan.revision, () =>
-                readNativeProjectRevision(cachePlan.client),
-              ))
-            ) {
-              const option = await nativeWorktreeCacheOption(
-                repository,
-                ctx.options?.worktreeCopyOnWrite,
-              )
-              if (option !== undefined)
-                await seedNativeWorktreeCaches(repository.projectDirectory, directory, option)
-            }
-          } catch {
-            // A failed observation or optional cache seed must not change native success.
-          }
+        await seedNativeTaskWorktreeCache({
+          plan: cachePlan,
+          directory,
+          repository,
+          pluginOption: ctx.options?.worktreeCopyOnWrite,
+          registeredGitWorktree,
+          readRevision: readNativeProjectRevision,
+        })
         return directory
       }
       const [reason] = exit.cause.reasons

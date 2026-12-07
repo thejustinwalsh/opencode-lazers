@@ -1,8 +1,10 @@
 import { projectKeyFor } from "../project-key.ts"
 import { worktreeCopyOnWriteOption } from "../projects/setting-schemas.ts"
 import { projectKeyOfDirectory, projectSettings } from "../projects/settings.ts"
+import { dirname, resolve } from "node:path"
 import { sameCanonicalProjectDirectory } from "./cleanup/canonical-ownership.ts"
 import type { TaskRepository } from "../storage.ts"
+import { seedNativeWorktreeCaches } from "./worktree-caches.ts"
 
 type NativeProjectRevision = {
   projectID: string
@@ -12,6 +14,11 @@ type NativeProjectRevision = {
 }
 
 type ReadProjectRevision = () => Promise<NativeProjectRevision | undefined>
+
+export type NativeNoStartCachePlan<Client> = {
+  client: Client
+  revision: NativeProjectRevision
+}
 
 const REVISION_CLOCK_WAIT_MS = 25
 
@@ -63,7 +70,7 @@ export async function observeNativeProjectRevision(input: {
   }
 }
 
-export async function nativeWorktreeCacheOption(
+async function nativeWorktreeCacheOption(
   repository: Pick<TaskRepository, "projectDirectory" | "read">,
   pluginOption: unknown,
 ) {
@@ -133,4 +140,57 @@ export async function nativeNoStartRevisionUnchanged(
   return Boolean(
     after && noStartConfigured(after) && sameRevision(before, after) && now() > after.updated,
   )
+}
+
+export async function prepareNativeNoStartCachePlan<Client>(input: {
+  sourceDirectory: string
+  directory: string
+  repository: Pick<TaskRepository, "projectDirectory" | "read">
+  pluginOption: unknown
+  getClient(): Promise<Client>
+  readRevision(client: Client): Promise<NativeProjectRevision | undefined>
+}): Promise<NativeNoStartCachePlan<Client> | undefined> {
+  if (
+    resolve(input.sourceDirectory) !== resolve(input.repository.projectDirectory) ||
+    resolve(input.directory) !== resolve(`${input.repository.projectDirectory}.worktrees`) ||
+    (process.platform !== "darwin" && process.platform !== "linux")
+  )
+    return
+  try {
+    const option = await nativeWorktreeCacheOption(input.repository, input.pluginOption)
+    if (option === undefined) return
+    const client = await input.getClient()
+    const revision = await prepareNativeNoStartRevision(() => input.readRevision(client))
+    if (revision) return { client, revision }
+  } catch {
+    // Eligibility is optional; native worktree creation retains its failure semantics.
+  }
+}
+
+export async function seedNativeTaskWorktreeCache<Client>(input: {
+  plan: NativeNoStartCachePlan<Client> | undefined
+  directory: string
+  repository: Pick<TaskRepository, "projectDirectory" | "read">
+  pluginOption: unknown
+  registeredGitWorktree(client: Client, directory: string): Promise<boolean>
+  readRevision(client: Client): Promise<NativeProjectRevision | undefined>
+}) {
+  const plan = input.plan
+  if (
+    !plan ||
+    resolve(dirname(input.directory)) !== resolve(`${input.repository.projectDirectory}.worktrees`)
+  )
+    return
+  try {
+    if (!(await input.registeredGitWorktree(plan.client, input.directory))) return
+    if (
+      !(await nativeNoStartRevisionUnchanged(plan.revision, () => input.readRevision(plan.client)))
+    )
+      return
+    const option = await nativeWorktreeCacheOption(input.repository, input.pluginOption)
+    if (option !== undefined)
+      await seedNativeWorktreeCaches(input.repository.projectDirectory, input.directory, option)
+  } catch {
+    // Optional cache seeding never changes native worktree success.
+  }
 }
