@@ -159,8 +159,12 @@ export default Plugin.define({
       const projectKey =
         projectKeyOfDirectory(repository, repository.projectDirectory) ??
         (yield* Effect.promise(() => projectKeyFor(repository.projectDirectory))).key
-      const projectsDefaults = projectsDefaultsOf(ctx.options, projectKey)
-      yield* Effect.sync(() => setProjectOverviewDefaults(repository, projectsDefaults))
+      // OpenCode selects strategies from the canonical location's configuration, not a linked
+      // checkout's. A linked checkout boot must not overwrite the canonical UI default.
+      const canonical = ctx.location.directory === ctx.location.project.canonical
+      const projectsDefaults = projectsDefaultsOf(ctx.options, canonical ? projectKey : undefined)
+      if (canonical)
+        yield* Effect.sync(() => setProjectOverviewDefaults(repository, projectsDefaults))
       yield* sectionEffect(
         "setup:WorktreeCopyOnWrite",
         Effect.gen(function* () {

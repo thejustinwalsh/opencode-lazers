@@ -216,7 +216,7 @@ export function projectsDefaultsOf(
 }
 
 /** Defaults observed from each canonical project, scoped to its LAZERS installation database. */
-const defaultsKey = Symbol.for("lazers.project-overview.defaults.v1")
+const defaultsKey = Symbol.for("lazers.project-overview.defaults.v2")
 const host = globalThis as typeof globalThis & { [defaultsKey]?: Map<string, ProjectsDefaults> }
 const defaultsByDatabase = () => (host[defaultsKey] ??= new Map())
 const defaults = (databasePath: string): ProjectsDefaults =>
