@@ -11,9 +11,10 @@ import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations
 import { enrollPullRequest } from "./review-enrollment.ts"
 import { installPublication, PublicationStore } from "../publication/store.ts"
 import { PrDeliveryService } from "./service.ts"
-import { acknowledgePrFeedback, type PrReviewAction } from "./review-watch.ts"
+import { acknowledgePrFeedback, readReviewWatchIn, type PrReviewAction } from "./review-watch.ts"
 import { installPrDelivery } from "./store.ts"
 import type { PrDeliveryHost } from "./host.ts"
+import type { CommentBatch, CommentScores } from "./comment-triage.ts"
 
 import { factsFor, head, observation, review } from "./review.fixture.ts"
 
@@ -99,7 +100,13 @@ test("PR Watch survives restart, delivers each current action once, and closes a
   }
   let autoAttempts = 0
   let holdNotification = true
-  const judged: string[][] = []
+  const judged: CommentBatch[] = []
+  let deferJudgment:
+    | {
+        started: (action: CommentBatch) => void
+        result: Promise<CommentScores>
+      }
+    | undefined
   const start = (repository: TaskRepository) => {
     const store = new RunnerStore(repository)
     return new PrDeliveryService({
@@ -109,7 +116,13 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       now: () => now,
       wake: (delay) => wakes.push(delay),
       commentJudge: async (batch, _cutoff, signal) => {
-        judged.push(batch.comments)
+        judged.push(batch)
+        if (deferJudgment) {
+          const { started, result } = deferJudgment
+          deferJudgment = undefined
+          started(batch)
+          return result
+        }
         if (interruptNextJudgment) {
           interruptNextJudgment = false
           judgmentStarted()
@@ -660,31 +673,82 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     })
     expect(judged).toHaveLength(1)
     expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(beforeTriage)
+    // Simulate a saved partial classifier payload without changing the watch brief or item key.
+    const actionID = () =>
+      repository.read((db) => readReviewWatchIn(db, directory, targetID)!.actionID!)
+    const interruptedID = actionID()
+    repository.atomic((db) => {
+      db.query(
+        "UPDATE runner_pr_review_actions SET action_json=json_patch(action_json,?) WHERE id=?",
+      ).run(
+        JSON.stringify({
+          bypassReason: "unresolved-thread",
+          commentBatch: { comments: ["old excerpt"], context: ["old context"] },
+        }),
+        interruptedID,
+      )
+    })
     repository.close()
     repository = new TaskRepository(database, directory)
     service = start(repository)
     now += 60_000
+    await service.reconcileTaskPR(targetID)
     await tick()
     expect(judged).toHaveLength(2)
+    expect(judged[1]).toEqual(judged[0])
+    expect(judged[1]!.comments[0]).toContain(note.body)
     await tick(now)
     expect(judged).toHaveLength(2)
-    remote.review!.comments = [
-      { ...note, body: "Does this also fix the Android build?", updatedAt: "2026-12-05T01:00:00Z" },
-    ]
+    const revisedNote = { ...note, updatedAt: "2026-12-05T01:00:00Z" }
+    remote.review!.comments = [revisedNote]
     await tick(now + 90_000)
-    await tick(now + 12_000)
+    const started = Promise.withResolvers<CommentBatch>()
+    const result = Promise.withResolvers<CommentScores>()
+    deferJudgment = { started: started.resolve, result: result.promise }
+    const judging = tick(now + 12_000)
+    let refreshedID: string | undefined
+    try {
+      expect((await started.promise).comments[0]).toContain(note.body)
+      refreshedID = actionID()
+      const earlier = {
+        ...visitorComment,
+        authorType: "Bot" as const,
+        createdAt: "2026-12-05T00:00:00Z",
+      }
+      remote.review!.comments = [
+        earlier,
+        { ...revisedNote, body: "Does this also fix the Android build?" },
+      ]
+      await service.reconcileTaskPR(targetID)
+    } finally {
+      result.resolve({ model: "test/jev", broad: 0.99 })
+      await judging
+    }
+    expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(beforeTriage)
+    await tick(now)
     expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(beforeTriage + 1)
-    expect(judged).toHaveLength(3)
+    expect(delivered.at(-1)?.id).toBe(refreshedID)
+    expect(delivered.at(-1)?.brief).toContain("Does this also fix the Android build?")
+    expect(judged).toHaveLength(4)
+    expect(judged.at(-1)).toEqual({
+      comments: [`visitor: Does this also fix the Android build? ${prURL}#issuecomment-100`],
+      context: ["visitor: Can we support this input?"],
+    })
     const decisions = repository.read((db) =>
       db
         .query(
-          "SELECT decision,cutoff FROM runner_pr_comment_decisions WHERE scores IS NOT NULL ORDER BY rowid",
+          "SELECT action_id AS id,decision,cutoff,brief FROM runner_pr_comment_decisions WHERE scores IS NOT NULL ORDER BY rowid",
         )
         .all(),
     )
     expect(decisions).toEqual([
-      { decision: "skip", cutoff: 0.95 },
-      { decision: "wake", cutoff: 0.95 },
+      {
+        id: interruptedID,
+        decision: "skip",
+        cutoff: 0.95,
+        brief: expect.stringContaining(note.body),
+      },
+      { id: refreshedID, decision: "wake", cutoff: 0.95, brief: delivered.at(-1)!.brief },
     ])
     acknowledgePrFeedback(
       repository,
