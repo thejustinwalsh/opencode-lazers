@@ -635,7 +635,7 @@ test("publisher advances verified prefix rewrites and re-verifies legacy stale a
     ),
   ).toEqual({ id: original.id })
 
-  const verified: Array<{ reviewedHead: string; parent: string }> = []
+  const verified: Array<{ reviewedHead: string; parent: string; pendingCommit?: string }> = []
   const published: Array<{
     reviewedCommit: string
     expectedRemoteHead?: string | null
@@ -648,7 +648,11 @@ test("publisher advances verified prefix rewrites and re-verifies legacy stale a
       now: () => 100,
       host: { observePullRequest: async () => currentObservation },
       verifyRewrite: async (row, observation, parent) => {
-        verified.push({ reviewedHead: row.reviewedHead, parent })
+        verified.push({
+          reviewedHead: row.reviewedHead,
+          parent,
+          ...(row.pendingCommit && { pendingCommit: row.pendingCommit }),
+        })
         expect(observation.head).toBe(rewrittenHead)
       },
     })
@@ -706,6 +710,19 @@ test("publisher advances verified prefix rewrites and re-verifies legacy stale a
       oldHead,
     ),
   ).toEqual({ number: 10, branch: parentBranch, commit: parentMerge })
+  expect(
+    publicationRewriteParent(
+      new PrDeliveryStore(repo).read("/project", target1)!,
+      {
+        ...currentObservation,
+        stack: {
+          ...currentObservation.stack!,
+          members: [originalObservation.stack!.members[0]!, currentObservation.stack!.members[1]!],
+        },
+      },
+      oldHead,
+    ),
+  ).toBeUndefined()
   await services.delivery.stop()
   await services.publisher.stop()
 
@@ -756,7 +773,7 @@ test("publisher advances verified prefix rewrites and re-verifies legacy stale a
   expect(await services.publisher.tick()).toBe(1)
   expect(verified).toEqual([
     { reviewedHead: oldHead, parent: parentMerge },
-    { reviewedHead: oldHead, parent: parentMerge },
+    { reviewedHead: oldHead, parent: parentMerge, pendingCommit: pendingHead },
   ])
   expect(published).toEqual([
     {

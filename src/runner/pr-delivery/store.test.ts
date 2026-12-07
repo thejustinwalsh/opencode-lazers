@@ -13,6 +13,7 @@ import {
   type PrDeliveryObservation,
 } from "./store.ts"
 import { replanTaskPR } from "./replan.ts"
+import { claimPrDelivery } from "./lease.ts"
 
 const roots: string[] = []
 const repos: TaskRepository[] = []
@@ -456,20 +457,6 @@ test("a prefix rewrite updates the target and survivor together only after verif
       2,
     ),
   ).toBe(true)
-  const pendingPublication = publications.enqueue(
-    {
-      projectDirectory,
-      taskID,
-      targetID,
-      reviewedCommit: commit("f"),
-      remote: bound.remote,
-      repository: bound.repository,
-      headBranch: bound.branch,
-      baseBranch: bound.baseBranch,
-    },
-    3,
-  )
-  expect(pendingPublication.id).toBe(originalPublication.id)
   const store = new PrDeliveryStore(repo)
   store.bind(bound)
   const parent = {
@@ -523,7 +510,42 @@ test("a prefix rewrite updates the target and survivor together only after verif
     store.observe(projectDirectory, targetID, { ...rewritten, base: "release" }, undefined, true)
       .state,
   ).toBe("reconcile")
-  const healed = store.observe(projectDirectory, targetID, rewritten, undefined, true)
+  expect(claimPrDelivery(repo, targetID, 4, 1, "original")).toBe(true)
+  const expired = store.read(projectDirectory, targetID)!
+  const readback = { ...rewritten, now: 5 }
+  expect(() =>
+    store.observe(
+      projectDirectory,
+      targetID,
+      readback,
+      expired.version,
+      true,
+      undefined,
+      "original",
+    ),
+  ).toThrow("lease expired")
+  expect(claimPrDelivery(repo, targetID, 5, 10, "replacement")).toBe(true)
+  expect(() =>
+    store.observe(
+      projectDirectory,
+      targetID,
+      readback,
+      expired.version,
+      true,
+      undefined,
+      "original",
+    ),
+  ).toThrow("newer task reconciliation")
+  expect(store.read(projectDirectory, targetID)?.reviewedHead).toBe(child.head)
+  const healed = store.observe(
+    projectDirectory,
+    targetID,
+    readback,
+    store.read(projectDirectory, targetID)!.version,
+    true,
+    undefined,
+    "replacement",
+  )
   expect(healed).toMatchObject({
     state: "stacked",
     reviewedHead: commit("c"),
@@ -540,25 +562,24 @@ test("a prefix rewrite updates the target and survivor together only after verif
     ),
   ).toEqual({ observed_head: commit("c"), base_branch: "main" })
   expect(
-    repo.read((db) =>
-      db
-        .query<
-          {
-            reviewed_commit: string
-            published_commit: string
-            base_branch: string
-            state: string
-          },
-          [string]
-        >(
-          "SELECT reviewed_commit,published_commit,base_branch,state FROM runner_publications WHERE target_id=?",
-        )
-        .get(targetID),
+    publications.enqueue(
+      {
+        projectDirectory,
+        taskID,
+        targetID,
+        reviewedCommit: commit("f"),
+        remote: bound.remote,
+        repository: bound.repository,
+        headBranch: bound.branch,
+        baseBranch: "main",
+      },
+      3,
     ),
-  ).toEqual({
-    reviewed_commit: commit("f"),
-    published_commit: commit("c"),
-    base_branch: "main",
+  ).toMatchObject({
+    id: originalPublication.id,
+    reviewedCommit: commit("f"),
+    publishedCommit: commit("c"),
+    baseBranch: "main",
     state: "queued",
   })
 })

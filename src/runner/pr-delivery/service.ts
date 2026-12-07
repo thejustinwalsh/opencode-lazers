@@ -26,6 +26,7 @@ import {
   type PublicationAnchorAdvance,
 } from "./store.ts"
 import type { PrDeliveryHost } from "./host.ts"
+import type { RewriteSource } from "./restack.ts"
 import {
   claimDuePrDeliveries,
   claimPrDelivery,
@@ -58,7 +59,7 @@ export type PrDeliveryServiceOptions = {
   ) => Promise<"submitted" | "manual" | "retry" | void>
   cleanWorkspace?: (now: number) => Promise<void>
   verifyRewrite?: (
-    row: PrDeliveryRow,
+    row: RewriteSource,
     observation: PrDeliveryObservation,
     parent: string,
     signal: AbortSignal,
@@ -130,13 +131,13 @@ export class PrDeliveryService {
     signal?.throwIfAborted()
     const active = this.inFlightTargets.get(targetID)
     if (active) return waitForSignal(active, signal)
-    const anchor = this.publicationAnchor(targetID)
-    return waitForSignal(
-      this.startReconciliation(targetID, () =>
-        this.reconcileTaskPROnce(targetID, signal, anchor ?? undefined),
-      )!,
-      signal,
-    )
+    const operation = this.reconcileTaskPROnce(targetID, signal, this.publicationAnchor(targetID))
+    this.inFlightTargets.set(targetID, operation)
+    const clear = () => {
+      if (this.inFlightTargets.get(targetID) === operation) this.inFlightTargets.delete(targetID)
+    }
+    operation.then(clear, clear)
+    return waitForSignal(operation, signal)
   }
 
   private async reconcileTaskPROnce(
@@ -151,20 +152,6 @@ export class PrDeliveryService {
     if (!claimPrDelivery(this.options.repository, targetID, this.now(), this.leaseMs, ticket))
       throw new Error("The PR reconciliation was claimed by another runtime")
     return this.observe(targetID, ticket, true, signal, publicationAnchor)
-  }
-
-  private startReconciliation(
-    targetID: string,
-    start: () => Promise<PrDeliveryRow>,
-  ): Promise<PrDeliveryRow> | undefined {
-    if (this.inFlightTargets.has(targetID)) return
-    const operation = start()
-    this.inFlightTargets.set(targetID, operation)
-    const clear = () => {
-      if (this.inFlightTargets.get(targetID) === operation) this.inFlightTargets.delete(targetID)
-    }
-    operation.then(clear, clear)
-    return operation
   }
 
   private publicationAnchor(targetID: string): PublicationAnchorAdvance | undefined {
@@ -199,16 +186,18 @@ export class PrDeliveryService {
     signal: AbortSignal,
     read: () => Promise<PrDeliveryObservation>,
     stillCurrent: (current: PrDeliveryObservation) => boolean,
+    source: RewriteSource = row,
   ): Promise<{ current: PrDeliveryObservation; failure?: string }> {
     const renewal = setInterval(
       () => {
+        const now = this.now()
         const held = this.options.repository.atomic(
           (db) =>
             db
               .query(
-                "UPDATE runner_pr_deliveries SET lease_expires_at=? WHERE project_directory=? AND target_id=? AND version=? AND lease_owner=?",
+                "UPDATE runner_pr_deliveries SET lease_expires_at=? WHERE project_directory=? AND target_id=? AND version=? AND lease_owner=? AND lease_expires_at>?",
               )
-              .run(this.now() + this.leaseMs, row.projectDirectory, targetID, row.version, ticket)
+              .run(now + this.leaseMs, row.projectDirectory, targetID, row.version, ticket, now)
               .changes,
         )
         if (!held) controller.abort()
@@ -218,7 +207,7 @@ export class PrDeliveryService {
     try {
       let failure: string | undefined
       try {
-        await this.options.verifyRewrite!(row, candidate, parent, signal)
+        await this.options.verifyRewrite!(source, candidate, parent, signal)
       } catch (error) {
         failure =
           "Architect review required. " + (error instanceof Error ? error.message : String(error))
@@ -308,15 +297,8 @@ export class PrDeliveryService {
     )
       return { observation, verifiedRewrite: false }
 
-    const verificationRow: PrDeliveryRow = {
-      ...row,
-      reviewedHead: publicationAnchor.expectedPublishedCommit,
-      expectedBaseBranch: parent.branch,
-      currentBelowPullRequest: parent.number,
-      lastBelowPullRequest: parent.number,
-    }
     const result = await this.verifyRewriteCandidate(
-      verificationRow,
+      row,
       targetID,
       ticket,
       controller,
@@ -338,6 +320,11 @@ export class PrDeliveryService {
           currentParent.branch === parent.branch &&
           currentParent.commit === parent.commit
         )
+      },
+      {
+        ...row,
+        reviewedHead: publicationAnchor.expectedPublishedCommit,
+        pendingCommit: publicationAnchor.reviewedCommit,
       },
     )
     const verifiedRewrite = !result.failure
@@ -544,6 +531,12 @@ export class PrDeliveryService {
     const controller = new AbortController()
     const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
     const previousParent = row.currentBelowPullRequest ?? row.lastBelowPullRequest
+    const previousParentBranch =
+      row.observation?.stack?.members.find((member) => member.number === previousParent)?.branch ??
+      (row.observation?.landedParent?.number === previousParent
+        ? row.observation?.landedParent?.branch
+        : undefined) ??
+      row.expectedBaseBranch
     const targetPolicy = this.targets.target(targetID)?.target.reviewPolicy
     const repoRules = this.options.repository.read((db) =>
       repositoryReviewIn(db, row.projectDirectory),
@@ -572,7 +565,7 @@ export class PrDeliveryService {
             watchDraft ||
             (row.observation?.draft === false && row.observation.state === "OPEN"),
           ...(previousParent && {
-            previousParent: { number: previousParent, branch: row.expectedBaseBranch },
+            previousParent: { number: previousParent, branch: previousParentBranch },
           }),
           ...((row.currentStackNumber ?? row.lastStackNumber)
             ? { expectedStackNumber: row.currentStackNumber ?? row.lastStackNumber! }
@@ -617,6 +610,7 @@ export class PrDeliveryService {
             row.version,
             rewrite.verifiedRewrite,
             rewrite.publicationAnchorAdvance,
+            ticket,
           )
           const reviewChanged = observeReviewWatchIn(
             db,

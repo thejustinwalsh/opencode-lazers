@@ -366,7 +366,7 @@ function advancePublicationAnchorIn(
          SET published_commit=?,base_branch=?,updated_at=?
          WHERE project_directory=? AND target_id=? AND task_id=? AND remote=? AND repository=?
            AND head_branch=? AND id=? AND published_commit=? AND reviewed_commit=?
-           AND state IN ('queued','publishing')`,
+           AND state IN ('queued','publishing','published')`,
       )
       .run(
         rewrittenHead,
@@ -397,6 +397,8 @@ function advanceVerifiedPublicationAnchorIn(
 ): boolean {
   if (actionable) return true
   if (publicationAnchorAdvance) {
+    if (!verifiedRewrite || publicationAnchorAdvance.reviewedCommit !== row.reviewedHead)
+      return false
     return advancePublicationAnchorIn(
       db,
       row,
@@ -417,7 +419,7 @@ function advanceVerifiedPublicationAnchorIn(
     .query<{ id: string; reviewed_commit: string }, [string, string, string, string]>(
       `SELECT id,reviewed_commit FROM runner_publications
        WHERE project_directory=? AND target_id=? AND task_id=? AND published_commit=?
-         AND state IN ('queued','publishing') LIMIT 1`,
+         AND state IN ('queued','publishing','published') LIMIT 1`,
     )
     .get(row.projectDirectory, row.targetID, row.taskID, row.reviewedHead)
   if (!publication) return true
@@ -595,87 +597,6 @@ function isPublicationRewriteIdentity(
   )
 }
 
-function samePublicationRewriteEvidence(
-  candidate: PrDeliveryObservation,
-  evidence: PrDeliveryObservation | undefined,
-): evidence is PrDeliveryObservation {
-  return (
-    !!evidence &&
-    evidence.authoritative === true &&
-    evidence.repository === candidate.repository &&
-    evidence.pullRequestNumber === candidate.pullRequestNumber &&
-    evidence.pullRequestURL === candidate.pullRequestURL &&
-    evidence.branch === candidate.branch &&
-    evidence.head === candidate.head &&
-    evidence.base === candidate.base &&
-    evidence.baseRevision === candidate.baseRevision &&
-    evidence.state === "OPEN"
-  )
-}
-
-function isCurrentPublicationStack(
-  info: ReturnType<typeof checkedStack>,
-  row: PrDeliveryRow,
-  observation: PrDeliveryObservation,
-): boolean {
-  if (
-    !info.stack ||
-    info.reason ||
-    !info.validBase ||
-    info.stack.repository !== row.repository ||
-    info.stack.trunk !== observation.defaultBranch ||
-    info.index < 0
-  )
-    return false
-  return true
-}
-
-function publicationPrefixParent(
-  info: ReturnType<typeof checkedStack>,
-  previous: number,
-): { valid: boolean; member?: PrDeliveryMember } {
-  const prefix = info.members.slice(0, info.index)
-  if (!prefix.every((member) => member.state === "MERGED" && !!member.mergedAt))
-    return { valid: false }
-  const member = prefix.at(-1)
-  if (member && member.number !== previous) return { valid: false }
-  return { valid: true, member }
-}
-
-function landedPublicationParentMatches(
-  landed: PrDeliveryObservation["landedParent"],
-  observation: PrDeliveryObservation,
-  previous: number,
-  member?: PrDeliveryMember,
-): boolean {
-  if (!landed) return true
-  return (
-    landed.number === previous &&
-    landed.destination === observation.base &&
-    !!landed.mergedAt &&
-    (!member || landed.branch === member.branch)
-  )
-}
-
-function publicationStackParent(
-  row: PrDeliveryRow,
-  observation: PrDeliveryObservation,
-  evidence: PrDeliveryObservation,
-  previous: number,
-): { number: number; branch: string; commit: string } | undefined {
-  const info = checkedStack({ ...row, reviewedHead: observation.head }, evidence)
-  if (!isCurrentPublicationStack(info, row, observation)) return
-  const prefix = publicationPrefixParent(info, previous)
-  if (!prefix.valid) return
-  const landed = evidence.landedParent
-  if (!landedPublicationParentMatches(landed, observation, previous, prefix.member)) return
-  const branch = prefix.member?.branch ?? landed?.branch
-  const commit =
-    prefix.member?.mergeCommit ?? (landed?.number === previous ? landed.mergeCommit : undefined)
-  if (!branch || branch === observation.base || !commit) return
-  return { number: previous, branch, commit }
-}
-
 export function publicationRewriteParent(
   row: PrDeliveryRow,
   observation: PrDeliveryObservation,
@@ -684,11 +605,18 @@ export function publicationRewriteParent(
   if (!isPublicationRewriteIdentity(row, observation, publicationAnchor)) return
   const previous = row.currentBelowPullRequest ?? row.lastBelowPullRequest
   if (!previous) return
-  for (const evidence of [observation, row.observation]) {
-    if (!samePublicationRewriteEvidence(observation, evidence)) continue
-    const parent = publicationStackParent(row, observation, evidence, previous)
-    if (parent) return parent
-  }
+  const info = checkedStack({ ...row, reviewedHead: observation.head }, observation)
+  const member = info.members[info.index - 1]
+  // An observed parent outside the prefix is not a pruned parent.
+  if (!member && info.members.some((entry) => entry.number === previous)) return
+  const branch = member?.branch ?? observation.landedParent?.branch
+  if (!branch) return
+  if (!member?.mergeCommit && observation.landedParent?.branch !== branch) return
+  const commit = restackedParent(
+    { ...row, reviewedHead: publicationAnchor, expectedBaseBranch: branch },
+    observation,
+  )
+  if (commit) return { number: previous, branch, commit }
 }
 
 function updateRow(
@@ -933,6 +861,7 @@ export class PrDeliveryStore {
     expectedVersion?: number,
     verifiedRewrite = false,
     publicationAnchorAdvance?: PublicationAnchorAdvance,
+    leaseOwner?: string,
   ): PrDeliveryRow {
     const now = observation.now ?? Date.now()
     return this.repository.atomic((db) => {
@@ -940,6 +869,11 @@ export class PrDeliveryStore {
       if (!row) throw new Error("PR delivery target is not bound")
       if (expectedVersion !== undefined && row.version !== expectedVersion)
         throw new Error("A newer task reconciliation superseded this GitHub observation")
+      if (
+        leaseOwner !== undefined &&
+        (row.leaseOwner !== leaseOwner || (row.leaseExpiresAt ?? 0) <= now)
+      )
+        throw new Error("The PR reconciliation lease expired before recording the observation")
       const identityError =
         observation.repository !== row.repository
           ? "Remote observation belongs to a different repository"
