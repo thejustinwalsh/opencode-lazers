@@ -109,17 +109,31 @@ export class DecisionViews {
   }
 
   private connection() {
-    if (!this.shared) {
-      this.shared = acquireSharedConnection(this.path)
-      ensureDecisionViewSchema(this.shared)
-    }
-    return this.shared
+    return (this.shared ??= acquireSharedConnection(this.path))
   }
 
   /** The view of `request`, created when missing; its build starts now. A point write. */
   open(projectDirectory: string, request: DecisionViewRequest): number {
     if (this.closed) throw new Error("Model decision views are closed")
-    const db = this.connection().db
+    const shared = this.connection()
+    const db = shared.db
+    // The caller retries contention asynchronously; don't spend the shared connection's
+    // synchronous SQLite wait on every attempt. Restore its policy before yielding.
+    const { timeout } = db.query<{ timeout: number }, []>("PRAGMA busy_timeout").get()!
+    db.exec("PRAGMA busy_timeout = 0")
+    try {
+      ensureDecisionViewSchema(shared)
+      return this.admit(db, projectDirectory, request)
+    } finally {
+      db.exec(`PRAGMA busy_timeout = ${timeout}`)
+    }
+  }
+
+  private admit(
+    db: SharedConnection["db"],
+    projectDirectory: string,
+    request: DecisionViewRequest,
+  ) {
     const now = this.now()
     const view = db
       .transaction(() => openDecisionView(db, projectDirectory, request, now))

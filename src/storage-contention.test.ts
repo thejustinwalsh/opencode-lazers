@@ -221,13 +221,20 @@ function modelContentionFixture(admissionDeadlineMs?: number) {
     },
     async () => [],
   )
+  const attempted = Promise.withResolvers<void>()
   const unregister = registerDecisionViewOpener(CONTENTION_PROJECT, {
     datastoreID: CONTENTION_DATASTORE,
     ...(admissionDeadlineMs === undefined ? {} : { admissionDeadlineMs }),
-    open: (request) =>
-      views.open(CONTENTION_PROJECT, StoredDecisionViewRequestSchema.parse(request)),
+    open(request) {
+      try {
+        return views.open(CONTENTION_PROJECT, StoredDecisionViewRequestSchema.parse(request))
+      } finally {
+        attempted.resolve()
+      }
+    },
     release: (viewID) => views.release(viewID),
   })
+  let operatorScope = contentionOperatorScope
   const service = createStreamsService({
     pool,
     changed: () => {},
@@ -238,7 +245,7 @@ function modelContentionFixture(admissionDeadlineMs?: number) {
       assertRead: async () => {},
       assertAction: async () => {},
     },
-    resolveOperatorScope: () => contentionOperatorScope,
+    resolveOperatorScope: () => operatorScope,
   })
   asyncCleanups.push(async () => {
     service.dispose()
@@ -247,7 +254,18 @@ function modelContentionFixture(admissionDeadlineMs?: number) {
     await pool.close()
     shared.release()
   })
-  return { builds, path, repository, service, views }
+  return {
+    attempted: attempted.promise,
+    builds,
+    path,
+    repository,
+    service,
+    unregister,
+    views,
+    changeScope: () => {
+      operatorScope = { ...operatorScope, directories: [] }
+    },
+  }
 }
 
 function openModelView(
@@ -301,7 +319,7 @@ function beginContentionLock(path: string) {
 test.each(["ordinary", "pooled"] as const)(
   "%s Models stream admission retries a temporary external writer lock",
   async (kind) => {
-    const { builds, path, repository, service, views } = modelContentionFixture()
+    const { attempted, builds, path, repository, service, views } = modelContentionFixture()
     const lock = beginContentionLock(path)
     let settled = false
     const opening = openModelView(service, kind).finally(() => {
@@ -309,7 +327,7 @@ test.each(["ordinary", "pooled"] as const)(
     })
     void opening.catch(() => {})
     try {
-      await Bun.sleep(SQLITE_BUSY_TIMEOUT_MS + 40)
+      await Promise.race([attempted, opening])
       expect(settled).toBe(false)
       expect(service.size).toBe(0)
 
@@ -336,8 +354,17 @@ test.each(["ordinary", "pooled"] as const)(
               )!.count,
         ),
       ).toBe(1)
-      service.close({ stream: kind })
-      expect(views.holders(id!)).toBe(0)
+      const unregisterReplacement = registerDecisionViewOpener(CONTENTION_PROJECT, {
+        datastoreID: CONTENTION_DATASTORE,
+        open: () => id!,
+        release: () => {},
+      })
+      try {
+        service.close({ stream: kind })
+        expect(views.holders(id!)).toBe(0)
+      } finally {
+        unregisterReplacement()
+      }
     } finally {
       lock.unlock()
       if (!settled) await opening.catch(() => {})
@@ -348,9 +375,50 @@ test.each(["ordinary", "pooled"] as const)(
 test("exhausted Models view admission leaves no row, holder, stream, or build", async () => {
   const { builds, path, repository, service, views } = modelContentionFixture(100)
   beginContentionLock(path)
-  await expect(openModelView(service, "ordinary")).rejects.toThrow(/database is busy/)
+  let ticks = 0
+  const timer = setInterval(() => ticks++, 5)
+  try {
+    await expect(openModelView(service, "ordinary")).rejects.toThrow(/database is busy/)
+  } finally {
+    clearInterval(timer)
+  }
+  expect(ticks).toBeGreaterThan(0)
   expect(service.size).toBe(0)
   expect(contentionViewID(repository)).toBeUndefined()
   expect(views.holders(1)).toBe(0)
   expect(builds).toHaveLength(0)
+})
+
+test.each([
+  "opener unregistered",
+  "opener replaced",
+  "operator scope changed",
+  "stream closed",
+] as const)("pooled admission does not write after %s while waiting", async (reason) => {
+  const fixture = modelContentionFixture()
+  const lock = beginContentionLock(fixture.path)
+  const opening = openModelView(fixture.service, "pooled")
+  let unregisterReplacement: (() => void) | undefined
+  try {
+    await Promise.race([fixture.attempted, opening])
+    if (reason === "opener unregistered") fixture.unregister()
+    else if (reason === "opener replaced")
+      unregisterReplacement = registerDecisionViewOpener(CONTENTION_PROJECT, {
+        datastoreID: CONTENTION_DATASTORE,
+        open: (request) =>
+          fixture.views.open(CONTENTION_PROJECT, StoredDecisionViewRequestSchema.parse(request)),
+        release: (id) => fixture.views.release(id),
+      })
+    else if (reason === "operator scope changed") fixture.changeScope()
+    else fixture.service.close({ stream: "pooled" })
+    lock.unlock()
+    await expect(opening).rejects.toThrow(/unavailable|scope changed|disposed/)
+  } finally {
+    lock.unlock()
+    unregisterReplacement?.()
+  }
+  expect(fixture.service.size).toBe(0)
+  expect(contentionViewID(fixture.repository, [CONTENTION_PROJECT])).toBeUndefined()
+  expect(fixture.views.holders(1)).toBe(0)
+  expect(fixture.builds).toHaveLength(0)
 })

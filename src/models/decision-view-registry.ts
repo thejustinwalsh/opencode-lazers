@@ -49,21 +49,20 @@ export function openDecisionViewFor(
   projectDirectory: string,
   request: unknown,
   datastoreID?: string,
-): Promise<number> {
+  assertOpenCurrent?: () => void,
+): Promise<{ viewID: number; release(): void }> {
   const opener = findOpener(projectDirectory, datastoreID)
   if (!opener) throw new Error("Models scope is unavailable")
-  return waitForWriteLock(() => opener.open(request), {
-    deadlineMs: opener.admissionDeadlineMs ?? ADMISSION_DEADLINE_MS,
-  })
-}
-
-/** A stream that `openDecisionViewFor` admitted no longer holds the view. */
-export function releaseDecisionViewFor(
-  projectDirectory: string,
-  viewID: number,
-  datastoreID?: string,
-) {
-  findOpener(projectDirectory, datastoreID)?.release(viewID)
+  return waitForWriteLock(
+    () => {
+      assertOpenCurrent?.()
+      if (findOpener(projectDirectory, datastoreID) !== opener)
+        throw new Error("Models scope is unavailable; reopen the stream")
+      const viewID = opener.open(request)
+      return { viewID, release: () => opener.release(viewID) }
+    },
+    { deadlineMs: opener.admissionDeadlineMs ?? ADMISSION_DEADLINE_MS },
+  )
 }
 
 /**

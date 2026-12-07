@@ -5,7 +5,6 @@ import {
   openDecisionViewFor,
   refreshHostAgentsFor,
   refreshOperatorPricePolicy,
-  releaseDecisionViewFor,
 } from "../../models/decision-view-registry.ts"
 import { DecisionViewRequestSchema } from "../../models/decision-view-build.ts"
 import { decisionViewKey } from "../../models/decision-store.ts"
@@ -138,6 +137,9 @@ export const modelCandidatesSource = defineSource({
   detail: modelCandidateDetail,
 })
 
+// Functions stay on the authorizing thread; only the filter is sent to the reader.
+const viewHolders = new WeakMap<ModelViewFilter, () => void>()
+
 /**
  * The view-backed sources: `authorize` checks the session, then opens the view of the selection
  * (a point write on the main thread that starts its build) and sets `viewID`; `filter` reads only
@@ -150,26 +152,25 @@ async function viewScoped<F extends ModelViewFilter>(
 ): Promise<F> {
   const view = DecisionViewRequestSchema.parse(input.view)
   const checked = await scoped(input, context, action)
-  if (context.operatorScope) {
-    if (input.pooled !== true) return { ...checked, view, operatorViewKey: decisionViewKey(view) }
-    const projects = [...new Set(context.operatorScope.directories)].sort()
-    const operatorDatastoreID = context.operatorScope.coverage.datastore.id
-    const viewID = await openDecisionViewFor(
-      context.projectDirectory,
-      { ...view, projects },
-      operatorDatastoreID,
-    )
-    return { ...checked, view, viewID, operatorDatastoreID }
-  }
-  const viewID = await openDecisionViewFor(context.projectDirectory, view)
-  return { ...checked, viewID }
+  const scope = context.operatorScope
+  if (scope && input.pooled !== true)
+    return { ...checked, view, operatorViewKey: decisionViewKey(view) }
+  const holder = await openDecisionViewFor(
+    context.projectDirectory,
+    scope ? { ...view, projects: [...new Set(scope.directories)].sort() } : view,
+    scope?.coverage.datastore.id,
+    context.assertOpenCurrent,
+  )
+  const filter = { ...checked, view, viewID: holder.viewID }
+  viewHolders.set(filter, holder.release)
+  return filter
 }
 
 /** The stream that held the view closed or expired: the view may stop refreshing. */
 const viewReleased = (input: ModelViewFilter) => {
-  if (input.viewID !== undefined) {
-    releaseDecisionViewFor(input.projectDirectory, input.viewID, input.operatorDatastoreID)
-  }
+  const release = viewHolders.get(input)
+  viewHolders.delete(input)
+  release?.()
 }
 
 const viewID = (input: { viewID?: number }) => {
