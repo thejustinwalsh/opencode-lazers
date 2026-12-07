@@ -368,6 +368,8 @@ test("cleanup discovery exceeds the display window while unchanged holds skip ex
         inventoryReads++
         return []
       },
+      message: async (sessionID: string, messageID: string) =>
+        sessions.get(sessionID)?.messages.find((message) => message.id === messageID),
       session: async (_id: string, options?: { messages?: boolean }) => {
         if (options?.messages) messageSessionReads++
         return sessions.get(_id) ?? null
@@ -467,7 +469,7 @@ test("cleanup discovery exceeds the display window while unchanged holds skip ex
     expect(messageSessionReads).toBe(0)
     expect(gitCalls()).toBe(0)
     expect(
-      records.some((record) => store.plan(record.planID)?.owner !== "ses-cleanup-scale-owner"),
+      records.every((record) => store.plan(record.planID)?.owner === "ses-cleanup-scale-owner"),
     ).toBe(true)
 
     await runtime.stop()
@@ -721,6 +723,8 @@ test("bounded native fallback detects an external dirty edit without deleting th
         inventoryReads++
         return workspacePresent ? [workspace] : []
       },
+      message: async (sessionID: string, messageID: string) =>
+        sessions.get(sessionID)?.messages.find((message) => message.id === messageID),
       session: async (id: string, options?: { messages?: boolean }) => {
         if (options?.messages) detailedSessionReads++
         return sessions.get(id) ?? null

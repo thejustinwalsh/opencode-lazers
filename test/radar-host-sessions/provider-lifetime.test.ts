@@ -1,7 +1,8 @@
+import { insertTask } from "../../src/tasks/schedule/fixture.ts"
 import { expect, test } from "bun:test"
 import { Cause, Effect, Queue, Stream } from "effect"
 import { mkdirSync } from "node:fs"
-import { makeFixture, firstAttemptID, secondAttemptID } from "../trajectory/fixture.ts"
+import { makeFixture, firstAttemptID } from "../trajectory/fixture.ts"
 import type { HostMessageClient } from "../../src/core/host-messages.ts"
 import { startHostSessionFold } from "../../src/host-sessions/fold.ts"
 import type { HostSessionRecord, HostSessionSource } from "../../src/host-sessions/state.ts"
@@ -158,13 +159,39 @@ test("a live provider takes over the shared host-session fold and recovers its p
   const worktreeTwo = `${fixture.directory}.worktrees/lz-297`
   mkdirSync(worktreeOne, { recursive: true })
   mkdirSync(worktreeTwo, { recursive: true })
+  const siblingTask = insertTask(fixture.repository, "second-worktree")
+  const original = JSON.parse(fixture.store.plan(fixture.receipt.planID)!.body)
+  const sibling = fixture.store.submit(
+    {
+      ...original,
+      requestID: "second-worktree",
+      nodes: [{ taskID: siblingTask, revision: 1 }],
+      dependencies: [],
+      integrationOrder: [siblingTask],
+    },
+    "ses-owner",
+  )
+  const secondAttemptID = crypto.randomUUID()
   fixture.repository.atomic((db) => {
     db.query(
       "UPDATE runner_attempts SET project_directory=?,session_id=?,state='running' WHERE id=?",
     ).run(fixture.directory, "ses-worktree-one", firstAttemptID)
+    db.query("UPDATE runner_plans SET state='running' WHERE id=?").run(sibling.planID)
+    db.query("UPDATE runner_nodes SET state='running' WHERE task_id=? AND plan_id=?").run(
+      siblingTask,
+      sibling.planID,
+    )
     db.query(
-      "UPDATE runner_attempts SET project_directory=?,session_id=?,state='running' WHERE id=?",
-    ).run(fixture.directory, "ses-worktree-two", secondAttemptID)
+      `INSERT INTO runner_attempts(id,plan_id,project_directory,task_id,number,session_id,message_id,workspace,base_commit,policy,state,started_at)
+              VALUES(?,?,?,?,1,'ses-worktree-two','msg-worktree-two',?,?,'{}','running',1)`,
+    ).run(
+      secondAttemptID,
+      sibling.planID,
+      fixture.directory,
+      siblingTask,
+      worktreeTwo,
+      original.baseCommit,
+    )
   })
   const firstEvents = eventChannel()
   const secondEvents = eventChannel()

@@ -41,6 +41,7 @@ type PlanWorkerRoute =
 export type CommandsControlDeps = {
   hold: RuntimeJournal["hold"]
   outcome: RuntimeJournal["outcome"]
+  canRouteImplementor: Dispatch["canRouteImplementor"]
   resolveTaskDispatchRoute: Dispatch["resolveTaskDispatchRoute"]
   assertNoDispatchedDependents: RetainedRepairPreparation["assertNoDispatchedDependents"]
   requestRetick: RetickRequest
@@ -69,7 +70,7 @@ export class CommandsControl {
 
   constructor(
     private readonly core: RuntimeCore,
-    deps: CommandsControlDeps,
+    private readonly deps: CommandsControlDeps,
   ) {
     this.hold = (...args) => deps.hold(...args)
     this.outcome = (...args) => deps.outcome(...args)
@@ -388,7 +389,8 @@ export class CommandsControl {
             agent,
             configured ?? null,
           )?.status === "resolved"
-        : Boolean(proposal.workerModel ?? configured)
+        : Boolean(proposal.workerModel ?? configured) ||
+          this.deps.canRouteImplementor(agent, node.taskID)
       if (!available) return { status: "unavailable", agentID: agent }
     }
     // Only a shared route belongs in the plan summary. Each attempt freezes its actual model.

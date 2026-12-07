@@ -1,3 +1,4 @@
+import { chromeExecutable } from "../chrome-executable.ts"
 import { build } from "vite"
 import solid from "vite-plugin-solid"
 import { mkdtemp, readFile, rm, mkdir } from "node:fs/promises"
@@ -112,7 +113,7 @@ try {
       style="border:0;width:${width}px;height:900px" srcdoc="${srcdoc}"></iframe></body>`,
     )
     const command = [
-      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      chromeExecutable(),
       "--headless=new",
       "--no-first-run",
       "--no-default-browser-check",

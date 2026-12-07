@@ -1,3 +1,4 @@
+import { GambitStore } from "../gambits/store.ts"
 import { afterEach, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -149,6 +150,13 @@ test("settings save, validate, and clearing falls back to the option default", a
   })
   expect(f.ops.setSetting({ kind: "global" }, "globalSlots", 4)).toEqual({ ok: true })
   expect(f.ops.list().globalSettings.globalSlots).toBe(4)
+  const quiet = (value: number | null) =>
+    f.ops.setSetting({ kind: "global" }, "reviewDebounceSeconds", value)
+  expect(quiet(0)).toEqual({ ok: true })
+  expect(quiet(-1).ok).toBe(false)
+  expect(f.ops.list().globalSettings.reviewDebounceSeconds).toBe(0)
+  expect(quiet(null)).toEqual({ ok: true })
+  expect(f.ops.list().globalSettings.reviewDebounceSeconds).toBe(60)
 })
 
 test("structured and boolean settings save through the RPC and list back", async () => {
@@ -637,7 +645,13 @@ test("setupStatus reports an active profile", async () => {
   })
   const withWorkspace = f.ops
   await withWorkspace.saveProfile({ key: f.key, profile: goodProfile, reason: "x" })
-  expect(await ops.setupStatus("s")).toMatchObject({ state: "active" })
+  expect(await ops.setupStatus("s")).toMatchObject({ state: "active", skillReviewDue: true })
+  new GambitStore(f.repository).saveSkillMap(0, [])
+  expect(await ops.setupStatus("s")).toMatchObject({ skillReviewDue: false })
+  f.repository.atomic((db) =>
+    db.query("UPDATE gambit_skill_maps SET reviewed_at=1 WHERE checkout=?").run(f.directory),
+  )
+  expect(await ops.setupStatus("s")).toMatchObject({ skillReviewDue: true })
 })
 
 test("saving a profile drops the stored source filter of every checkout, in one transaction", async () => {

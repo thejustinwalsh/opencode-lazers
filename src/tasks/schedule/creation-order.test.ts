@@ -126,7 +126,7 @@ test("source tables are created only where the projection knows about", () => {
         (found[table] ??= new Set()).add(path.slice(root.length + 1))
   }
   for (const [table, sites] of Object.entries(CREATION_SITES))
-    expect([...(found[table] ?? [])]).toEqual(sites)
+    expect(found[table] ?? new Set()).toEqual(new Set(sites))
   // The runtime and storage create theirs before the projection installs; the others install
   // triggers themselves.
   expect(readFileSync(join(root, "src/projects/settings.ts"), "utf8")).toContain(

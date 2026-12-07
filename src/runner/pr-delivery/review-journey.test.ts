@@ -1,0 +1,756 @@
+import { expect, test } from "bun:test"
+import { fixture, useRuntimeFixtureCleanup } from "../runtime.fixture.ts"
+import { RunnerStore } from "../store.ts"
+import { deliverReviewAction } from "./review-action-delivery.ts"
+import type { FeedbackResponses } from "./feedback-responses.ts"
+import { projectsOperations } from "../../projects/rpc.ts"
+import { registerProject } from "../../project-key.ts"
+import { setProjectSetting, setGlobalSetting } from "../../projects/settings.ts"
+import { TaskRepository } from "../../storage.ts"
+import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
+import { enrollPullRequest } from "./review-enrollment.ts"
+import { installPublication, PublicationStore } from "../publication/store.ts"
+import { PrDeliveryService } from "./service.ts"
+import { acknowledgePrFeedback, type PrReviewAction } from "./review-watch.ts"
+import { installPrDelivery } from "./store.ts"
+import type { PrDeliveryHost } from "./host.ts"
+
+import { factsFor, head, observation, review } from "./review.fixture.ts"
+
+useRuntimeFixtureCleanup()
+
+test("PR Watch survives restart, delivers each current action once, and closes after merge", async () => {
+  const f = fixture()
+  const directory = f.root,
+    database = f.repository.path
+  f.sessions.set("other-architect", { ...f.sessions.get("owner")!, id: "other-architect" })
+  await f.runtime.stop()
+  const targetID = crypto.randomUUID()
+  const taskID = f.tasks[0]!.id
+  const reviewed = head("a")
+  let now = 1_000
+  let remote = observation(
+    reviewed,
+    factsFor(reviewed, {
+      requestedBots: ["patch-review"],
+      checks: [
+        {
+          name: "Patch-review",
+          status: "IN_PROGRESS",
+          conclusion: null,
+          startedAt: null,
+          completedAt: null,
+          url: null,
+        },
+      ],
+    }),
+  )
+  remote.draft = true
+  const promotions: string[] = []
+  const delivered: PrReviewAction[] = []
+  const wakes: number[] = []
+  const retries: string[] = []
+  let interruptNextJudgment = false
+  let judgmentStarted!: () => void
+  const waitingForInterruptedJudgment = new Promise<void>((resolve) => {
+    judgmentStarted = resolve
+  })
+  const host: PrDeliveryHost = {
+    enrollPullRequest(input, signal) {
+      return enrollPullRequest(
+        input,
+        async (_dir, _exe, args) => {
+          if (args[0] === "pr" && args[1] === "ready") {
+            promotions.push(remote.head!)
+            remote = { ...remote, draft: false }
+            throw new Error("Lost response to gh pr ready")
+          }
+          if (args[0] === "pr" && args[1] === "checks") {
+            const checks = remote.review!.checks.map((c) => ({
+              name: c.name,
+              state: c.conclusion ?? c.status,
+            }))
+            return { code: 0, stdout: JSON.stringify(checks), stderr: "" }
+          }
+          if (args[0] !== "api" || !args.includes("repos/acme/review/pulls/73"))
+            throw Error("Unexpected gh invocation: " + args.join(" "))
+          return {
+            code: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              number: 73,
+              state: "open",
+              draft: remote.draft,
+              head: { sha: remote.head },
+              base: { ref: remote.base, sha: remote.baseRevision },
+            }),
+          }
+        },
+        signal,
+      )
+    },
+    async retryTestJob(_input, _head, job) {
+      retries.push(job.jobID)
+    },
+    async observePullRequest(input) {
+      expect(input.pullRequestNumber).toBe(73)
+      return remote.draft && !input.includeDraftReview ? { ...remote, review: undefined } : remote
+    },
+  }
+  let autoAttempts = 0
+  let holdNotification = true
+  const judged: string[][] = []
+  const start = (repository: TaskRepository) => {
+    const store = new RunnerStore(repository)
+    return new PrDeliveryService({
+      repository,
+      directory,
+      host,
+      now: () => now,
+      wake: (delay) => wakes.push(delay),
+      commentJudge: async (batch, _cutoff, signal) => {
+        judged.push(batch.comments)
+        if (interruptNextJudgment) {
+          interruptNextJudgment = false
+          judgmentStarted()
+          await new Promise<never>((_resolve, reject) => {
+            if (signal.aborted) reject(signal.reason)
+            else signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+          })
+        }
+        return {
+          model: "test/jev",
+          broad: batch.comments.some((text) => text.includes("thanks")) ? 0.95 : 0.949,
+        }
+      },
+      onReviewAction: async () => {
+        autoAttempts++
+        throw Error("Merge queue unavailable")
+      },
+      deliverReviewAction: async (action, signal) => {
+        if (action.kind === "mergeReady" && holdNotification) return "retry"
+        const result = await deliverReviewAction(
+          {
+            directory,
+            projectID: "project",
+            store,
+            host: f.host,
+            validArchitect: (session) =>
+              session?.projectID === "project" &&
+              session.agent === "architect" &&
+              !session.archived,
+          },
+          action,
+          signal,
+        )
+        if (result === "delivered") delivered.push(action)
+        return result
+      },
+    })
+  }
+  let repository = f.repository
+  const { key } = await registerProject(repository, { directory, opencodeProjectID: "project" })
+  setProjectSetting(repository, key, "repositoryReview", {
+    requiredHumanApprovals: 2,
+    retryTestJobs: ["build"],
+  })
+  installPublication(repository)
+  new CodeReviewIntegrationTargetStore(repository)
+  installPrDelivery(repository)
+  repository.atomic((db) => {
+    db.query(
+      `INSERT INTO code_review_integration_targets(
+        project_directory,target_id,project_id,branch,base_branch,base_revision,
+        remote_name,repository,landing_task_id,merge_policy,stack_policy,review_policy_json,
+        pull_request_json,observed_head,created_at,updated_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      directory,
+      targetID,
+      "project",
+      "feature/review",
+      "main",
+      head("b"),
+      "github",
+      "github.com/acme/review",
+      taskID,
+      "manual",
+      "independent",
+      JSON.stringify({
+        promoteDraft: true,
+        draftChecks: ["build"],
+        requiredReviewers: [],
+        requiredChecks: ["build"],
+        requiredHumanApprovals: 0,
+      }),
+      JSON.stringify({
+        id: "PR_73",
+        number: 73,
+        url: "https://github.com/acme/review/pull/73",
+        title: "Review journey",
+      }),
+      reviewed,
+      now,
+      now,
+    )
+    db.query("INSERT INTO code_review_integration_target_tasks VALUES(?,?,?,?)").run(
+      directory,
+      targetID,
+      taskID,
+      0,
+    )
+  })
+  let service = start(repository)
+  const tick = async (at = now) => {
+    now = at
+    await service.tick()
+    const row = service.store.read(directory, targetID)!
+    if (row.state === "merged") expect(row.nextWakeAt).toBeNull()
+    else expect(typeof row.nextWakeAt, "Unmerged task has a scheduled poll").toBe("number")
+    return row
+  }
+  try {
+    let row = await tick()
+    expect(row.state).toBe("standalone")
+    expect(delivered).toEqual([])
+
+    expect(row.nextWakeAt).toBeGreaterThan(now)
+    const publication = new PublicationStore(repository)
+    publication.enqueue(
+      {
+        projectDirectory: directory,
+        taskID,
+        targetID,
+        remote: "github",
+        repository: remote.repository,
+        headBranch: remote.branch!,
+        baseBranch: "main",
+        reviewedCommit: reviewed,
+      },
+      now,
+    )
+    const build = remote.review!.checks[0]!
+    build.name = "build"
+    await tick(row.nextWakeAt!)
+    expect(promotions).toEqual([])
+    build.status = "COMPLETED"
+    build.conclusion = "SUCCESS"
+    await tick(now + 90_000)
+    expect(promotions).toEqual([reviewed])
+    await service.stop()
+    repository.close()
+    repository = new TaskRepository(database, directory)
+    service = start(repository)
+    row = await tick(now + 90_000)
+    expect(row.observation?.draft).toBe(false)
+    expect(promotions).toEqual([reviewed])
+    expect(row.nextWakeAt).toBeGreaterThan(now)
+    repository.atomic((db) => {
+      db.exec(
+        "ALTER TABLE runner_pr_feedback_responses DROP COLUMN outcome; ALTER TABLE runner_pr_feedback_responses DROP COLUMN reply_url",
+      )
+      db.query("UPDATE schema_modules SET generation=5 WHERE module='runner-pr-delivery'").run()
+      const action = {
+        id: "old-author-action",
+        kind: "feedback",
+        targetID,
+        taskID,
+        brief: "owner: I replied",
+        head: reviewed,
+      }
+      db.query(
+        "UPDATE runner_pr_review_watches SET snapshot=json_set(snapshot,'$.state','feedback','$.actionID',?,'$.actionKey','old-author-key') WHERE target_id=?",
+      ).run(action.id, targetID)
+      db.query(
+        "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,due_at) VALUES(?,?,?,?,?)",
+      ).run(action.id, directory, targetID, JSON.stringify(action), now)
+    })
+    await service.stop()
+    repository.close()
+    repository = new TaskRepository(database, directory)
+    installPrDelivery(repository)
+    service = start(repository)
+    expect(service.store.read(directory, targetID)?.nextWakeAt).toBe(0)
+    const passingBuild = {
+      name: "build",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      startedAt: null,
+      completedAt: null,
+      url: null,
+    }
+    remote = observation(
+      reviewed,
+      factsFor(reviewed, { requestedBots: ["patch-review"], checks: [passingBuild] }),
+    )
+    await tick(now + 4 * 60_000)
+    expect(delivered).toEqual([])
+    const visitorComment = {
+      id: 90,
+      author: "visitor",
+      authorType: "User" as const,
+      body: "Can we support this input?",
+      createdAt: "2026-12-05T00:01:00Z",
+      updatedAt: null,
+      url: null,
+      commit: null,
+      path: null,
+      line: null,
+    }
+    const prURL = "https://github.com/acme/review/pull/73"
+    const longReview =
+      "Review summary and scope. ".repeat(120) + "\nFinding: retry an interrupted judgment."
+    let replyID = 1000
+    function reply(itemID: string, outcome: "fix" | "pass", body: string) {
+      const facts = remote.review!
+      const [kind, id] = itemID.split("/")
+      const thread =
+        kind === "inline"
+          ? facts.threads.find((t) => t.comments.some((c) => c.id === Number(id)))!
+          : undefined
+      const url = prURL + (thread ? "#discussion_r" : "#issuecomment-") + ++replyID
+      const source = prURL + (kind === "review" ? "#pullrequestreview-" : "#issuecomment-") + id
+      ;(thread?.comments ?? facts.comments).push({
+        ...visitorComment,
+        id: replyID,
+        url,
+        author: "OwNeR",
+        createdAt: "2026-12-06T12:00:00Z",
+        body: thread ? body : body + " " + source,
+      })
+      return { itemID, outcome, replyURL: url }
+    }
+    function response(answers: FeedbackResponses) {
+      return { answers, facts: remote.review!, repository: "github.com/acme/review", pr: 73 }
+    }
+    remote = observation(
+      reviewed,
+      factsFor(reviewed, {
+        checks: [
+          passingBuild,
+          {
+            name: "Patch-review",
+            status: "COMPLETED",
+            conclusion: "SUCCESS",
+            startedAt: null,
+            completedAt: "2026-12-05T00:01:00Z",
+            url: null,
+          },
+        ],
+        reviews: [review(1, "patch-review", "COMMENTED", reviewed, longReview)],
+        comments: [
+          visitorComment,
+          { ...visitorComment, id: 91, author: "owner" },
+          { ...visitorComment, id: 92, author: "unrelated-automation", authorType: "Bot" },
+        ],
+        threads: [
+          {
+            id: "thread-1",
+            resolved: false,
+            outdated: false,
+            comments: [
+              {
+                id: 10,
+                author: "patch-review",
+                authorType: "Bot",
+                body: "Summary is neutral",
+                createdAt: "2026-12-05T00:01:00Z",
+                updatedAt: null,
+                commit: reviewed,
+                path: "src/index.ts",
+                line: 1,
+                url: "https://github.com/acme/review/pull/73#discussion_r10",
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    row = await tick(now + 4 * 60_000)
+    expect(delivered).toEqual([])
+    expect(row.nextWakeAt).toBe(now + 60_000)
+    await tick(now + 59_999)
+    expect(delivered).toEqual([])
+    remote.review!.comments.push({ ...visitorComment, id: 93, body: "One more question" })
+    await tick(now + 1)
+    expect(delivered).toEqual([])
+    await service.stop()
+    repository.close()
+    repository = new TaskRepository(database, directory)
+    service = start(repository)
+    remote.review!.comments.push({
+      ...visitorComment,
+      id: 94,
+      author: "OWNER",
+      body: "Working on it",
+    })
+    remote.review!.reviews.push(review(22, "Owner", "COMMENTED", reviewed, "My own review summary"))
+    await tick(now + 59_999)
+    expect(delivered).toEqual([])
+    await tick(now + 1)
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]?.kind).toBe("feedback")
+    const firstAction = delivered[0]!
+    expect(firstAction.brief).toContain("Finding: retry an interrupted judgment.")
+    expect(firstAction.brief).toContain(prURL + "#pullrequestreview-1")
+    expect(firstAction.brief).toContain(prURL + "#discussion_r10")
+    expect(firstAction.brief).toContain(prURL + "#issuecomment-90")
+    expect(firstAction.brief).toContain(prURL + "#issuecomment-93")
+    expect(firstAction.brief).not.toContain(longReview)
+    expect(firstAction.brief).toContain("visitor: Can we support this input?")
+    expect(firstAction.brief).toContain("One more question")
+    expect(firstAction.brief).not.toContain("owner: Can we support this input?")
+    expect(firstAction.brief).not.toContain("Working on it")
+    expect(firstAction.brief).not.toContain("My own review summary")
+    expect(firstAction.brief).not.toContain("unrelated-automation")
+    const answers = [
+      reply("review/1", "pass", "The summary describes the existing behavior."),
+      reply("comment/90", "fix", "The parser now accepts that input."),
+      reply("comment/93", "pass", "The retry is covered by the original change."),
+      reply("inline/10", "fix", "Handled the empty value in the parser."),
+    ]
+    expect(() =>
+      acknowledgePrFeedback(repository, targetID, firstAction.id, response(answers.slice(1)), now),
+    ).toThrow("review/1")
+    expect(() =>
+      acknowledgePrFeedback(
+        repository,
+        targetID,
+        firstAction.id,
+        response([...answers.slice(0, 3), { ...answers[3]!, replyURL: answers[0]!.replyURL }]),
+        now,
+      ),
+    ).toThrow("own review thread")
+    expect(() =>
+      acknowledgePrFeedback(
+        repository,
+        targetID,
+        firstAction.id,
+        response(
+          answers.map((a) =>
+            a.itemID === "comment/93" ? { ...a, replyURL: answers[1]!.replyURL } : a,
+          ),
+        ),
+        now,
+      ),
+    ).toThrow("Link the PR conversation answer")
+    const firstResponse = response(answers)
+    expect(acknowledgePrFeedback(repository, targetID, firstAction.id, firstResponse, now)).toEqual(
+      ["thread-1"],
+    )
+    const ackWatch = repository.read((db) =>
+      db
+        .query<{ snapshot: string }, [string]>(
+          "SELECT snapshot FROM runner_pr_review_watches WHERE target_id=?",
+        )
+        .get(targetID),
+    )
+    expect(ackWatch).toBeTruthy()
+    expect(Object.keys(JSON.parse(ackWatch!.snapshot).acknowledged)).toHaveLength(4)
+    expect(await service.tick()).toBe(1)
+    expect(delivered).toHaveLength(2)
+
+    expect(delivered.at(-1)?.kind).toBe("humanReviewReady")
+    await tick(now + 4 * 60_000)
+    expect(delivered).toHaveLength(2)
+    expect(judged).toHaveLength(0)
+    setGlobalSetting(repository, "reviewDebounceSeconds", 12)
+    setGlobalSetting(repository, "reviewPollSeconds", 90)
+    remote = observation(
+      reviewed,
+      factsFor(reviewed, {
+        checks: [
+          passingBuild,
+          {
+            name: "Patch-review",
+            status: "COMPLETED",
+            conclusion: "SUCCESS",
+            startedAt: null,
+            completedAt: "2026-12-05T00:01:00Z",
+            url: null,
+          },
+        ],
+        reviews: [review(1, "patch-review", "COMMENTED", reviewed, longReview)],
+        comments: [
+          {
+            ...visitorComment,
+            body: "Edited question about this input",
+            updatedAt: "2026-12-05T00:02:00Z",
+          },
+        ],
+        threads: [
+          {
+            id: "thread-1",
+            resolved: false,
+            outdated: false,
+            comments: [
+              {
+                id: 10,
+                author: "patch-review",
+                authorType: "Bot",
+                body: "Updated summary",
+                createdAt: "2026-12-05T00:01:00Z",
+                updatedAt: "2026-12-05T00:02:00Z",
+                commit: reviewed,
+                path: "src/index.ts",
+                line: 1,
+                url: "https://github.com/acme/review/pull/73#discussion_r10",
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    row = await tick(now + 4 * 60_000)
+    expect(delivered).toHaveLength(2)
+    expect(row.nextWakeAt).toBe(now + 12_000)
+    await tick(now + 12_000)
+    expect(delivered).toHaveLength(3)
+    expect(delivered[2]?.brief).toContain("visitor: Edited question about this input")
+    remote.review!.threads[0]!.resolved = true
+    await tick(now + 90_000)
+    expect(delivered.at(-1)?.id).toBe(delivered[2]!.id)
+    acknowledgePrFeedback(
+      repository,
+      targetID,
+      delivered[2]!.id,
+      response([
+        reply("comment/90", "fix", "Updated the parser for the edited case."),
+        reply("inline/10", "pass", "The new summary matches the corrected behavior."),
+      ]),
+      now,
+    )
+
+    remote = observation(
+      reviewed,
+      factsFor(reviewed, {
+        reviews: [review(1, "patch-review", "APPROVED", reviewed)],
+        checks: [
+          {
+            name: "Patch-review",
+            status: "COMPLETED",
+            conclusion: "SUCCESS",
+            startedAt: null,
+            completedAt: "2026-12-05T00:01:00Z",
+            url: null,
+          },
+          {
+            name: "build",
+            status: "COMPLETED",
+            actionsJob: { jobID: "31", runID: "12", name: "build" },
+            conclusion: "CANCELLED",
+            startedAt: null,
+            completedAt: "2026-12-05T00:03:00Z",
+            url: null,
+          },
+        ],
+      }),
+    )
+    remote.draft = true
+    setProjectSetting(repository, key, "repositoryReview", {
+      requiredHumanApprovals: 2,
+      retryTestJobs: ["build"],
+      draftChecks: ["build"],
+    })
+    row = await tick(now + 4 * 60_000)
+    expect(row.nextWakeAt).toBeGreaterThan(now)
+    expect(retries).toEqual(["31"])
+    expect(delivered).toHaveLength(3)
+    await service.stop()
+    repository.close()
+    repository = new TaskRepository(database, directory)
+    service = start(repository)
+    await tick(now + 90_000)
+    expect(delivered).toHaveLength(3)
+    const job = remote.review!.checks.find((c) => c.name === "build")!
+    job.actionsJob = { name: "build", runID: "12", jobID: "32" }
+    await tick(now + 90_000)
+    expect(retries).toEqual(["31"])
+    expect(delivered.at(-1)?.kind).toBe("checkFailed")
+    const failedAction = delivered.at(-1)!
+    expect(delivered.filter((action) => action.id === failedAction.id)).toHaveLength(1)
+
+    remote = observation(
+      reviewed,
+      factsFor(reviewed, {
+        reviews: [
+          review(1, "patch-review", "APPROVED", reviewed),
+          review(2, "alice", "APPROVED", reviewed),
+        ],
+        checks: [
+          {
+            name: "Patch-review",
+            status: "COMPLETED",
+            conclusion: "SUCCESS",
+            startedAt: null,
+            completedAt: "2026-12-05T00:01:00Z",
+            url: null,
+          },
+          {
+            name: "build",
+            status: "COMPLETED",
+            conclusion: "SUCCESS",
+            startedAt: null,
+            completedAt: "2026-12-05T00:04:00Z",
+            url: null,
+          },
+        ],
+      }),
+    )
+    row = await tick(now + 4 * 60_000)
+    await tick(now + 4 * 60_000)
+    expect(delivered.at(-1)?.kind).toBe("humanReviewReady")
+
+    expect(judged).toHaveLength(0)
+    const note = { ...visitorComment, id: 100, body: "thanks for fixing this" }
+    remote.review!.comments = [note]
+    await tick(now + 90_000)
+    const beforeTriage = delivered.filter((a) => a.kind === "feedback").length
+    interruptNextJudgment = true
+    now += 12_000
+    const interruptedTick = service.tick()
+    await waitingForInterruptedJudgment
+    await service.stop().catch(() => undefined)
+    await interruptedTick.catch(() => undefined)
+    const incompleteDecision = repository.read((db) =>
+      db
+        .query<{ decision: string; reason: string; scores: string | null }, []>(
+          "SELECT decision,reason,scores FROM runner_pr_comment_decisions ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(),
+    )
+    expect(incompleteDecision).toEqual({
+      decision: "wake",
+      reason: "interrupted",
+      scores: null,
+    })
+    expect(judged).toHaveLength(1)
+    expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(beforeTriage)
+    repository.close()
+    repository = new TaskRepository(database, directory)
+    service = start(repository)
+    now += 60_000
+    await tick()
+    expect(judged).toHaveLength(2)
+    await tick(now)
+    expect(judged).toHaveLength(2)
+    remote.review!.comments = [
+      { ...note, body: "Does this also fix the Android build?", updatedAt: "2026-12-05T01:00:00Z" },
+    ]
+    await tick(now + 90_000)
+    await tick(now + 12_000)
+    expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(beforeTriage + 1)
+    expect(judged).toHaveLength(3)
+    const decisions = repository.read((db) =>
+      db
+        .query(
+          "SELECT decision,cutoff FROM runner_pr_comment_decisions WHERE scores IS NOT NULL ORDER BY rowid",
+        )
+        .all(),
+    )
+    expect(decisions).toEqual([
+      { decision: "skip", cutoff: 0.95 },
+      { decision: "wake", cutoff: 0.95 },
+    ])
+    acknowledgePrFeedback(
+      repository,
+      targetID,
+      delivered.at(-1)!.id,
+      response([
+        reply("comment/100", "fix", "Verified the Android build with the updated inputs."),
+      ]),
+      now,
+    )
+
+    remote = observation(
+      reviewed,
+      factsFor(reviewed, {
+        decision: "APPROVED",
+        reviews: [
+          review(1, "patch-review", "APPROVED", reviewed),
+          review(2, "alice", "APPROVED", reviewed),
+          review(3, "bob", "APPROVED", reviewed),
+        ],
+        checks: [
+          {
+            name: "Patch-review",
+            status: "COMPLETED",
+            conclusion: "SUCCESS",
+            startedAt: null,
+            completedAt: "2026-12-05T00:01:00Z",
+            url: null,
+          },
+          {
+            name: "build",
+            status: "COMPLETED",
+            conclusion: "SUCCESS",
+            startedAt: null,
+            completedAt: "2026-12-05T00:04:00Z",
+            url: null,
+          },
+        ],
+      }),
+    )
+    row = await tick(now + 4 * 60_000)
+    await tick(now + 60_000)
+    await tick(now + 60_000)
+    expect(autoAttempts).toBe(3)
+    const attention = await projectsOperations(repository, {
+      sessionOf: async (id) => ({ id, agent: "architect", archived: false }),
+      loaded: () => [directory],
+    }).reviewAttention("owner")
+    expect(attention).toMatchObject({
+      ok: true,
+      actions: [{ kind: "mergeReady", targetID, brief: expect.stringContaining("three attempts") }],
+    })
+    holdNotification = false
+    await tick(now + 60_000)
+    expect(autoAttempts).toBe(3)
+    expect(delivered.at(-1)?.kind).toBe("mergeReady")
+    expect(f.notifications).toEqual(
+      delivered.map((action) =>
+        expect.objectContaining({
+          sessionID: "owner",
+          id: "msg_lazers_review_" + action.id,
+          resume: action.kind !== "humanReviewReady" && action.kind !== "mergeReady",
+        }),
+      ),
+    )
+    const beforeMergeActions = delivered.length
+    row = await tick()
+    expect(delivered).toHaveLength(beforeMergeActions)
+
+    remote = observation(reviewed, factsFor(reviewed), "OPEN")
+    remote = { ...remote, state: "CLOSED", mergedAt: null, mergeCommit: null }
+    row = await tick(now + 4 * 60_000)
+    expect(row.state).toBe("closed")
+    expect(delivered).toHaveLength(beforeMergeActions)
+
+    remote = observation(head("c"), factsFor(head("c"), { requestedUsers: ["patch-review"] }))
+    row = await tick(now + 5 * 60_000)
+    expect(row.state).toBe("reconcile")
+    expect(delivered).toHaveLength(beforeMergeActions)
+
+    acknowledgePrFeedback(repository, targetID, firstAction.id, firstResponse, now)
+    const feedbackCount = delivered.filter((a) => a.kind === "feedback").length
+    remote = observation(reviewed, factsFor(reviewed, { comments: [visitorComment] }))
+    await service.reconcileTaskPR(targetID)
+    await tick(now + 90_000)
+    expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(feedbackCount)
+    remote.review!.comments = [
+      { ...visitorComment, updatedAt: "2026-12-06T00:00:00Z", body: "What about the retry?" },
+    ]
+    await tick(now + 90_000)
+    await tick(now + 12_000)
+    expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(feedbackCount + 1)
+
+    remote = observation(reviewed, factsFor(reviewed), "MERGED")
+    row = await service.reconcileTaskPR(targetID)
+    expect(row.state).toBe("merged")
+    expect(row.nextWakeAt).toBeNull()
+    expect(wakes.length).toBeGreaterThan(0)
+  } finally {
+    await service.stop()
+    repository.close()
+  }
+})

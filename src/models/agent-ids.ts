@@ -25,8 +25,8 @@ const NativeAgentID = z.string().min(1).max(200)
  * Both live in the one versioned mapping store, so agent routes get the same layers (all
  * projects, this project), revisions and history as persona routes.
  */
-/** Mapping subjects are one of the historical personas or an exact native agent ID. */
-export const ModelMappingSubject = z.union([WorkerPersona, NativeAgentID]).transform(currentAgentID)
+// Legacy aliases normalize to another valid subject without changing the JSON Schema shape.
+export const ModelMappingSubject = z.union([WorkerPersona, NativeAgentID]).overwrite(currentAgentID)
 export type ModelMappingSubject = z.infer<typeof ModelMappingSubject>
 
 export const ModelMappingSubjectKind = z.enum(["persona", "native-agent"])

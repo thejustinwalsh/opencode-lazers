@@ -138,6 +138,30 @@ test("integration target setup binds an exact head, selected task group, base, a
   ).toBe(false)
 })
 
+test("integration target review policy defaults omitted fields and preserves draft controls", () => {
+  const taskID = crypto.randomUUID()
+  const parsed = CommandInput.parse({
+    requestID: "select-review-policy",
+    planID: crypto.randomUUID(),
+    action: "integration-target" as const,
+    targetBranch: "feature/review-policy",
+    expectedTargetHead: "a".repeat(40),
+    targetBaseBranch: "main",
+    targetBaseRevision: "b".repeat(40),
+    targetTaskIDs: [taskID],
+    reviewPolicy: { promoteDraft: true, draftChecks: ["pullfrog"] },
+    reason: "Record the review policy for this target.",
+  })
+  expect(parsed.reviewPolicy).toEqual({
+    requiredReviewers: [],
+    requiredChecks: [],
+    requiredHumanApprovals: 0,
+    reviewApps: [],
+    promoteDraft: true,
+    draftChecks: ["pullfrog"],
+  })
+})
+
 test("managed integration attempt selections disambiguate every batch task", () => {
   const taskID = crypto.randomUUID()
   const secondTaskID = crypto.randomUUID()

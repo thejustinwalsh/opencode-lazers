@@ -8,6 +8,8 @@ import type { Plugin } from "@opencode/plugin/effect"
 // The pinned SDK embeds the real HTTP handlers without listening on a socket.
 import { EmbeddedHost } from "../../node_modules/@opencode/sdk/dist/internal/host.js"
 import { nativeHost, type NativeInboxDependencies } from "../../src/runner/native.ts"
+import { registerWorker } from "../../src/runner/roles.ts"
+import { registerArchitect } from "../../src/architect.ts"
 import { TaskRuntime } from "../../src/runner/runtime.ts"
 import { RunnerStore } from "../../src/runner/store.ts"
 import { TaskRepository } from "../../src/storage.ts"
@@ -31,8 +33,15 @@ await gitAsync(project, ["switch", "-c", branch])
 const repository = new TaskRepository(join(root, "tasks.sqlite"), project)
 const contexts = new Map<string, Plugin.Context>()
 const nativeScope = Effect.runSync(Scope.make())
+const hostErrors: unknown[] = []
 const embedded = await Effect.runPromise(
   EmbeddedHost.create({
+    log: {
+      level: "error",
+      emit: (entry) => {
+        hostErrors.push(entry)
+      },
+    },
     app: { version: "2.4.2" },
     database: { path: join(root, "native.sqlite") },
     config: {
@@ -41,10 +50,6 @@ const embedded = await Effect.runPromise(
       claude: false,
       content: JSON.stringify({
         model: "fixture/m",
-        agents: {
-          architect: { mode: "all", model: "fixture/m" },
-          implementor: { mode: "subagent", model: "fixture/m" },
-        },
         providers: {
           fixture: {
             package: "aisdk:@ai-sdk/openai-compatible",
@@ -141,9 +146,16 @@ try {
   })
   runtime = admission
   await Effect.runPromise(
-    registerTaskReads(ctx, repository, admission).pipe(
-      Effect.provideService(Scope.Scope, nativeScope),
-    ),
+    Effect.gen(function* () {
+      const routes = () => ({
+        scope: "project" as const,
+        revision: 1,
+        route: { providerID: "fixture", id: "m" },
+      })
+      yield* registerArchitect(ctx, routes)
+      yield* registerWorker(ctx, store, routes)
+      yield* registerTaskReads(ctx, repository, admission)
+    }).pipe(Effect.provideService(Scope.Scope, nativeScope)),
   )
   const makeTask = (workspace: string) =>
     repository.insert({
@@ -251,6 +263,9 @@ try {
   )
   assert.equal(await gitAsync(project, ["branch", "--show-current"]), branch)
   console.log("PASS native sessionless source choice, admission, replay and lost worktree ACK")
+} catch (error) {
+  for (const entry of hostErrors) console.error(entry)
+  throw error
 } finally {
   await runtime?.stop()
   await releaseProvider?.()

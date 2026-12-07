@@ -536,13 +536,21 @@ const nonSourceFolders = new Set([
   "examples",
 ])
 
-async function gitFiles(root: string): Promise<string[] | undefined> {
+async function gitFiles(
+  root: string,
+  signal?: AbortSignal,
+  paths: readonly string[] = [],
+): Promise<string[] | undefined> {
   try {
-    const run = Bun.spawn(["git", "ls-files", "-z", "-co", "--exclude-standard"], {
-      cwd: root,
-      stdout: "pipe",
-      stderr: "ignore",
-    })
+    const run = Bun.spawn(
+      ["git", "--literal-pathspecs", "ls-files", "-z", "-co", "--exclude-standard", "--", ...paths],
+      {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "ignore",
+        signal,
+      },
+    )
     const [status, output] = await Promise.all([run.exited, new Response(run.stdout).text()])
     if (status !== 0) return undefined
     return [...new Set(output.split("\0").filter(Boolean))].sort()
@@ -564,14 +572,23 @@ export async function trackedFiles(root: string): Promise<string[]> {
   return await checkoutFiles(root)
 }
 
-async function walkPackageInventoryFiles(root: string): Promise<string[]> {
+async function walkPackageInventoryFiles(
+  root: string,
+  signal?: AbortSignal,
+  paths?: readonly string[],
+): Promise<string[]> {
   const found: string[] = []
-  const glob = new Bun.Glob("**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,json,lock,lockb,yaml}")
+  const glob = new Bun.Glob(
+    paths ? "**/*" : "**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,json,lock,lockb,yaml}",
+  )
   for await (const path of glob.scan({ cwd: root, onlyFiles: true, dot: false })) {
+    signal?.throwIfAborted()
     const name = path.split("/").at(-1) ?? ""
     if (
       !path.split("/").includes("node_modules") &&
-      (packageSourceExtension.test(path) || inventoryMetadataFiles.has(name))
+      (paths
+        ? paths.some((p) => p === path || path.startsWith(p.endsWith("/") ? p : p + "/"))
+        : packageSourceExtension.test(path) || inventoryMetadataFiles.has(name))
     )
       found.push(path)
   }
@@ -582,8 +599,15 @@ async function walkPackageInventoryFiles(root: string): Promise<string[]> {
  * Git-tracked package inventory inputs, or bounded-name source and package metadata discovery in
  * a tree without Git. Kept separate from the orientation map's TypeScript-only `trackedFiles`.
  */
-export async function packageInventoryFiles(root: string): Promise<string[]> {
-  return (await gitFiles(root)) ?? (await walkPackageInventoryFiles(root))
+export async function packageInventoryFiles(
+  root: string,
+  signal?: AbortSignal,
+  paths?: readonly string[],
+): Promise<string[]> {
+  signal?.throwIfAborted()
+  const files = await gitFiles(root, signal, paths)
+  signal?.throwIfAborted()
+  return files ?? (await walkPackageInventoryFiles(root, signal, paths))
 }
 
 async function checkoutFiles(root: string): Promise<string[]> {

@@ -15,12 +15,14 @@ import type {
   CapacityStatusView,
   SetupStartedView,
   SetupStatusView,
+  ReviewAttentionView,
   ProjectsListing,
   ProjectsOutcome,
 } from "./contract.ts"
 import { pauseRecords, setPause } from "./pause.ts"
 import type { PauseScope } from "./pause.ts"
 import { ProjectCodeError, projectForDirectory, projects, setProjectCode } from "./registry.ts"
+import { GambitStore } from "../gambits/store.ts"
 import { runbook } from "../guidance/index.ts"
 import { startSetupSession } from "./setup-session.ts"
 import type { SetupSessionApi } from "./setup-session.ts"
@@ -42,6 +44,7 @@ import { proveProfile } from "./profile-proof.ts"
 import type { ProofWorkspace } from "./profile-proof.ts"
 import { activeProfileForKey, activateRevision, profileRevisions } from "./profile-store.ts"
 import type { ProfileRevisionRow } from "./profile-store.ts"
+import { reviewTimingDefs } from "./setting-schemas.ts"
 import type { GlobalSettings, ProjectSettings } from "./settings.ts"
 import type { ProjectsDefaults } from "./overview-store.ts"
 import {
@@ -263,6 +266,7 @@ export function projectsOperations(
       if ("ok" in project) return project
       const state = profileState(repository, project.key)
       return {
+        skillReviewDue: state.state === "active" && new GambitStore(repository).skillReviewDue(),
         ok: true,
         key: project.key,
         code: project.code,
@@ -270,7 +274,7 @@ export function projectsOperations(
         dismissed: projectSettings(repository, project.key).setupDismissedAt !== null,
       }
     },
-    async startSetup(sessionID: string): Promise<SetupStartedView> {
+    async startSetup(sessionID: string, skillsOnly = false): Promise<SetupStartedView> {
       const project = await setupProject(sessionID)
       if ("ok" in project) return project
       if (!options.setupSession)
@@ -284,9 +288,12 @@ export function projectsOperations(
           directory: repository.projectDirectory,
           code: project.code,
           projectKey: project.key,
-          text: `${runbook("project-setup")}\n\nStart with \`lz-project-profile\` in mode \`show\`.`,
+          ...(skillsOnly ? { title: "Update project skills" } : {}),
+          text: skillsOnly
+            ? "Update the worker skill assignments for this project. Call lz-project-profile in skill-map mode and follow its guidance."
+            : `${runbook("project-setup")}\n\nStart with \`lz-project-profile\` in mode \`show\`.`,
         })
-        setProjectSetting(repository, project.key, "setupDismissedAt", undefined)
+        if (!skillsOnly) setProjectSetting(repository, project.key, "setupDismissedAt", undefined)
         return { ok: true, sessionID: started.sessionID }
       } catch (error) {
         return {
@@ -295,6 +302,82 @@ export function projectsOperations(
           message: `Could not start the setup session: ${error instanceof Error ? error.message : String(error)}`,
         }
       }
+    },
+    async reviewAttention(sessionID: string): Promise<ReviewAttentionView> {
+      const project = await setupProject(sessionID)
+      if ("ok" in project) return project
+      const actions: Extract<ReviewAttentionView, { ok: true }>["actions"] = repository.read((db) =>
+        db
+          .query<{ action_json: string }, [string]>(
+            `SELECT action_json FROM runner_pr_review_actions
+             WHERE project_directory=?
+               AND (disposition IS NULL OR disposition='manual')
+               AND (
+                 (json_extract(action_json,'$.kind') IN ('feedback','checkFailed','reviewSetup') AND attempts>0 AND due_at IS NOT NULL) OR json_extract(action_json,'$.kind')='humanReviewReady'
+                 OR (
+                   json_extract(action_json,'$.kind')='mergeReady'
+                   AND (
+                     EXISTS (
+                       SELECT 1 FROM code_review_integration_targets target
+                       WHERE target.project_directory=runner_pr_review_actions.project_directory
+                         AND target.target_id=runner_pr_review_actions.target_id
+                         AND coalesce(target.merge_policy,'manual') <> 'auto'
+                     )
+                     OR NOT EXISTS (
+                       SELECT 1 FROM code_review_integration_targets target
+                       JOIN runner_pr_review_watches watch
+                         ON watch.project_directory=target.project_directory
+                        AND watch.target_id=target.target_id
+                       WHERE target.project_directory=runner_pr_review_actions.project_directory
+                         AND target.target_id=runner_pr_review_actions.target_id
+                         AND target.merge_policy='auto'
+                         AND json_extract(watch.snapshot,'$.autoMergeAllowed')=1
+                         AND disposition IS NULL
+                     )
+                   )
+                 )
+               )
+             ORDER BY rowid LIMIT 100`,
+          )
+          .all(repository.projectDirectory)
+          .flatMap((row) => {
+            try {
+              const value = JSON.parse(row.action_json) as Record<string, unknown>
+              if (
+                typeof value.id !== "string" ||
+                typeof value.projectDirectory !== "string" ||
+                typeof value.targetID !== "string" ||
+                typeof value.taskID !== "string" ||
+                !Number.isSafeInteger(value.pullRequestNumber) ||
+                typeof value.pullRequestURL !== "string" ||
+                ![
+                  "humanReviewReady",
+                  "mergeReady",
+                  "feedback",
+                  "checkFailed",
+                  "reviewSetup",
+                ].includes(String(value.kind)) ||
+                typeof value.brief !== "string"
+              )
+                return []
+              return [
+                {
+                  id: value.id,
+                  projectDirectory: value.projectDirectory,
+                  targetID: value.targetID,
+                  taskID: value.taskID,
+                  pullRequestNumber: value.pullRequestNumber as number,
+                  pullRequestURL: value.pullRequestURL,
+                  kind: value.kind as (typeof actions)[number]["kind"],
+                  brief: value.brief,
+                },
+              ]
+            } catch {
+              return []
+            }
+          }),
+      )
+      return { ok: true, actions }
     },
     dismissSetup(key: string): ProjectsOutcome {
       if (!projectExists(repository, key))
@@ -347,8 +430,9 @@ export function projectsOperations(
       )
       if (
         outcome.ok &&
-        ((scope.kind === "global" && ["globalSlots", "rootSlots"].includes(name)) ||
-          (scope.kind === "project" && name === "limit"))
+        ((scope.kind === "global" &&
+          (["globalSlots", "rootSlots"].includes(name) || Object.hasOwn(reviewTimingDefs, name))) ||
+          (scope.kind === "project" && (name === "limit" || name === "repositoryReview")))
       )
         options.wake?.()
       return outcome
@@ -519,9 +603,11 @@ export function registerProjects(
       .catch(() => null)
   return timedRpc(ctx.rpc).register(Projects, {
     setupStatus: (input) => Effect.promise(() => operations.setupStatus(input.sessionID)),
-    startSetup: (input) => Effect.promise(() => operations.startSetup(input.sessionID)),
+    startSetup: (input) =>
+      Effect.promise(() => operations.startSetup(input.sessionID, input.skillsOnly)),
     dismissSetup: (input) => Effect.sync(() => operations.dismissSetup(input.key)),
     resumeSetupNotice: (input) => Effect.sync(() => operations.resumeSetupNotice(input.key)),
+    reviewAttention: (input) => Effect.promise(() => operations.reviewAttention(input.sessionID)),
     saveProfile: (input) =>
       Effect.tryPromise({
         try: () => operations.saveProfile(input),

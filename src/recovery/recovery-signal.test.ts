@@ -900,10 +900,20 @@ test("the episode, the correction and its result follow the task to a new attemp
     busy: true,
   })
   transition(f, task, "WORKER_STOPPED", seen + MINUTE, { outcome: "succeeded" })
+  const a = accounts(f)
+  await a.service.request()
+  expect(a.steered).toHaveLength(0)
   run(f, task, seen + 2 * MINUTE, 1, { attemptID })
   expect(evaluate(f)).toMatchObject([{ concernID: checkConcernID(task.taskID, KEY), version: 2 }])
+  // Starting another run does not resolve the failure this worker reproduced.
+  progress(
+    f,
+    task,
+    seen + 3 * MINUTE,
+    { tool: "shell", command: { text: CHECK, workdir: ".", status: "running" } },
+    attemptID,
+  )
   // The task's concern steers the attempt that runs now.
-  const a = accounts(f)
   await a.service.request()
   expect(a.steered.map((sent) => sent.attemptID)).toEqual([attemptID])
   const history = a.handoff.readControlHistory({ attemptID }, ARCHITECT)!

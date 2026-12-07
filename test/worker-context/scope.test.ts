@@ -215,7 +215,7 @@ test("upgrade removes only exact legacy effect writes, and retries incomplete cl
         Effect.succeed({
           id: attempt.session_id,
           projectID: "project",
-          agent: "lazers-implementor",
+          agent: "implementor",
           location: { directory: attempt.workspace },
           metadata: { lazersAttemptID: attempt.id },
           time: {},

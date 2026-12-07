@@ -1,1 +1,1 @@
-Use the existing UI primitives and tokens. Deliver the requested interactions, keyboard behavior and accessibility. Tell Architect which screen, state and viewport to inspect in the live product.
+Use the existing UI primitives and tokens. For a new design, inspect the supplied Figma frame, mockup or screenshot and compare the first implementation at the requested viewport. Deliver the requested interactions, keyboard behavior and accessibility. Tell Architect which screen, state and viewport to inspect in the live product.

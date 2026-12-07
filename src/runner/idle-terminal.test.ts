@@ -229,7 +229,7 @@ async function cleanupHistoryCost(
     const insertEffect = db.query("INSERT INTO runner_effects VALUES(?,?,?,?,?,'completed',?,?,1)")
     for (let index = 0; index < historySize; index++) {
       insertAttempt.run(
-        `cleanup-history-attempt-${historySize}-${index}`,
+        crypto.randomUUID(),
         plan.id,
         f.root,
         attempt.task_id,

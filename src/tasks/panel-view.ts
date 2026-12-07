@@ -47,7 +47,13 @@ export class ScrollRestoration {
     return Boolean(key) && this.applied === key
   }
 
-  restore(key: string, ready: boolean, element: { scrollTop: number } | undefined, top: number) {
+  restore(
+    key: string,
+    ready: boolean,
+    element: { scrollTop: number } | undefined,
+    top: number,
+    afterRestore?: () => void,
+  ) {
     if (key !== this.key || !ready) this.applied = ""
     this.key = key
     const generation = ++this.generation
@@ -56,6 +62,7 @@ export class ScrollRestoration {
       if (generation !== this.generation) return
       element.scrollTop = top
       this.applied = key
+      afterRestore?.()
     })
   }
 }

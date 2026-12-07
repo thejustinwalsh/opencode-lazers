@@ -71,8 +71,7 @@ test("retries Git finalization after Jev without judging the packet twice", asyn
 
   // An invalid signing preference is a real finalization failure. The durable JEV decision must
   // survive it, so the retry below can finish Git without charging Jev again.
-  const signing = git(attempt.workspace, ["config", "--get", "commit.gpgsign"])
-  git(attempt.workspace, ["config", "commit.gpgsign", "invalid"])
+  git(attempt.workspace, ["config", "--local", "--add", "commit.gpgsign", "invalid"])
   const packet = {
     selfEvaluation: {
       worked: "The requested file was implemented.",
@@ -106,7 +105,14 @@ test("retries Git finalization after Jev without judging the packet twice", asyn
     judgeCalls++
     throw new Error("A saved terminal judgment must not run Jev again")
   })
-  git(attempt.workspace, ["config", "commit.gpgsign", signing])
+  git(attempt.workspace, [
+    "config",
+    "--local",
+    "--fixed-value",
+    "--unset",
+    "commit.gpgsign",
+    "invalid",
+  ])
   const passed = await reopened.runtime.submitTaskResult(
     "lz-complete-implementation",
     packet,

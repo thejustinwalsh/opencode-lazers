@@ -160,6 +160,7 @@ test("Review's pre-release tables join startup installation without losing pinne
       "landing_task_id",
       "merge_policy",
       "stack_policy",
+      "review_policy_json",
     ])
       db.exec(`ALTER TABLE code_review_integration_targets DROP COLUMN ${column}`)
     db.query(
@@ -212,6 +213,13 @@ test("Review's pre-release tables join startup installation without losing pinne
     mergePolicy: null,
     stackPolicy: null,
   })
+  const targetID = new CodeReviewIntegrationTargetStore(repository).targetForTask(taskID)!.target.id
+  expect(new CodeReviewIntegrationTargetStore(repository).readReviewPolicy(targetID)).toEqual({
+    mergePolicy: null,
+    reviewers: [],
+    requiredJobs: [],
+    humanApprovals: 0,
+  })
   expect(
     repository.read((db) =>
       db
@@ -221,7 +229,7 @@ test("Review's pre-release tables join startup installation without losing pinne
         .all(),
     ),
   ).toEqual([
-    { module: "code-review", generation: 6 },
+    { module: "code-review", generation: 7 },
     { module: "code-review-discussions", generation: 1 },
     { module: "code-review-symbols", generation: 1 },
   ])

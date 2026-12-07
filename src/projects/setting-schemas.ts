@@ -31,14 +31,43 @@ export const DecisionModelSchema = z.discriminatedUnion("kind", [
 ])
 export const DecisionSlicerSchema = z.enum(["windows", "whole", "pre-slice", "uncertainty"])
 
+const seconds = z.int().min(0).max(2_147_483)
+export const reviewTimingDefs = {
+  reviewPollSeconds: setting(seconds.min(1), 240),
+  reviewDiscoverySeconds: setting(seconds, 240),
+  reviewMissingGraceSeconds: setting(seconds, 240),
+  reviewDebounceSeconds: setting(seconds, 60),
+}
 export const globalSettingDefs = {
+  ...reviewTimingDefs,
   globalSlots: setting(count.nullable(), null),
   rootSlots: setting(count.nullable(), null),
   agingMs: setting(amount, 600_000),
   decisionModel: setting(DecisionModelSchema, { kind: "architect" as const }),
   decisionSlicer: setting(DecisionSlicerSchema, "windows" as const),
 }
+export const defaultCommentSkipConfidence = 0.95
+export const RepositoryReviewSchema = z.strictObject({
+  autoMergeMethod: z.enum(["merge", "squash", "rebase"]).optional(),
+  requiredHumanApprovals: z.int().min(0).max(50),
+  commentSkipConfidence: z
+    .number()
+    .min(0.5)
+    .max(1)
+    .nullable()
+    .optional()
+    .describe(
+      "Minimum confidence for suppressing informational PR feedback. Defaults to 0.95; null disables classification.",
+    ),
+  draftChecks: z.array(z.string().trim().min(1).max(256)).max(100).optional(),
+  retryTestJobs: z.array(z.string().trim().min(1).max(256)).max(100),
+})
+export type RepositoryReview = z.infer<typeof RepositoryReviewSchema>
 export const projectSettingDefs = {
+  repositoryReview: setting(RepositoryReviewSchema, {
+    requiredHumanApprovals: 0,
+    retryTestJobs: [],
+  }),
   limit: setting(count.nullable(), null),
   weight: setting(amount, 1),
   spendCeilingTokens: setting(count.nullable(), null),
@@ -48,6 +77,7 @@ export const projectSettingDefs = {
 }
 
 type Values<D extends Record<string, SettingDef>> = { [K in keyof D]: z.output<D[K]["schema"]> }
+export type ReviewTiming = Values<typeof reviewTimingDefs>
 export type GlobalSettings = Values<typeof globalSettingDefs>
 export type ProjectSettings = Values<typeof projectSettingDefs>
 

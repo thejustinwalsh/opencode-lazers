@@ -12,7 +12,8 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { fingerprint } from "../src/identity.ts"
 import { verificationEnvironmentIdentity } from "../src/runner/artifacts.ts"
 import type { ProcessObservation } from "../src/verification/opencode/owned-launch.ts"
@@ -26,7 +27,8 @@ import {
   type MaintenanceReaders,
 } from "../src/verification/maintenance/preflight.ts"
 
-const artifact = "e6a58ea5b1c1c0fd687983d257f48a2cf48e7f55"
+const source = realpathSync(fileURLToPath(new URL("../", import.meta.url)))
+const artifact = git(source, ["rev-parse", "HEAD"]).trim()
 const planID = "11111111-1111-4111-8111-111111111111"
 const taskID = "22222222-2222-4222-8222-222222222222"
 const attemptID = "33333333-3333-4333-8333-333333333333"
@@ -863,11 +865,9 @@ function byteManifest(directory: string): string[] {
   return rows
 }
 
-function createE6Fixture(root: string): string {
-  const source = realpathSync(resolve(new URL("../", import.meta.url).pathname))
+function createCandidateFixture(root: string): string {
   const worktree = join(root, "candidate")
   git(root, ["clone", "--quiet", "--shared", "--no-checkout", source, worktree])
-  // Exercise the real captured commit without materializing unrelated product artifacts.
   git(worktree, ["sparse-checkout", "set", "--no-cone", "/src/task.ts"])
   git(root, ["-C", worktree, "checkout", "--quiet", "--detach", artifact])
   return worktree
@@ -876,7 +876,7 @@ function createE6Fixture(root: string): string {
 test("spawned offline CLI accepts production bindings and leaves candidate and receipts unchanged", () => {
   const root = mkdtempSync(join(tmpdir(), "lazers-maintenance-preflight-"))
   try {
-    const candidate = createE6Fixture(root)
+    const candidate = createCandidateFixture(root)
     expect(readFileSync(join(candidate, "src/task.ts"), "utf8").length).toBeGreaterThan(0)
     const fixtureData = fixture()
     const projectPath = realpathSync(dirname(candidate))
@@ -943,7 +943,7 @@ test("spawned offline CLI accepts production bindings and leaves candidate and r
         inspectionFile,
       ],
       {
-        cwd: realpathSync(resolve(new URL("../", import.meta.url).pathname)),
+        cwd: source,
         encoding: "utf8",
         timeout: 60_000,
         env: {

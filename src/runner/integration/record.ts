@@ -577,6 +577,7 @@ function recordSelectedTarget(input: {
   existing: ReturnType<CodeReviewIntegrationTargetStore["targetByBranch"]>
 }) {
   const { store, db, plan, command, projectID, observed, targetStore, existing } = input
+  const planDelivery = PlanInput.parse(JSON.parse(plan.body)).delivery
   if (!existing && observed.baseBranchHead !== command.targetBaseRevision)
     throw new Error("Selected target base is stale; re-inspect the base branch before creating it")
   const delivery =
@@ -586,8 +587,15 @@ function recordSelectedTarget(input: {
           repository: observed.repository,
           landingTaskID:
             command.landingTaskID ?? existing?.target.landingTaskID ?? command.targetTaskIDs![0]!,
-          mergePolicy: command.mergePolicy ?? existing?.target.mergePolicy ?? "manual",
+          mergePolicy:
+            command.mergePolicy ??
+            (existing
+              ? (existing.target.mergePolicy ?? "manual")
+              : (planDelivery?.mergePolicy ?? "manual")),
           stackPolicy: command.stackPolicy ?? existing?.target.stackPolicy ?? "independent",
+          reviewPolicy:
+            command.reviewPolicy ??
+            (existing ? existing.target.reviewPolicy : planDelivery?.reviewPolicy),
         }
       : undefined
   const result = targetStore.createOrExtendIn(db, {
@@ -653,7 +661,7 @@ export function recordIntegrationTarget(
     advanced: boolean
     baseBranchHead: string
     baseRevision: string
-    baseIsAncestor: boolean
+    baseIsAncestor: boolean | undefined
     remote?: string
     repository?: string
   },
@@ -670,7 +678,7 @@ export function recordIntegrationTarget(
     throw new Error("Integration target setup requires its branch, base, task group and reason")
   if (!command.reconcileTargetHead && observed.head !== command.expectedTargetHead)
     throw new Error("Integration target head changed; re-inspect before recording it")
-  if (observed.baseRevision !== command.targetBaseRevision || !observed.baseIsAncestor)
+  if (observed.baseRevision !== command.targetBaseRevision || observed.baseIsAncestor === false)
     throw new Error("Selected target base is unavailable or is not an ancestor of the target head")
   if (command.targetTaskIDs.some((taskID) => !store.repository.get(taskID)))
     throw new Error("Integration target tasks must belong to this project")

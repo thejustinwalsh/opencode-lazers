@@ -22,11 +22,16 @@ const paints = (body: string, token: RegExp) =>
 const statusColor = /--task-tone-|--icon-(success|warning|critical)|--icon-interactive/
 const successColor = /--task-tone-success|--icon-success/
 
-test("green appears only on success states", () => {
+test("green identifies integrated tasks and open pull requests", () => {
   const green = rules.filter(([, body]) => paints(body, successColor))
   expect(green.length).toBeGreaterThan(0)
   for (const [selector] of green) {
-    // Every selector listed in a green rule is a succeeded, completed state (integrated).
+    if (selector.includes(".lazers-tasks-row-pr")) {
+      expect(selector).toBe(
+        '.lazers-tasks-row-pr:is([data-status="Open"], [data-status="Ready to merge"])',
+      )
+      continue
+    }
     for (const part of selector.replace(/:is\([^)]*\)/g, "X").split(",")) {
       expect(part).toMatch(/data-tone="integrated"/)
     }

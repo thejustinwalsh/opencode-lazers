@@ -1,3 +1,9 @@
+import { GLOBAL_SCOPE } from "../../src/projects/setting-schemas.ts"
+import {
+  setupSkillMonorepo,
+  skillQuestionBatches,
+  workerAssignment,
+} from "./skill-monorepo.fixture.ts"
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { rmSync } from "node:fs"
@@ -28,13 +34,19 @@ const workerResult = {
   leaveUncommittedPaths: [],
 }
 
+const withWebSkillDecision = (run: Parameters<typeof withNativeServer>[0]) =>
+  withNativeServer(run, undefined, "sample", {
+    setup: setupSkillMonorepo,
+    decisionProbability: (name) => (name === "scopeSkill0" ? 0.1 : 1),
+  })
+
 /**
  * A native worker can stop without calling its role completion tool. The idle hook must leave the
  * assignment durable, and restart must reissue one reminder to the same session rather than
  * creating a second attempt or pretending that the text turn completed the task.
  */
 test("an omitted Implementor completion is retried on the same session after restart", async () => {
-  await withNativeServer(async (client, fixture, lifecycle) => {
+  await withWebSkillDecision(async (client, fixture, lifecycle) => {
     const location = { directory: fixture.root }
     const contact = client.rpc(ArchitectContact)
     const setContact = (state: "paused" | "enabled") => contact.set({ state }, { location })
@@ -50,6 +62,23 @@ test("an omitted Implementor completion is retried on the same session after res
       verificationID: "omitted-completion-receipt",
       content: RECEIPT,
     })
+    proposal.createScope = [
+      { path: "apps/shared/src/Dialog.tsx", purpose: "HTML dialog focus restoration" },
+    ]
+    using settings = new Database(`${fixture.dataDirectory}/tasks.sqlite`)
+    settings
+      .query("INSERT OR REPLACE INTO lazers_settings(scope,name,value,updated_at) VALUES(?,?,?,?)")
+      .run(
+        GLOBAL_SCOPE,
+        "decisionModel",
+        JSON.stringify({
+          kind: "external",
+          providerID: "lazers-native-decision",
+          modelID: "fixture",
+        }),
+        Date.now(),
+      )
+    fixture.provider.decisionRepliesEnabled = true
     let architectCalls = 0
     let taskID: string | undefined
     let planID: string | undefined
@@ -96,7 +125,10 @@ test("an omitted Implementor completion is retried on the same session after res
       const count = (workerCalls.get(request.sessionID) ?? 0) + 1
       workerCalls.set(request.sessionID, count)
       if (!taskID) throw new Error("The worker request arrived before task admission")
-      if (count === 1)
+      if (count === 1) {
+        const text = workerAssignment(request)
+        expect(text).toContain('react-web for "apps/shared/src/Dialog.tsx"')
+        expect(text).not.toContain("react-native for")
         return {
           kind: "tool",
           name: EXECUTE_TOOL,
@@ -106,6 +138,7 @@ test("an omitted Implementor completion is retried on the same session after res
             `return await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: RECEIPT, file: RECEIPT_PATH })});`,
           ),
         }
+      }
       if (count === 2) return omittedTurn.promise
       if (count === 3)
         return {
@@ -225,6 +258,7 @@ test("an omitted Implementor completion is retried on the same session after res
         (execution) => execution.tool === IMPLEMENTATION_TOOL && execution.sessionID === worker,
       ),
     ).toHaveLength(2)
+    expect(skillQuestionBatches(fixture.provider)).toEqual([["scopeSkill0", "scopeSkill1"]])
     expect(fixture.provider.unscriptedRequests).toEqual([])
     expect(fixture.provider.unclassifiedRequests).toEqual([])
   })

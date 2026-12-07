@@ -1,7 +1,8 @@
+import { retainedVerification, saveRetainedVerification } from "../retained-verification/store.ts"
 import { installTaskPhases, taskPhase } from "../task-phase.ts"
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { getTaskDetail } from "../../tasks/stream-query.ts"
 import { inspectTrajectory } from "../../trajectory/read.ts"
 import { git } from "../artifacts.ts"
@@ -1321,21 +1322,26 @@ test("an upgrade preserves a live Auditor's report while an older verification d
   auditor.busy = true
   // Reproduce the 0.3.1 working set, which could admit both operations independently.
   f.store.atomic((db) => db.query("DELETE FROM runner_task_phases WHERE task_id=?").run(task.id))
-  await f.runtime.command(
-    {
-      requestID: "legacy-verification",
-      planID: plan.id,
-      action: "verify-retained",
-      projectID: "project",
-      planRevision: plan.revision,
-      taskID: task.id,
-      taskRevision: task.revision,
-      attemptID: attempt.id,
-      artifact: attempt.artifact!,
-      reason: "Verify retained changes.",
-    },
-    "owner",
-  )
+  const tick = spyOn(f.runtime, "tick").mockResolvedValue(undefined)
+  try {
+    await f.runtime.command(
+      {
+        requestID: "legacy-verification",
+        planID: plan.id,
+        action: "verify-retained",
+        projectID: "project",
+        planRevision: plan.revision,
+        taskID: task.id,
+        taskRevision: task.revision,
+        attemptID: attempt.id,
+        artifact: attempt.artifact!,
+        reason: "Verify retained changes.",
+      },
+      "owner",
+    )
+  } finally {
+    tick.mockRestore()
+  }
   f.store.atomic((db) => {
     db.exec("DROP TABLE runner_task_phases")
     installTaskPhases(db)
@@ -1357,13 +1363,10 @@ test("an upgrade preserves a live Auditor's report while an older verification d
   await advanceIntegrationReviews(f)
   expect(phase()?.phase).toBe("verification")
   expect(review.current().state).toBe("reported")
-  f.store.atomic((db) =>
-    db
-      .query(
-        "UPDATE runner_retained_verifications SET state=lz_runner_transition('retained',state,'cancelled') WHERE id=?",
-      )
-      .run(phase()!.operation_id),
-  )
+  f.store.atomic((db) => {
+    const operation = retainedVerification(db, phase()!.operation_id!)!
+    saveRetainedVerification(db, { ...operation, state: "cancelled" })
+  })
   await advanceIntegrationReviews(f)
   expect(phase()).toMatchObject({ phase: "settling", session_id: auditor.id })
   await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow("settle")

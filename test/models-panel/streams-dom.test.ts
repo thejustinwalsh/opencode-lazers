@@ -527,7 +527,14 @@ test("prices: an unpriced model shows no price, a priced one its source and date
   const pane = text(root.querySelector(".lazers-models-pane-disclosures")!)
   expect(pane).toContain("OpenRouter prices")
   expect(pane).toContain("Exact route quotes")
-  expect(pane).toContain(`${retrieved} at `)
+  expect(pane).toContain(
+    new Date("2026-11-19T17:21:30.333Z").toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }),
+  )
   expect(pane).toContain("Routeopenai/gpt-6.2-sol")
   expect(pane).toContain("OpenRouter price snapshotopenrouter-models:337")
   expect(text(root.querySelector(".lazers-models-pane-body")!)).toContain("Tokens / task1.1M")

@@ -50,6 +50,7 @@ export const PlanningBody = z
       objective: PlanSubmissionInput.shape.objective,
       draft: PlanSubmissionInput.shape.draft,
       priority: PlanSubmissionInput.shape.priority,
+      delivery: PlanSubmissionInput.shape.delivery,
       afterPlans: PlanSubmissionInput.shape.afterPlans,
       workspaceMode: PlanSubmissionInput.shape.workspaceMode,
       workerAgent: PlanSubmissionInput.shape.workerAgent,

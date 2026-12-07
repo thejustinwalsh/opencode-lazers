@@ -19,6 +19,10 @@ export type RuntimeCore = {
   readonly now: () => number
   readonly progress: ProgressRecorder
   readonly completionFailureLimit?: (agentID: string) => number
+  readonly skillGuidance?: (
+    attempt: AttemptRow,
+    scope: import("./scope.ts").ScopeModel,
+  ) => Promise<string>
   readonly gambitRepairGuidance?: (
     attempt: AttemptRow,
     correction: string,

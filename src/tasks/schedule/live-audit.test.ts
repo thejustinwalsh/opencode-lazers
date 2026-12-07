@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { Database } from "bun:sqlite"
-import { auditLive } from "./live-audit.ts"
+import { auditLive, openAuditDatabase } from "./live-audit.ts"
 import { insertTask, openFixture, submitPlan } from "./fixture.ts"
 
 test("the read-only audit builds the projection beside the file, matches the old read and writes nothing", () => {
@@ -24,8 +23,7 @@ test("the read-only audit builds the projection beside the file, matches the old
     expect(report!.tasks).toBe(3)
     expect(digest()).toBe(before)
     // The attachment itself refuses writes.
-    const probe = new Database("file::memory:")
-    probe.query("ATTACH DATABASE ? AS live").run(`file:${f.repository.path}?mode=ro`)
+    const probe = openAuditDatabase(f.repository.path)
     expect(() => probe.exec("DELETE FROM live.tasks")).toThrow()
     probe.close()
   } finally {

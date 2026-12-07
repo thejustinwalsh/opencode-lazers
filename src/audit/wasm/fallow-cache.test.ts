@@ -14,7 +14,14 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { publishCache, seedCache } from "../fallow-cache.ts"
-import { disposeFixture, moduleKinds, makeFixture, runOp, snapshot } from "./test-support.ts"
+import {
+  disposeFixture,
+  moduleKinds,
+  makeFixture,
+  runOp,
+  snapshot,
+  trackedSources,
+} from "./test-support.ts"
 import {
   closeOutstandingDirectAnalysisTestLifetimes,
   createDirectAnalysisTestRegistrar,
@@ -225,11 +232,8 @@ describe("what a module keeps, and what a warm run reads", () => {
     const dir = makeFixture()
     try {
       // Settled long ago, so the cache may trust a file's size and times without its content.
-      for (const [path] of snapshot(dir)) {
-        if (path.startsWith(".git/") || path === ".git") continue
-        try {
-          utimesSync(join(dir, path), 1_700_000_000, 1_700_000_000)
-        } catch {}
+      for (const path of trackedSources(dir)) {
+        utimesSync(join(dir, path), 1_700_000_000, 1_700_000_000)
       }
       const sourceBytes = async () => {
         const names = new Map<number, string>()

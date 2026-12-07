@@ -6,6 +6,12 @@ import {
   type StackHostCommand,
 } from "../stack-watch/host.ts"
 import type { PrDeliveryContainment, PrDeliveryObservation, PrDeliveryStack } from "./store.ts"
+import { observeGithubReview, type GithubReviewFacts } from "./github-review.ts"
+import {
+  enrollPullRequest as enrollGithubPullRequest,
+  type ReviewEnrollmentPolicy,
+  type ReviewEnrollmentResult,
+} from "./review-enrollment.ts"
 
 export type PrDeliveryHostInput = {
   directory: string
@@ -14,13 +20,35 @@ export type PrDeliveryHostInput = {
   pullRequestNumber: number
   expectedStackNumber?: number
   previousParent?: { number: number; branch: string }
+  includeDraftReview?: boolean
+  includeReview?: boolean
 }
 
 export type PrDeliveryHost = {
+  retryTestJob?(
+    input: PrDeliveryHostInput,
+    head: string,
+    job: import("./github-review.ts").ActionsJob,
+    signal?: AbortSignal,
+  ): Promise<void | "workflow-active">
   observePullRequest(
     input: PrDeliveryHostInput,
     signal?: AbortSignal,
   ): Promise<PrDeliveryObservation>
+  enrollPullRequest?(
+    input: {
+      directory: string
+      remote: string
+      repository: string
+      pullRequestNumber: number
+      expectedHead: string
+      expectedBaseBranch: string
+      expectedBaseRevision: string
+      policy: ReviewEnrollmentPolicy
+      reviewedReviewers?: readonly string[]
+    },
+    signal?: AbortSignal,
+  ): Promise<ReviewEnrollmentResult>
 }
 
 type RemoteRepository = { full_name?: unknown; default_branch?: unknown }
@@ -169,6 +197,95 @@ async function containmentFor(
 
 export function githubPrDeliveryHost(command: StackHostCommand = stackHostCommand): PrDeliveryHost {
   return {
+    async retryTestJob(input, head, job, signal) {
+      const { host, path } = repositoryPath(input.repository)
+      const api = (endpoint: string) =>
+        readJSON(command, input, ["api", "--hostname", host, `repos/${path}/${endpoint}`], signal)
+      const run = (await api(`actions/runs/${job.runID}`)) as {
+        status: string
+        head_sha: string
+        run_attempt: number
+        workflow_id?: number
+        event?: string
+        conclusion?: string | null
+        head_repository?: { full_name: string }
+      }
+      if (
+        run.head_sha !== head ||
+        run.head_repository?.full_name?.toLowerCase() !== path.toLowerCase()
+      )
+        throw new Error(
+          "The workflow head, repository or attempt is no longer eligible for an automatic retry.",
+        )
+      if (!run.status) throw new Error("GitHub did not return the workflow status.")
+      if (run.status !== "completed") return "workflow-active"
+      if (run.run_attempt !== 1)
+        throw new Error(`Workflow ${job.runID} is already on attempt ${run.run_attempt}.`)
+      const current = (await readJSON(
+        command,
+        input,
+        [
+          "api",
+          "--hostname",
+          host,
+          "--paginate",
+          `repos/${path}/actions/runs/${job.runID}/attempts/1/jobs?per_page=100`,
+          "--jq",
+          `.jobs[] | select((.id | tostring) == ${JSON.stringify(job.jobID)}) | {id: (.id | tostring), name, status, conclusion}`,
+        ],
+        signal,
+      )) as { id: string; name: string; status: string; conclusion: string | null }
+      if (current.id !== job.jobID || current.name !== job.name)
+        throw new Error(
+          `GitHub did not list ${job.name} (job ${job.jobID}) in attempt 1 of workflow ${job.runID}.`,
+        )
+      if (current.status !== "completed" || current.conclusion === null) return "workflow-active"
+      if (current.conclusion === "cancelled") {
+        const annotations = (await api(`check-runs/${job.jobID}/annotations?per_page=100`)) as {
+          message?: string
+          annotation_level?: string
+        }[]
+        const exceededLimit = annotations.some(
+          ({ message, annotation_level }) =>
+            annotation_level === "failure" &&
+            /^The job has exceeded the maximum execution time of \d+(?:h\d*)?m\d+s\.?$/.test(
+              message?.trim() ?? "",
+            ),
+        )
+        if (run.conclusion !== "cancelled" || !exceededLimit || !run.workflow_id || !run.event)
+          throw new Error(`GitHub did not confirm a timeout for cancelled job ${job.name}.`)
+        const latest = (await api(
+          `actions/workflows/${run.workflow_id}/runs?head_sha=${head}&event=${encodeURIComponent(run.event)}&per_page=1`,
+        )) as { workflow_runs: { id: number }[] }
+        if (String(latest.workflow_runs[0]?.id) !== job.runID)
+          throw new Error(`Workflow ${job.runID} is no longer the latest run on this head.`)
+      } else if (!["failure", "timed_out"].includes(current.conclusion))
+        throw new Error(`GitHub reports ${job.name} finished with ${current.conclusion}.`)
+      const pr = (await api(`pulls/${input.pullRequestNumber}`)) as {
+        state: string
+        head: { sha: string; repo?: { full_name: string } }
+      }
+      if (
+        pr.state !== "open" ||
+        pr.head.sha !== head ||
+        pr.head.repo?.full_name?.toLowerCase() !== path.toLowerCase()
+      )
+        throw new Error("The bound PR changed before retry.")
+      const posted = await command(
+        input.directory,
+        "gh",
+        [
+          "api",
+          "--hostname",
+          host,
+          "--method",
+          "POST",
+          `repos/${path}/actions/jobs/${job.jobID}/rerun`,
+        ],
+        signal,
+      )
+      if (posted.code !== 0) throw new Error(posted.stderr || "GitHub declined the test retry.")
+    },
     async observePullRequest(input, signal) {
       const repository = repositoryName(input.repository)
       const remote = await observeRemotePullRequest(
@@ -231,7 +348,7 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         remote.state === "OPEN" &&
         remote.base === defaultBranch &&
         prior.branch !== defaultBranch &&
-        !stack.stack?.members.some((member) => member.number === prior.number)
+        !stack.stack?.members.some((member) => member.number === prior.number && member.mergeCommit)
       ) {
         const parent = await observeRemotePullRequest(
           { ...input, pullRequest: prior.number },
@@ -255,11 +372,38 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
               branch: parent.branch,
               destination: defaultBranch,
               mergedAt: parent.mergedAt,
+              ...(parent.mergeCommit && { mergeCommit: parent.mergeCommit }),
             }
         }
       }
+      let reviewProblem: string | undefined
+      const review: GithubReviewFacts | undefined =
+        input.includeReview &&
+        remote.state === "OPEN" &&
+        (!remote.draft || input.includeDraftReview)
+          ? await observeGithubReview({
+              command,
+              directory: input.directory,
+              host,
+              owner: path.slice(0, path.indexOf("/")),
+              name: path.slice(path.indexOf("/") + 1),
+              pullRequestNumber: remote.number,
+              head: remote.head,
+              expectedBase: { ref: remote.base, ...(remote.baseHead && { sha: remote.baseHead }) },
+              expectedState: remote.state,
+              signal,
+            }).catch((error: unknown) => {
+              signal?.throwIfAborted()
+              reviewProblem = (error instanceof Error ? error.message : String(error)).slice(
+                0,
+                1200,
+              )
+              return undefined
+            })
+          : undefined
       return {
         ...(landedParent && { landedParent }),
+        ...(reviewProblem && { reviewProblem }),
         repository,
         pullRequestNumber: remote.number,
         pullRequestURL: remote.url ?? `https://${repository}/pull/${remote.number}`,
@@ -274,8 +418,22 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         defaultBranch,
         containment,
         ...stack,
+        ...(review && { review }),
         authoritative: true,
       }
+    },
+    async enrollPullRequest(input, signal) {
+      return enrollGithubPullRequest(
+        {
+          ...input,
+          policy: {
+            ...input.policy,
+            ...(input.reviewedReviewers ? { reviewedReviewers: input.reviewedReviewers } : {}),
+          },
+        },
+        command,
+        signal,
+      )
     },
   }
 }

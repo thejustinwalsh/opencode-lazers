@@ -111,6 +111,8 @@ export const ALLOWED: Record<string, string> = {
   "Projects.setPause": "write: pause or resume dispatch",
   "Projects.setSetting": "write: a project setting",
   "Projects.setupStatus": "setup notice: one project's setup state",
+  "Projects.reviewAttention":
+    "durable bounded readiness actions for user attention, replayed until their state changes",
   "Projects.startSetup": "command: start the setup Architect session",
   "Projects.dismissSetup": "write: dismiss the setup notice",
   "Tasks.start": "command: start a queued task",

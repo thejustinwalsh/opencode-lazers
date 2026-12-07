@@ -53,7 +53,6 @@ test("the packaged definition registers a missing primary agent and isolates tra
   expect(first.system).toContain("lz-submit-plan")
   expect(first.system).toContain("lz-plan-command")
   expect(first.system).toContain("workerModel: {providerID, id, variant?}")
-  expect(first.system).toContain("small-refactoring")
   expect(first.system).toContain("Runtime owns admission")
   expect(first.system).toContain("Evidence is passing")
   expect(first.system).toContain("Worker reports annotate execution")

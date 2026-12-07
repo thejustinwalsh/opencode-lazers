@@ -335,21 +335,32 @@ export async function publishReviewedCommit(
       throw new Error("The bound GitHub pull request identity does not match")
   }
   const expected = input.expectedRemoteHead ?? undefined
-  if (expected && existing !== expected && existing !== input.reviewedCommit)
-    throw new Error("The remote branch moved since its reviewed head")
+  const ref = `refs/heads/${input.branch}`
+  if (expected && existing !== expected && existing !== input.reviewedCommit) {
+    if (
+      !existing ||
+      !input.boundPullRequest ||
+      pullRequest?.headRefOid !== existing ||
+      !(await isAncestor(command, input, expected, existing))
+    )
+      throw new Error("The remote branch moved since its reviewed head")
+  }
   if (existing && existing !== input.reviewedCommit) {
     if (!(await isAncestor(command, input, existing, input.reviewedCommit)))
       throw new Error("The remote branch moved since its reviewed head")
   }
   let pushAcknowledged = existing === input.reviewedCommit
   if (!pushAcknowledged) {
+    // A rollback can still fast-forward; update only the tip whose ancestry was checked.
+    const lease = expected && existing ? [`--force-with-lease=${ref}:${existing}`] : []
     const pushed = await command(input.directory, "git", [
       "push",
       "--no-follow-tags",
       "--recurse-submodules=no",
+      ...lease,
       "--",
       pushURL,
-      `${input.reviewedCommit}:refs/heads/${input.branch}`,
+      `${input.reviewedCommit}:${ref}`,
     ])
     const after = await remoteHead(command, input.directory, pushURL, input.branch)
     if (after !== input.reviewedCommit)

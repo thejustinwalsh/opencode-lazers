@@ -209,6 +209,7 @@ test("a database from before the column gains it and fills it in pages when open
   f.repository.close()
   const raw = new Database(f.path)
   raw.exec(`
+    DROP TRIGGER observation_revision_tasks_UPDATE;
     DROP INDEX tasks_project_fingerprint;
     ALTER TABLE tasks DROP COLUMN content_fingerprint;
     PRAGMA user_version=9;

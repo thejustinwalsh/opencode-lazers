@@ -152,6 +152,7 @@ export function installCodeReviewSchema(db: Database): void {
     ["landing_task_id", "TEXT"],
     ["merge_policy", "TEXT"],
     ["stack_policy", "TEXT"],
+    ["review_policy_json", "TEXT"],
   ] as const
   for (const [name, definition] of additions)
     if (!columns.has(name))

@@ -151,14 +151,19 @@ import type { RetainedDependencyInstaller } from "./retained-verification/isolat
 import { RuntimeOperations } from "./runtime-operations.ts"
 import { PublicationService, type PublicationHost } from "./publication/service.ts"
 import { installPublication } from "./publication/store.ts"
+import { observePullRequest } from "./stack-watch/host.ts"
 import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts"
+import { cleanRestackWorkspace, verifyRestackedChild } from "./pr-delivery/restack.ts"
 import { PrDeliveryService, type PrDeliveryHost } from "./pr-delivery/service.ts"
+import { completePrCheck, PrCheckDecision, remindPrCheck } from "./pr-delivery/check-decision.ts"
+import { deliverReviewAction } from "./pr-delivery/review-action-delivery.ts"
 import type { ReplanTaskPRInput } from "./pr-delivery/replan.ts"
 
 // Recheck external/native facts periodically, but don't repeat full safety
 // observations on every ordinary scheduler tick when durable facts are stable.
 export type TaskRuntimeOptions = {
   completionFailureLimit?: RuntimeCore["completionFailureLimit"]
+  skillGuidance?: RuntimeCore["skillGuidance"]
   gambitRepairGuidance?: RuntimeCore["gambitRepairGuidance"]
   delegatedAgentProjectKey?: string | Promise<string>
   /** Deprecated alias of `architectCacheWindowMs`. */
@@ -202,6 +207,10 @@ export type TaskRuntimeOptions = {
   publicationHost?: PublicationHost
   stackWatchHost?: StackWatchHost
   prDeliveryHost?: PrDeliveryHost
+  onPrReviewAction?: (
+    action: import("./pr-delivery/review-watch.ts").PrReviewAction,
+    lease: import("./pr-delivery/review-watch.ts").PrReviewActionLease,
+  ) => Promise<"submitted" | "manual" | "retry" | void>
 }
 
 /** A plan reconcile longer than this leaves a PLAN_STEP_SLOW record naming where the time went. */
@@ -294,6 +303,7 @@ export class TaskRuntime {
   private readonly wakeScheduler: ((delayMs?: number) => void) | undefined
   private readonly retainedDependencyInstaller: RetainedDependencyInstaller | undefined
   private readonly beforeRetainedCheckBegin: TaskRuntimeOptions["beforeRetainedCheckBegin"]
+  private prReviewActionHandler: TaskRuntimeOptions["onPrReviewAction"]
   private readonly modelMappingResolver: ModelMappingResolver
   readonly delegatedAgentCapacity: DelegatedAgentCapacity
 
@@ -315,6 +325,8 @@ export class TaskRuntime {
     }
   }
 
+  private readonly observeCheckPR: typeof observePullRequest
+
   constructor(
     readonly store: RunnerStore,
     readonly host: RunnerHost,
@@ -323,6 +335,7 @@ export class TaskRuntime {
     options: TaskRuntimeOptions = {},
   ) {
     // Attempts the Architect works itself have no native session: one choke point reads them as absent.
+    this.observeCheckPR = options.stackWatchHost?.observePullRequest ?? observePullRequest
     this.host = takeoverAwareHost(host)
     this.progress = progress ?? new ProgressRecorder(store, projectID)
     this.now = options.now ?? Date.now
@@ -360,11 +373,34 @@ export class TaskRuntime {
       this.prDelivery = new PrDeliveryService({
         repository: store.repository,
         host: options.prDeliveryHost,
+        cleanWorkspace: (now) => cleanRestackWorkspace(store.repository, this.host, now),
+        verifyRewrite: (row, observation, parent, signal) =>
+          verifyRestackedChild(store.repository, this.host, row, observation, parent, signal),
         directory: this.directory,
         now: this.now,
         onObserved: (before, after) => {
           this.stackWatch?.synchronizePrDeliveryObservation(before, after)
         },
+        deliverReviewAction: (action, signal, lease) =>
+          deliverReviewAction(
+            {
+              directory: this.directory,
+              projectID: this.projectID,
+              store: this.store,
+              host: this.host,
+              validArchitect: this.validArchitect.bind(this),
+              onCheckDelivered: (id, sessionID) =>
+                this.store.atomic((db) => {
+                  db.query(
+                    "UPDATE runner_pr_check_decisions SET notified_session=? WHERE action_id=?",
+                  ).run(sessionID, id)
+                }),
+            },
+            action,
+            signal,
+            lease,
+          ),
+        onReviewAction: async (action, lease) => this.prReviewActionHandler?.(action, lease),
         wake: (delay) => this.wakeScheduler?.(delay),
       })
     }
@@ -397,6 +433,7 @@ export class TaskRuntime {
       now: this.now,
       progress: this.progress,
       completionFailureLimit: options.completionFailureLimit,
+      skillGuidance: options.skillGuidance,
       gambitRepairGuidance: options.gambitRepairGuidance,
       ...this.planWorkspaceCoreDependencies(),
     }
@@ -634,6 +671,7 @@ export class TaskRuntime {
     this.commandsControl = new CommandsControl(this.core, {
       hold: (...args) => this.journal.hold(...args),
       outcome: (...args) => this.journal.outcome(...args),
+      canRouteImplementor: (...args) => this.dispatchModule.canRouteImplementor(...args),
       resolveTaskDispatchRoute: (...args) => this.dispatchModule.resolveTaskDispatchRoute(...args),
       assertNoDispatchedDependents: (...args) =>
         this.retainedRepairPreparation.assertNoDispatchedDependents(...args),
@@ -679,6 +717,7 @@ export class TaskRuntime {
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
     this.commandPipeline = new CommandPipeline(this.core, {
+      observePullRequest: options.stackWatchHost?.observePullRequest ?? observePullRequest,
       checkOpenTaskPR: (targetID) => this.checkOpenTaskPR(targetID),
       ensureArchitectOwner: (...args) => this.ownership.ensureArchitectOwner(...args),
       assertSchedulerActive: (...args) => this.sources.assertSchedulerActive(...args),
@@ -910,7 +949,11 @@ export class TaskRuntime {
   }
   async checkIdleSubmission(sessionID: string) {
     const bound = completionAssignment(this.store, sessionID)
-    if (!bound) return this.integrationReviews.checkIdleSubmission(sessionID)
+    if (!bound)
+      return (
+        (await this.integrationReviews.checkIdleSubmission(sessionID)) ||
+        (this.prDelivery ? await remindPrCheck(this, sessionID) : false)
+      )
     if (!JSON.parse(bound.policy).inlineChecks || bound.state !== "running") return
     const worker = await this.host.session(sessionID, { messages: true })
     const inputID = finishedSubmissionInput(worker, bound.message_id, (id) =>
@@ -954,6 +997,22 @@ export class TaskRuntime {
     signal?: AbortSignal,
     nativeCallID = assistantID,
   ) {
+    if (
+      tool === "lz-complete-architect-task" &&
+      input &&
+      typeof input === "object" &&
+      "actionID" in input
+    ) {
+      if (agent !== "architect" || !this.validArchitect(await this.host.session(sessionID)))
+        throw new Error("Only the bound Architect can complete a PR check action")
+      return completePrCheck(
+        this,
+        PrCheckDecision.parse(input),
+        sessionID,
+        this.observeCheckPR,
+        signal,
+      )
+    }
     const result = completionContracts[tool].parse(input)
     const bound = completionAssignment(this.store, sessionID)
     if (!bound)
@@ -1407,9 +1466,21 @@ export class TaskRuntime {
   }
 
   /** Install the project's configured Jev transport after plugin settings are available. */
+  setCommentJudge(judge: import("./pr-delivery/comment-triage.ts").CommentJudge) {
+    this.prDelivery?.setCommentJudge(judge)
+  }
+
+  setImplementorJudge(judge: import("./implementor-routing.ts").ImplementorJudge) {
+    this.dispatchModule.implementorJudge = judge
+  }
+
   setCompletionJevJudge(judge: CompletionJevJudge | undefined) {
     this.completionJevJudge = judge
     this.integrationReviews.setJevJudge(judge)
+  }
+
+  setPrReviewActionHandler(handler: TaskRuntimeOptions["onPrReviewAction"]): void {
+    this.prReviewActionHandler = handler
   }
 
   /** `lz-report-integration-review`: the typed report of a managed review session. */
@@ -1635,7 +1706,12 @@ export class TaskRuntime {
       workerModel = await this.host.workerModel?.()
       this.assertManualStartActive()
       existing = this.store.execution(task.id)
-      if (!existing && !workerModel) assertTaskPersonaForManualStart(task)
+      if (
+        !existing &&
+        !workerModel &&
+        !this.dispatchModule.canRouteImplementor("implementor", task.id)
+      )
+        assertTaskPersonaForManualStart(task)
     }
     return existing
   }
@@ -1768,9 +1844,9 @@ export class TaskRuntime {
       )
   }
 
-  async reconcileTaskPR(targetID: string) {
+  async reconcileTaskPR(targetID: string, signal?: AbortSignal) {
     if (!this.prDelivery) throw new Error("PR delivery reconciliation is not configured")
-    return this.prDelivery.reconcileTaskPR(targetID)
+    return this.prDelivery.reconcileTaskPR(targetID, signal)
   }
 
   async replanTaskPR(input: ReplanTaskPRInput) {

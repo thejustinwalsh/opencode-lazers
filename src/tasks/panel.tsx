@@ -817,7 +817,9 @@ export function TasksSurface(props: {
     }
     if (own?.taskID === taskID) l.reveal(taskID, own.bucket)
   })
+  let requestedRowFocus: string | undefined
   const selectTask = (taskID: string) => {
+    requestedRowFocus = taskID
     revealTask(taskID)
     void state.select(taskID)
   }
@@ -833,6 +835,7 @@ export function TasksSurface(props: {
       else next.delete(key)
       return next
     })
+  const [anchoredList, setAnchoredList] = createSignal("")
   let handledReveal = ""
   createEffect(() => {
     const taskID = prefs().revealTaskID ?? ""
@@ -841,7 +844,9 @@ export function TasksSurface(props: {
       handledReveal = ""
       return
     }
-    if (!value || !taskList()?.loaded() || handledReveal === taskID) return
+    // A link takes precedence over the saved viewport, so reveal it after restoration.
+    if (!value || anchoredList() !== listKey() || !taskList()?.loaded() || handledReveal === taskID)
+      return
     handledReveal = taskID
     save({ revealTaskID: "", open: true })
     if (value.selectedID === taskID) {
@@ -852,7 +857,15 @@ export function TasksSurface(props: {
   // A list starts at its top; a window slides, so a stored offset means nothing in a new one.
   createEffect(() => {
     const value = visible()
-    listRestore.restore(listKey(), Boolean(value && taskList()?.loaded()), list, 0)
+    const key = listKey()
+    const ready = Boolean(value && taskList()?.loaded())
+    if (!ready) setAnchoredList("")
+    listRestore.restore(key, ready, list, 0, () => {
+      const id = prefs().anchorTaskID
+      const index = id ? taskIndex(items(), id) : -1
+      if (index >= 0) virtualizer.scrollToIndex(index, { align: "start" })
+      setAnchoredList(key)
+    })
     detailRestore.restore(
       selectionKey(),
       value?.detail?.status === "found" &&
@@ -862,21 +875,9 @@ export function TasksSurface(props: {
       prefs().detailScroll,
     )
   })
-  // A list reopened around the task that was first in view scrolls back to it, once.
-  let anchoredList = ""
-  createEffect(() => {
-    const key = listKey()
-    void items()
-    void virtualRows()
-    const id = untrack(() => prefs().anchorTaskID)
-    if (!key || anchoredList === key || !taskList()?.loaded() || !listRestore.restored(key)) return
-    anchoredList = key
-    const index = id ? taskIndex(items(), id) : -1
-    if (index >= 0) virtualizer.scrollToIndex(index, { align: "start" })
-  })
   /** Remember the task of the first row in view, for the next time this list opens. */
   const rememberFirstRow = () => {
-    if (!list || anchoredList !== listKey()) return
+    if (!list || anchoredList() !== listKey()) return
     const first = virtualizer.getVirtualItemForOffset(list.scrollTop)
     const item = first ? items()[first.index] : undefined
     if (!item || item.kind !== "task") return
@@ -1113,6 +1114,7 @@ export function TasksSurface(props: {
   }
   const renderTaskRow = (item: Accessor<VirtualTaskItem>): JSX.Element => {
     const taskRow = () => item().row
+    const pullRequest = () => taskList()?.pullRequestLinks().get(taskRow().taskID)
     const expandable = () => item().expandable
     const expanded = () => item().expanded
     const toggle = () => setExpanded(item().key, !expanded())
@@ -1267,6 +1269,51 @@ export function TasksSurface(props: {
                 >
                   {elapsedLabel(start(), minute())}
                 </span>
+              )}
+            </Show>
+            <Show when={pullRequest()}>
+              {(pr) => (
+                <a
+                  class="lazers-tasks-row-pr"
+                  data-status={pr().status}
+                  href={pr().url}
+                  aria-label={pr().label}
+                  title={pr().label}
+                  tabIndex={rowTabIndex(item().key)}
+                  onClick={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    ctx.system.openExternal(pr().url)
+                  }}
+                >
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="4" cy="3" r="1.5" />
+                    <circle cx="4" cy="13" r="1.5" />
+                    <path d="M4 4.5v7" />
+                    <Show
+                      when={pr().status === "Merged"}
+                      fallback={
+                        <>
+                          <path d="M12 11.5V6a3 3 0 0 0-3-3H8m2-2L8 3l2 2" />
+                          <circle cx="12" cy="13" r="1.5" />
+                        </>
+                      }
+                    >
+                      <circle cx="12" cy="4" r="1.5" />
+                      <path d="M12 5.5c0 4-8 1.5-8 6" />
+                    </Show>
+                  </svg>
+                </a>
               )}
             </Show>
             <Ui.Tooltip value={taskStateTooltip(presentation())}>
@@ -1595,14 +1642,18 @@ export function TasksSurface(props: {
    * end, and the end row takes focus and selection once its frame lands.
    */
   const [edgeKey, setEdgeKey] = createSignal<"Home" | "End">()
-  createEffect(() => {
+  const reachedEdge = () => {
     const key = edgeKey()
     const list = taskList()
-    if (!key || !list) return
-    if ((key === "Home" ? list.before() : list.after()) !== 0) return
+    if (!key || !list?.loaded()) return
+    if ((key === "Home" ? list.before() : list.after()) === 0) return key
+  }
+  createEffect(() => {
+    const key = reachedEdge()
+    if (!key) return
     const tree = taskItems(items())
-    setEdgeKey(undefined)
     goTo(key === "Home" ? tree[0] : tree.at(-1))
+    setEdgeKey(undefined)
   })
   const rowKey = (
     event: KeyboardEvent & { currentTarget: HTMLDivElement; target: Element },
@@ -1671,6 +1722,9 @@ export function TasksSurface(props: {
     focusedSelection = key
     queueMicrotask(() => {
       if (selectionKey() !== key) return
+      const anchor = prefs().anchorTaskID
+      if (anchor && anchor !== selectedID && requestedRowFocus !== selectedID) return
+      requestedRowFocus = undefined
       focusTaskRow(selectedID)
     })
   })
@@ -1778,7 +1832,11 @@ export function TasksSurface(props: {
     void virtualRows().length
     const count = items().length
     const range = virtualizer.range
-    if (!current?.loaded() || !range) return
+    if (!current?.loaded() || !range || !list || anchoredList() !== listKey()) return
+    // Give a requested Home/End landing to keyboard navigation before sliding away from it.
+    if (reachedEdge()) return
+    // The browser applies a scroll write before the virtualizer receives the scroll event.
+    if (Math.abs(list.scrollTop - (virtualizer.scrollOffset ?? 0)) > 1) return
     if (current.after() !== 0 && count - 1 - range.endIndex < SLIDE_TRIGGER)
       current.slide(SLIDE_ROWS)
     else if (current.before() !== 0 && range.startIndex < SLIDE_TRIGGER) current.slide(-SLIDE_ROWS)
