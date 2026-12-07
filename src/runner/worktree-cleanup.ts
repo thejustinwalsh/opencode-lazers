@@ -50,10 +50,18 @@ import {
 import { revalidateHeldAdoptionAfterNativeObservation } from "./cleanup/held-adoption-revalidation.ts"
 import { assignTaskPhase, releaseTaskPhase, taskPhase } from "./task-phase.ts"
 import { supersededReviewMaintenance } from "./cleanup/review-maintenance.ts"
+import {
+  finishedVerificationIsCurrent,
+  nextFinishedCheckout,
+  type VerificationCheckout,
+} from "./cleanup/finished-checkout.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
 import { finalHandoffRef } from "./commit-handoff-finalize.ts"
 import { latestCommitHandoff } from "./commit-handoff-store.ts"
-import { retainCommit, retainIntegrationReviewHead } from "./integration/source-retention.ts"
+import {
+  retainIntegrationReviewHead,
+  retainVerificationHead,
+} from "./integration/source-retention.ts"
 import { nativeSessionHasActivity } from "./host.ts"
 
 /** A cleanup blocker that the host can observe directly, so a short poll re-checks it. */
@@ -70,7 +78,7 @@ type WorktreeCleanupRun = {
   retryFacts: string | undefined
   source: EffectRow | undefined
   facts: CleanupFacts
-  /** The durable ref that keeps a review worktree's unlanded head after removal. */
+  /** The durable ref that keeps a review or verification head after removal. */
   retainedHead?: { head: string; ref: string }
 }
 
@@ -725,49 +733,7 @@ export class WorktreeCleanup {
   }
 
   async retireFinishedCheckout(fence: number): Promise<number | undefined> {
-    const next = this.runtime.store.read((db) =>
-      db
-        .query<
-          {
-            kind: "review" | "verification"
-            id: string
-            planID: string
-            taskID: string | null
-            workspace: string
-            due: number
-          },
-          [string, number]
-        >(
-          `WITH candidates(kind,id,planID,taskID,workspace,updated) AS (
-            SELECT 'review',r.id,r.plan_id,r.task_id,r.workspace,r.updated_at
-            FROM runner_integration_reviews r WHERE r.project_directory=?1 AND r.state IN ('landed','superseded') AND r.workspace IS NOT NULL
-            AND EXISTS (SELECT 1 FROM runner_effects creation WHERE creation.plan_id=r.plan_id
-              AND creation.kind='integration-review-worktree' AND creation.state='completed'
-              AND json_extract(creation.payload,'$.reviewID')=r.id AND json_extract(creation.receipt,'$.workspace')=r.workspace)
-            UNION ALL
-            SELECT 'verification',h.handoff_id,a.plan_id,a.task_id,h.checked_workspace,h.updated_at
-            FROM runner_attempts a JOIN runner_commit_handoffs h ON h.attempt_id=a.id
-            WHERE a.project_directory=?1 AND a.state='accepted' AND h.checked_workspace IS NOT NULL
-              AND a.artifact IS NOT NULL AND h.final_commit=a.artifact
-            UNION ALL
-            SELECT 'verification',h.handoff_id,a.plan_id,a.task_id,paths.value,h.updated_at
-            FROM runner_attempts a JOIN runner_commit_handoffs h ON h.attempt_id=a.id, json_each(h.retired_workspaces) paths
-            WHERE a.project_directory=?1 AND paths.type='text' AND paths.value IS NOT h.checked_workspace
-          )
-          SELECT c.*,coalesce(json_extract(e.receipt,'$.retryCheckedAt') + ?2,0) AS due
-          FROM candidates c JOIN runner_plans p ON p.id=c.planID
-          LEFT JOIN runner_effects e ON e.plan_id=c.planID AND e.kind='worktree-remove'
-            AND json_extract(e.payload,'$.workspace')=c.workspace AND e.state<>'failed'
-          WHERE p.state NOT IN ('cleaning','cleanup-blocked','cancelled') AND (e.id IS NULL OR e.state<>'completed')
-            AND (c.kind='review' OR (
-              NOT EXISTS (SELECT 1 FROM runner_attempts a WHERE a.project_directory=?1
-                AND a.workspace=c.workspace AND a.state IN ('preparing','running','verifying'))
-              AND NOT EXISTS (SELECT 1 FROM runner_commit_handoffs other JOIN runner_attempts a ON a.id=other.attempt_id
-                WHERE a.project_directory=?1 AND other.checked_workspace=c.workspace AND a.state IN ('preparing','running','verifying'))))
-          ORDER BY due,c.updated,c.id LIMIT 1`,
-        )
-        .get(this.runtime.directory, WORKTREE_CLEANUP_FALLBACK_MS),
-    )
+    const next = this.runtime.store.read((db) => nextFinishedCheckout(db, this.runtime.directory))
     if (!next) return
     const delay = next.due - this.runtime.now()
     if (delay > 0) return delay
@@ -775,21 +741,9 @@ export class WorktreeCleanup {
     if (!plan) return
     const reviews = new IntegrationReviewStore(this.runtime.store.repository)
     const current = () => {
-      if (next.kind === "verification")
-        return Boolean(
-          this.runtime.store.read((db) =>
-            db
-              .query(
-                `SELECT 1 FROM runner_commit_handoffs h JOIN runner_attempts a ON a.id=h.attempt_id
-          WHERE h.handoff_id=?1 AND a.plan_id=?2 AND a.project_directory=?3
-            AND ((h.checked_workspace=?4 AND a.state='accepted' AND h.final_commit=a.artifact)
-              OR (h.checked_workspace IS NOT ?4 AND EXISTS (SELECT 1 FROM json_each(h.retired_workspaces) WHERE value=?4)))
-            AND NOT EXISTS (SELECT 1 FROM runner_attempts busy WHERE busy.workspace=?4 AND busy.state IN ('preparing','running','verifying'))
-            AND NOT EXISTS (SELECT 1 FROM runner_commit_handoffs other JOIN runner_attempts active ON active.id=other.attempt_id
-              WHERE other.checked_workspace=?4 AND active.state IN ('preparing','running','verifying'))`,
-              )
-              .get(next.id, plan.id, this.runtime.directory, next.workspace),
-          ),
+      if (next.kind !== "review")
+        return this.runtime.store.fenced(this.runtime.owner, fence, (db) =>
+          finishedVerificationIsCurrent(db, this.runtime.directory, next),
         )
       const review = reviews.get(next.id)
       return Boolean(
@@ -828,45 +782,10 @@ export class WorktreeCleanup {
       if (this.isCanonicalOrPlanHome(plan.id, next.workspace))
         throw new Error("Review checkout is also the project or plan home; preserve it")
       if (next.kind === "review") await this.removeOwnedWorktree(run)
-      else {
-        await this.removeVerificationCheckout(
-          plan,
-          next.workspace,
-          current,
-          async () => {
-            const head = await gitAsync(next.workspace, ["rev-parse", "HEAD"])
-            const accepted = this.runtime.store.read((db) =>
-              db
-                .query<{ final_commit: string }, [string, string, string]>(
-                  "SELECT h.final_commit FROM runner_commit_handoffs h JOIN runner_attempts a ON a.id=h.attempt_id WHERE h.handoff_id=? AND h.checked_workspace=? AND h.checked_commit=? AND h.final_commit=a.artifact AND a.state='accepted'",
-                )
-                .get(next.id, next.workspace, head),
-            )
-            if (
-              accepted &&
-              (await gitAsync(next.workspace, [
-                "rev-parse",
-                "--verify",
-                finalHandoffRef(next.id),
-              ]).catch(() => undefined)) === accepted.final_commit
-            )
-              return head
-            await this.assertHeadMerged(plan.id, next.workspace, head).catch(async (error) => {
-              if (
-                !plan.artifact ||
-                (await headContained(next.workspace, head, plan.artifact)).status !== "contained"
-              )
-                throw error
-            })
-            return head
-          },
-          () => this.beginCleanup(run),
+      else
+        await this.retireVerificationCheckout(run, () =>
+          this.keepFinishedVerificationHead(run, next),
         )
-        if (current()) {
-          this.beginCleanup(run)
-          await this.confirmWorktreeRemoved(run, resolve(next.workspace))
-        }
-      }
     } catch (error) {
       const reason = await this.recordCleanupFailure(run, error)
       const prior = previous?.receipt ? JSON.parse(previous.receipt) : null
@@ -881,6 +800,34 @@ export class WorktreeCleanup {
         }
     }
     return 0
+  }
+
+  private async keepFinishedVerificationHead(
+    run: WorktreeCleanupRun,
+    candidate: VerificationCheckout,
+  ) {
+    const { workspace, plan } = run
+    const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
+    if (candidate.kind === "superseded") {
+      run.retainedHead = await retainVerificationHead(workspace, candidate.id, head)
+    } else if (
+      head === candidate.checkedCommit &&
+      (await gitAsync(workspace, ["rev-parse", "--verify", finalHandoffRef(candidate.id)]).catch(
+        () => undefined,
+      )) === candidate.finalCommit
+    ) {
+      if (head !== candidate.finalCommit)
+        run.retainedHead = await retainVerificationHead(workspace, candidate.id, head)
+    } else {
+      await this.assertHeadMerged(plan.id, workspace, head).catch(async (error) => {
+        if (
+          !plan.artifact ||
+          (await headContained(workspace, head, plan.artifact)).status !== "contained"
+        )
+          throw error
+      })
+    }
+    return head
   }
 
   async cleanupWorktrees(
@@ -1208,23 +1155,11 @@ export class WorktreeCleanup {
               retryFacts: undefined,
               removalStarted: false,
             }
-            await this.removeVerificationCheckout(
-              plan,
-              candidate,
-              cleanupCurrent,
-              async () => {
-                const head = await gitAsync(candidate, ["rev-parse", "HEAD"])
-                const ref = `refs/lazers/verification/${Buffer.from(handoff.handoff_id).toString("hex")}/${head}`
-                await retainCommit(candidate, ref, head)
-                run.retainedHead = { ref, head }
-                return head
-              },
-              () => this.beginCleanup(run),
-            )
-            if (cleanupCurrent()) {
-              this.beginCleanup(run)
-              await this.confirmWorktreeRemoved(run, resolve(candidate))
-            }
+            await this.retireVerificationCheckout(run, async () => {
+              const head = await gitAsync(candidate, ["rev-parse", "HEAD"])
+              run.retainedHead = await retainVerificationHead(candidate, handoff.handoff_id, head)
+              return head
+            })
           } catch (error) {
             blockers.set(candidate, errorText(error))
           }
@@ -1235,12 +1170,43 @@ export class WorktreeCleanup {
     return blockers
   }
 
+  private async retireVerificationCheckout(
+    run: WorktreeCleanupRun,
+    checkHead: () => Promise<string>,
+  ) {
+    const { plan, workspace, cleanupCurrent } = run
+    await this.removeVerificationCheckout(plan, workspace, cleanupCurrent, checkHead, () =>
+      this.beginVerificationRemoval(run),
+    )
+    if (cleanupCurrent()) {
+      this.beginCleanup(run)
+      await this.confirmWorktreeRemoved(run, resolve(workspace))
+    }
+  }
+
+  private beginVerificationRemoval(run: WorktreeCleanupRun) {
+    const { effect, fence, retainedHead } = run
+    this.runtime.store.fenced(this.runtime.owner, fence, (db) => {
+      // Record the exact ref before sending removal: reconciliation may find the checkout gone.
+      const changed = db
+        .query(
+          `UPDATE runner_effects SET
+             state=CASE WHEN state='held' THEN lz_runner_transition('effect',state,'intended') ELSE state END,
+             receipt=json_patch(coalesce(receipt,'{}'),?)
+           WHERE id=? AND state IN ('held','intended','uncertain')`,
+        )
+        .run(JSON.stringify({ retainedHead: retainedHead ?? null }), effect.id).changes
+      if (changed !== 1) throw new Error("Verification cleanup lost its durable removal effect")
+    })
+    run.removalStarted = true
+  }
+
   private async removeVerificationCheckout(
     plan: PlanRow,
     candidate: string,
     cleanupCurrent: () => boolean,
-    checkHead?: () => Promise<string>,
-    beginRemoval?: () => void,
+    checkHead: () => Promise<string>,
+    beginRemoval: () => void,
   ) {
     const pageSize = 100
     let afterEffectRowID = 0
@@ -1302,7 +1268,7 @@ export class WorktreeCleanup {
         )
     }
     if (!cleanupCurrent()) return
-    const removableHead = nativeListed && checkHead ? await checkHead() : undefined
+    const removableHead = await checkHead()
     // Re-observe immediately before removal: a shell can start after the first read.
     activity = await this.runtime.timed("cleanup:observeCommitHandoffWorktree", () =>
       observe.call(this.runtime.host, candidate),
@@ -1311,29 +1277,15 @@ export class WorktreeCleanup {
       throw new LiveActivityBlockedError(
         `Commit-bound candidate has native activity; preserve it: ${activity.reason}`,
       )
-    if (removableHead && removableHead !== (await gitAsync(candidate, ["rev-parse", "HEAD"])))
+    if (removableHead !== (await gitAsync(candidate, ["rev-parse", "HEAD"])))
       throw new LiveActivityBlockedError(
         "Verification checkout HEAD changed during cleanup; preserve it",
       )
     if (!cleanupCurrent()) return
-    if (nativeListed) beginRemoval?.()
-    if (nativeListed)
-      await this.runtime.timed("cleanup:removeCommitHandoffWorktree", () =>
-        this.runtime.host.removeWorktree(candidate),
-      )
-    else if (this.runtime.host.retireWorktreeLocation) {
-      const retiredState = await this.runtime.timed("cleanup:retireCommitHandoffWorktree", () =>
-        this.runtime.host.retireWorktreeLocation!(candidate),
-      )
-      if (
-        retiredState === "active-session" ||
-        retiredState === "current-location" ||
-        retiredState === "unavailable"
-      )
-        throw new LiveActivityBlockedError(
-          `Commit-bound candidate location could not be retired (${retiredState}); preserve it`,
-        )
-    }
+    beginRemoval()
+    await this.runtime.timed("cleanup:removeCommitHandoffWorktree", () =>
+      this.runtime.host.removeWorktree(candidate),
+    )
   }
 
   /** Clean, merged, quiescent and still registered: the proofs a registered directory needs. */

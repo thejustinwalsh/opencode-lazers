@@ -19,6 +19,7 @@ import {
   useRuntimeFixtureCleanup,
 } from "./runtime.fixture.ts"
 import { upsertCommitHandoff } from "./commit-handoff-store.ts"
+import { finalHandoffRef } from "./commit-handoff-finalize.ts"
 import { canonicalProjectWorktreePath } from "./workspace-location.ts"
 import { summarizeCheckReceipt } from "./runtime-helpers.ts"
 import {
@@ -305,27 +306,82 @@ test("integrated cleanup removes historical graph candidates from their own sett
   ).toEqual(checksBefore)
 })
 
-test("an accepted verification releases its clean candidate before plan integration and keeps unpublished edits", async () => {
-  const { f, plan, attempt } = await acceptedMergedFixture()
+test("finished verification retires distinct checked and superseded heads before plan integration", async () => {
+  const clock = { offset: 0 }
+  const { f, plan, attempt } = await acceptedMergedFixture({ clock })
+  const artifact = plan.artifact!
   const candidate = canonicalProjectWorktreePath(f.root, "finished-check")
   const retired = canonicalProjectWorktreePath(f.root, "replaced-check")
-  await f.host.worktree({ directory: candidate, base: plan.artifact! })
-  await f.host.worktree({ directory: retired, base: plan.artifact! })
-  writeFileSync(join(retired, "unpublished"), "keep")
-  recordCleanupCandidate(f, attempt, plan.artifact!, candidate, { retiredWorkspaces: [retired] })
+  const dirty = canonicalProjectWorktreePath(f.root, "dirty-replaced-check")
+  await f.host.worktree({ directory: candidate, base: artifact })
+  await f.host.worktree({ directory: retired, base: attempt.base_commit })
+  await f.host.worktree({ directory: dirty, base: artifact })
+  git(candidate, ["commit", "--amend", "-m", "test: checked candidate"])
+  writeFileSync(join(retired, "superseded.txt"), "not in the accepted artifact\n")
+  git(retired, ["add", "superseded.txt"])
+  git(retired, ["commit", "-m", "test: superseded candidate"])
+  const checkedHead = git(candidate, ["rev-parse", "HEAD"])
+  const retiredHead = git(retired, ["rev-parse", "HEAD"])
+  expect(checkedHead).not.toBe(artifact)
+  expect(() => git(f.root, ["merge-base", "--is-ancestor", retiredHead, artifact])).toThrow()
+  git(f.root, ["update-ref", finalHandoffRef(attempt.id), artifact])
+  const unpublished = join(dirty, "unpublished")
+  writeFileSync(unpublished, "keep")
+  recordCleanupCandidate(f, attempt, artifact, candidate, {
+    checkedCommit: checkedHead,
+    retiredWorkspaces: [retired, dirty],
+  })
+  const nativeRemove = f.host.removeWorktree
+  const remove = spyOn(f.host, "removeWorktree").mockImplementation(async (workspace) => {
+    await nativeRemove(workspace)
+    if (workspace === retired) throw new Error("Native removal response lost")
+  })
   await f.runtime.stop()
   const { runtime } = reopenRuntime(f)
   await runtime.tick()
   await runtime.tick()
-  expect(existsSync(candidate)).toBe(false)
-  expect(existsSync(join(retired, "unpublished"))).toBe(true)
+  await runtime.tick()
+  clock.offset += 61_000
+  await runtime.tick()
+  await runtime.tick()
   expect(f.store.plan(plan.id)?.state).toBe("accepted")
-  expect(
+  const removals = (workspace: string) =>
     f.store
       .effects(plan.id)
-      .find((e) => e.kind === "worktree-remove" && JSON.parse(e.payload).workspace === retired)
-      ?.receipt,
-  ).toContain("dirty")
+      .filter((e) => e.kind === "worktree-remove" && JSON.parse(e.payload).workspace === workspace)
+  for (const [workspace, head] of [
+    [candidate, checkedHead],
+    [retired, retiredHead],
+  ] as const) {
+    const ref = `refs/lazers/verification/${Buffer.from(attempt.id).toString("hex")}/${head}`
+    expect(existsSync(workspace)).toBe(false)
+    expect(git(f.root, ["rev-parse", "--verify", ref])).toBe(head)
+    expect(removals(workspace)).toHaveLength(1)
+    expect(removals(workspace)[0]?.state).toBe("completed")
+    expect(JSON.parse(removals(workspace)[0]!.receipt!).retainedHead).toEqual({ head, ref })
+  }
+  expect(readFileSync(unpublished, "utf8")).toBe("keep")
+  expect(removals(dirty)[0]?.receipt).toContain("dirty")
+
+  rmSync(unpublished)
+  await acceptIntegrationReview(f, { planID: plan.id, runtime })
+  await runtime.command(
+    {
+      requestID: "integrate-after-verification-retirement",
+      planID: plan.id,
+      action: "integrated",
+      artifact,
+      targetBranch: "main",
+      reason: "Merged reviewed artifact",
+    },
+    "owner",
+  )
+  await runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+  for (const workspace of [candidate, retired]) {
+    expect(removals(workspace)).toHaveLength(1)
+    expect(remove.mock.calls.filter(([path]) => path === workspace)).toHaveLength(1)
+  }
 })
 
 test("integrated cleanup removes a commit-bound check checkout after the worker checkout", async () => {

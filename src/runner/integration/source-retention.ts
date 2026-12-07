@@ -17,6 +17,13 @@ export async function retainCommit(directory: string, ref: string, commit: strin
     throw new Error(`Could not retain integration source ${commit}: ${retained.stderr}`)
 }
 
+/** Keep the exact verification checkout commit, including a replaced or re-signed candidate. */
+export async function retainVerificationHead(directory: string, handoffID: string, head: string) {
+  const ref = `refs/lazers/verification/${Buffer.from(handoffID).toString("hex")}/${head}`
+  await retainCommit(directory, ref, head)
+  return { head, ref }
+}
+
 /** Keep the original attempt comparison's Git objects reachable through cleanup and GC. */
 export async function retainIntegrationSource(
   directory: string,
