@@ -56,7 +56,7 @@ export type DecisionWorkerLease = {
   /** True once per process, code generation and project: the caller builds the first snapshot. */
   claimPrewarm(projectDirectory: string): boolean
   /** The stored view of `request` in `projectDirectory`, created when missing; it builds now. */
-  openView(projectDirectory: string, request: DecisionViewRequest): number
+  openView(projectDirectory: string, request: DecisionViewRequest): Promise<number>
   /** This process serves the project's candidates: build them now and on every snapshot change. */
   ensureCandidates(projectDirectory: string): void
   /** A stream that opened a view no longer holds it. */

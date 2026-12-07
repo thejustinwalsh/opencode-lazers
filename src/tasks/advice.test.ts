@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { validProposal } from "../../test/proposal.ts"
-import { TaskRepository } from "../storage.ts"
+import { SQLITE_BUSY_TIMEOUT_MS, TaskRepository } from "../storage.ts"
 import { installExtensions } from "../storage/installation/contract.ts"
 import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import {
@@ -301,22 +302,34 @@ test("concurrent writers serialize expected-revision compare-and-append", async 
   const script = `
     import { TaskRepository } from ${JSON.stringify(storageModule)};
     import { recordTaskAdvice } from ${JSON.stringify(adviceModule)};
+    import { guardedWrite } from ${JSON.stringify(new URL("./observed-revisions.ts", import.meta.url).href)};
     const [path, taskID, requestID, finding] = process.argv.slice(1);
     const repository = new TaskRepository(path, "/project");
-    const receipt = recordTaskAdvice(repository, {
-      taskID, specRevision: 1, requestID, expectedRevision: 0,
-      findings: [finding], implementationAdvice: ["Commit only against the expected advice revision."], references: []
-    }, { sessionID: requestID, agent: "architect" });
+    const receipt = await repository.retryBusy(() => guardedWrite(
+      repository,
+      { sessionID: requestID, taskID, kind: "advice", recordKey: "advice" },
+      (expectedRevision) => recordTaskAdvice(repository, {
+        taskID, specRevision: 1, requestID, expectedRevision,
+        findings: [finding], implementationAdvice: ["Commit only against the expected advice revision."], references: []
+      }, { sessionID: requestID, agent: "architect" })
+    ));
     console.log(JSON.stringify(receipt));
     repository.close();
   `
+  const lock = new Database(path, { strict: true })
+  lock.exec("BEGIN IMMEDIATE")
   const processes = ["concurrent-advice-a", "concurrent-advice-b"].map((requestID) =>
     Bun.spawn([process.execPath, "-e", script, path, task.id, requestID, requestID], {
       stdout: "pipe",
       stderr: "pipe",
     }),
   )
-  const receipts = await Promise.all(
+  const exited = processes.map(() => false)
+  for (const [index, child] of processes.entries())
+    void child.exited.then(() => {
+      exited[index] = true
+    })
+  const collected = Promise.all(
     processes.map(async (process) => {
       const [output, error, status] = await Promise.all([
         new Response(process.stdout).text(),
@@ -327,6 +340,23 @@ test("concurrent writers serialize expected-revision compare-and-append", async 
       return JSON.parse(output.trim()) as { status: string }
     }),
   )
+  void collected.catch(() => {})
+  let receipts: { status: string }[]
+  try {
+    // The external lock forces both production-style retry loops to wait before either can append.
+    await Bun.sleep(SQLITE_BUSY_TIMEOUT_MS + 40)
+    expect(exited).toEqual([false, false])
+    lock.exec("COMMIT")
+    receipts = await collected
+  } finally {
+    try {
+      lock.exec("ROLLBACK")
+    } catch {
+      // The transaction was committed above, or already closed.
+    }
+    lock.close()
+    await collected.catch(() => {})
+  }
   expect(receipts.map((receipt) => receipt.status).sort()).toEqual(["conflict", "recorded"])
   expect(taskAdviceSnapshot(repository, task.id)?.history).toHaveLength(1)
 })

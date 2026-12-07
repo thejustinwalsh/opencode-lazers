@@ -1,5 +1,5 @@
 import { databaseChanges } from "../database-events.ts"
-import { acquireSharedConnection } from "../storage.ts"
+import { acquireSharedConnection, waitForWriteLock } from "../storage.ts"
 import type { SharedConnection } from "../storage.ts"
 import type { BenchmarkRoute } from "./benchmark-baseline.ts"
 import {
@@ -43,6 +43,7 @@ import type {
  */
 const VIEW_REFRESH_MS = 15_000
 const VIEW_DEBOUNCE_MS = 1_000
+const VIEW_ADMISSION_DEADLINE_MS = 5_000
 const SWEEP_INTERVAL_MS = 60 * 60_000
 const WATCHED = new Set([
   "observation_revisions",
@@ -83,6 +84,8 @@ export type DecisionViewsOptions = {
   now?: () => number
   refreshMs?: number
   debounceMs?: number
+  /** How long opening a stored view may wait for SQLite's write lock. */
+  admissionDeadlineMs?: number
   /** How long one build may take before it is abandoned; the Models read deadline when absent. */
   deadlineMs?: number
 }
@@ -109,21 +112,31 @@ export class DecisionViews {
   }
 
   private connection() {
-    if (!this.shared) {
-      this.shared = acquireSharedConnection(this.path)
-      ensureDecisionViewSchema(this.shared)
-    }
+    this.shared ??= acquireSharedConnection(this.path)
     return this.shared
   }
 
-  /** The view of `request`, created when missing; its build starts now. A point write. */
-  open(projectDirectory: string, request: DecisionViewRequest): number {
+  /** The view of `request`, created when missing; its build starts now. A retried point write. */
+  async open(projectDirectory: string, request: DecisionViewRequest): Promise<number> {
     if (this.closed) throw new Error("Model decision views are closed")
-    const db = this.connection().db
-    const now = this.now()
-    const view = db
-      .transaction(() => openDecisionView(db, projectDirectory, request, now))
-      .immediate()
+    const shared = this.connection()
+    const deadlineAt = Date.now() + (this.options.admissionDeadlineMs ?? VIEW_ADMISSION_DEADLINE_MS)
+    const retryAdmission = <T>(run: () => T) =>
+      waitForWriteLock(run, { deadlineMs: Math.max(1, deadlineAt - Date.now()) })
+    await retryAdmission(() => {
+      if (this.closed) throw new Error("Model decision views are closed")
+      ensureDecisionViewSchema(shared)
+    })
+    const { view, now } = await retryAdmission(() => {
+      if (this.closed) throw new Error("Model decision views are closed")
+      const now = this.now()
+      const view = shared.db
+        .transaction(() => openDecisionView(shared.db, projectDirectory, request, now))
+        .immediate()
+      return { view, now }
+    })
+    if (this.closed) throw new Error("Model decision views are closed")
+    const db = shared.db
     const entry = this.active.get(view.id)
     if (entry) entry.held++
     else

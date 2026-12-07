@@ -154,14 +154,14 @@ async function viewScoped<F extends ModelViewFilter>(
     if (input.pooled !== true) return { ...checked, view, operatorViewKey: decisionViewKey(view) }
     const projects = [...new Set(context.operatorScope.directories)].sort()
     const operatorDatastoreID = context.operatorScope.coverage.datastore.id
-    const viewID = openDecisionViewFor(
+    const viewID = await openDecisionViewFor(
       context.projectDirectory,
       { ...view, projects },
       operatorDatastoreID,
     )
     return { ...checked, view, viewID, operatorDatastoreID }
   }
-  const viewID = openDecisionViewFor(context.projectDirectory, view)
+  const viewID = await openDecisionViewFor(context.projectDirectory, view)
   return { ...checked, viewID }
 }
 

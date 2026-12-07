@@ -7,7 +7,7 @@
 type Opener = {
   /** A pooled operator lease can only be opened by a producer of this datastore. */
   datastoreID?: string
-  open(request: unknown): number
+  open(request: unknown): number | Promise<number>
   release(viewID: number): void
   /** Read the agents' host routes again and store what changed (asynchronous, never awaited). */
   refreshHostAgents?(agentID?: string): void
@@ -40,11 +40,11 @@ function findOpener(projectDirectory: string, datastoreID?: string) {
     : list?.findLast((opener) => opener.datastoreID === datastoreID)
 }
 
-export function openDecisionViewFor(
+export async function openDecisionViewFor(
   projectDirectory: string,
   request: unknown,
   datastoreID?: string,
-): number {
+): Promise<number> {
   const opener = findOpener(projectDirectory, datastoreID)
   if (!opener) throw new Error("Models scope is unavailable")
   return opener.open(request)

@@ -3,6 +3,9 @@ import { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { OperatorScope } from "./projects/operator-access.ts"
+import { readerPool } from "./streams/pool.ts"
+import { createStreamsService } from "./streams/rpc.ts"
 import {
   SQLITE_BUSY_TIMEOUT_MS,
   TaskRepository,
@@ -10,12 +13,19 @@ import {
   sharedConnectionCount,
 } from "./storage.ts"
 import { ModelEvidenceStore } from "./models/source-store.ts"
+import { decisionViewKey, ensureDecisionViewSchema } from "./models/decision-store.ts"
+import type { DecisionViewCall } from "./models/decision-view-build.ts"
+import { StoredDecisionViewRequestSchema } from "./models/decision-view-build.ts"
+import { registerDecisionViewOpener } from "./models/decision-view-registry.ts"
+import { DecisionViews } from "./models/decision-views.ts"
 
 const directories: string[] = []
 const locks: Database[] = []
 const repos: TaskRepository[] = []
+const asyncCleanups: (() => Promise<void>)[] = []
 
-afterEach(() => {
+afterEach(async () => {
+  for (const cleanup of asyncCleanups.splice(0)) await cleanup()
   for (const lock of locks.splice(0)) {
     try {
       lock.exec("ROLLBACK")
@@ -164,4 +174,183 @@ test("many interleaved in-process writers never see SQLITE_BUSY", async () => {
   expect(instances[0]!.read((db) => db.query("SELECT count(*) AS c FROM w").get())).toEqual({
     c: 44 * 50,
   })
+})
+
+const CONTENTION_PROJECT = "/contention-project"
+const CONTENTION_DATASTORE = "contention-test-datastore"
+const CONTENTION_REQUEST = StoredDecisionViewRequestSchema.parse({
+  filters: { persona: null, taskKind: null, period: { from: null, to: null } },
+})
+
+const contentionOperatorScope: OperatorScope = {
+  target: { kind: "all" },
+  coverage: {
+    datastore: { id: CONTENTION_DATASTORE, kind: "lazers-plugin-database" },
+    sources: {
+      tasks: "stored-projection",
+      radar: "stored-projection",
+      models: "stored-projection",
+    },
+    projects: [],
+    gaps: [
+      { kind: "other-datastores", status: "not-enumerated" },
+      { kind: "native-location", status: "unavailable-when-unloaded" },
+      { kind: "producer-freshness", status: "source-reported" },
+    ],
+  },
+  directories: [CONTENTION_PROJECT],
+}
+
+function modelContentionFixture(admissionDeadlineMs?: number) {
+  const directory = mkdtempSync(join(tmpdir(), "lazers-model-contention-"))
+  directories.push(directory)
+  const path = join(directory, "tasks.sqlite")
+  const repository = new TaskRepository(path, CONTENTION_PROJECT)
+  repos.push(repository)
+  const shared = acquireSharedConnection(path)
+  ensureDecisionViewSchema(shared)
+  const pool = readerPool(path, { workers: 1 })
+  const builds: DecisionViewCall[] = []
+  const views = new DecisionViews(
+    path,
+    {
+      async view(_projectDirectory, call) {
+        builds.push(call)
+        return { unchanged: true, identity: call.known ?? "unchanged" }
+      },
+    },
+    async () => [],
+    admissionDeadlineMs === undefined ? {} : { admissionDeadlineMs },
+  )
+  const unregister = registerDecisionViewOpener(CONTENTION_PROJECT, {
+    datastoreID: CONTENTION_DATASTORE,
+    open: (request) =>
+      views.open(CONTENTION_PROJECT, StoredDecisionViewRequestSchema.parse(request)),
+    release: (viewID) => views.release(viewID),
+  })
+  const service = createStreamsService({
+    pool,
+    changed: () => {},
+    context: {
+      projectID: "contention-project",
+      projectDirectory: CONTENTION_PROJECT,
+      projectIds: (id) => [id],
+      assertRead: async () => {},
+      assertAction: async () => {},
+    },
+    resolveOperatorScope: () => contentionOperatorScope,
+  })
+  asyncCleanups.push(async () => {
+    service.dispose()
+    unregister()
+    views.close()
+    await pool.close()
+    shared.release()
+  })
+  return { builds, path, repository, service, views }
+}
+
+function openModelView(
+  service: ReturnType<typeof createStreamsService>,
+  kind: "ordinary" | "pooled",
+) {
+  const input = {
+    stream: kind,
+    source: "models.view",
+    filter: {
+      projectDirectory: "/caller-controlled",
+      sessionID: "session",
+      view: CONTENTION_REQUEST,
+      ...(kind === "pooled" ? { pooled: true } : {}),
+    },
+    order: "key",
+    window: 1,
+  }
+  return kind === "ordinary" ? service.open(input) : service.openOperator(input, { kind: "all" })
+}
+
+function contentionViewID(repository: TaskRepository, projects?: string[]) {
+  const key = decisionViewKey({
+    ...CONTENTION_REQUEST,
+    ...(projects ? { projects } : {}),
+  })
+  return repository.read(
+    (db) =>
+      db
+        .query<{ id: number }, [string, string]>(
+          "SELECT id FROM model_decision_views WHERE project_directory=? AND filter_key=?",
+        )
+        .get(CONTENTION_PROJECT, key)?.id,
+  )
+}
+
+function beginContentionLock(path: string) {
+  const lock = new Database(path, { strict: true })
+  lock.exec("BEGIN IMMEDIATE")
+  locks.push(lock)
+  let released = false
+  return {
+    unlock() {
+      if (released) return
+      lock.exec("COMMIT")
+      released = true
+    },
+  }
+}
+
+test.each(["ordinary", "pooled"] as const)(
+  "%s Models stream admission retries a temporary external writer lock",
+  async (kind) => {
+    const { builds, path, repository, service, views } = modelContentionFixture()
+    const lock = beginContentionLock(path)
+    let settled = false
+    const opening = openModelView(service, kind).finally(() => {
+      settled = true
+    })
+    void opening.catch(() => {})
+    try {
+      await Bun.sleep(SQLITE_BUSY_TIMEOUT_MS + 40)
+      expect(settled).toBe(false)
+      expect(service.size).toBe(0)
+
+      lock.unlock()
+      await opening
+      const id = contentionViewID(repository, kind === "pooled" ? [CONTENTION_PROJECT] : undefined)
+      expect(id).toBeDefined()
+      await views.settle()
+      expect(builds).toHaveLength(1)
+      expect(views.holders(id!)).toBe(1)
+      expect(
+        repository.read(
+          (db) =>
+            db
+              .query<{ count: number }, [string, string]>(
+                "SELECT COUNT(*) AS count FROM model_decision_views WHERE project_directory=? AND filter_key=?",
+              )
+              .get(
+                CONTENTION_PROJECT,
+                decisionViewKey({
+                  ...CONTENTION_REQUEST,
+                  ...(kind === "pooled" ? { projects: [CONTENTION_PROJECT] } : {}),
+                }),
+              )!.count,
+        ),
+      ).toBe(1)
+      service.close({ stream: kind })
+      expect(views.holders(id!)).toBe(0)
+    } finally {
+      lock.unlock()
+      if (!settled) await opening.catch(() => {})
+    }
+  },
+)
+
+test("exhausted Models view admission leaves no row, holder, stream, or build", async () => {
+  const { builds, path, repository, service, views } = modelContentionFixture(100)
+  beginContentionLock(path)
+  await expect(openModelView(service, "ordinary")).rejects.toThrow(/database is busy/)
+  expect(service.size).toBe(0)
+  expect(contentionViewID(repository)).toBeUndefined()
+  expect(views.holders(1)).toBe(0)
+  expect(builds).toHaveLength(0)
 })
