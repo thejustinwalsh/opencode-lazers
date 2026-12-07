@@ -146,9 +146,13 @@ function retainedWorkspace(target: TaskHandoff["retainedWorkspace"]) {
 }
 
 /** The exact brief used by a subsequent role; it points back to the durable task read. */
-export function renderTaskHandoff(handoff: TaskHandoff): string {
-  const { binding, acceptedResult, integrationReview, nextDuty } = handoff
-  const route = binding.completion
+export function renderTaskHandoff(
+  handoff: TaskHandoff,
+  options?: { omitReview?: boolean },
+): string {
+  const { binding, acceptedResult, nextDuty } = handoff
+  const integrationReview = options?.omitReview ? undefined : handoff.integrationReview
+  const route = options?.omitReview && binding.reviewID ? undefined : binding.completion
   const report = integrationReview?.report
   return [
     `LAZERS task handoff · ${binding.taskID}`,

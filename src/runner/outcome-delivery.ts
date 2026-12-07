@@ -1,5 +1,5 @@
-import { taskHandoffBrief } from "./task-handoff-brief.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
+import type { IntegrationReviewRecord } from "./integration-review/contract.ts"
 import { reviewTurnUnsettled } from "./integration-review/execution.ts"
 import {
   taskPhase,
@@ -16,12 +16,13 @@ import type { HostSession } from "./host.ts"
 import { hostMessageByID } from "./host-reads.ts"
 import type { PlanRow, OutboxRow } from "./store.ts"
 import { addOutboxReceipt } from "./store.ts"
-import { coalescedOutcomeText } from "./outcome.ts"
 import { Delivery, guidanceLedgerFor } from "../guidance/index.ts"
 import { isOwnedOutcomeTranscript, isOwnedQueuedOutcome, parseOutcomeOwnership } from "./inbox.ts"
 import type { OutcomeOwnership } from "./inbox.ts"
 import { sameProject } from "../project-key.ts"
 import { outcomeTaskIDs } from "./outcome-streams.ts"
+import { buildOutcomeNotice } from "./outcome-notice.ts"
+import { boundReviewDecision, isReviewDecisionRow } from "./outcome-review-decision.ts"
 
 import type { TaskRuntime } from "./runtime.ts"
 import { errorText, messageID } from "./runtime-helpers.ts"
@@ -126,25 +127,6 @@ export class OutcomeDelivery {
     }
   }
 
-  /** Concise seed after a custom compaction; full contracts remain behind lz-get-task. */
-  private freshArchitectContext(plan: PlanRow, taskIDs: readonly string[]) {
-    const nodes = new Map(this.runtime.store.nodes(plan.id).map((node) => [node.task_id, node]))
-    const tasks = taskIDs.map((taskID) => {
-      const task = this.runtime.store.repository.get(taskID)
-      const node = nodes.get(taskID)
-      const objective = task?.proposal.objective.replace(/\s+/g, " ").trim()
-      return [
-        `- ${taskID}: ${objective || "read the current task contract"}`,
-        `node=${node?.state ?? "unknown"}${node?.reason ? ` (${node.reason})` : ""}`,
-      ].join(" · ")
-    })
-    return [
-      "LAZERS Architect context reset",
-      "Work on the listed tasks. Use lz-get-task for each full contract and lz-inspect-plan for dependencies.",
-      ...tasks,
-    ].join("\n")
-  }
-
   /** Move a pending notice to its next state; false when another writer already did. */
   outcomeState(
     message: OutboxRow,
@@ -171,25 +153,6 @@ export class OutcomeDelivery {
       }
       return changed === 1
     })
-  }
-
-  private reviewDecisionBound(row: OutboxRow, sessionID: string) {
-    const payload = JSON.parse(row.payload)
-    if (payload.status !== "integration-review") return false
-    return this.runtime.store.read((db) =>
-      Boolean(
-        db
-          .query(
-            `SELECT 1 FROM runner_integration_reviews r
-             WHERE r.id=? AND r.plan_id=? AND r.round=? AND r.state=?
-               AND NOT EXISTS (SELECT 1 FROM json_each(r.task_ids_json) t WHERE NOT EXISTS
-                 (SELECT 1 FROM runner_task_phases a WHERE a.task_id=t.value AND a.operation_id=r.id
-                   AND a.phase=CASE r.state WHEN 'stopped' THEN 'auditWaiting' ELSE 'decision' END
-                   AND a.session_id=?))`,
-          )
-          .get(payload.reviewID, row.plan_id, payload.round, payload.state, sessionID),
-      ),
-    )
   }
 
   /** Where a notice stands in the native inbox or transcript. Read-only. */
@@ -411,7 +374,7 @@ export class OutcomeDelivery {
         continue
       }
       for (const row of oldRows) {
-        if (this.reviewDecisionBound(row, oldSession)) continue
+        if (boundReviewDecision(this.runtime.store, row, oldSession)) continue
         const ownership = this.ownership(row)
         const entry = queued.find((item) => item.id === row.message_id)
         let cancelled = false
@@ -536,7 +499,7 @@ export class OutcomeDelivery {
           standing.set(RECOVERY_BUNDLE_STATUS, row)
         continue
       }
-      if (isHealthCheckRow(row)) {
+      if (isHealthCheckRow(row) || isReviewDecisionRow(row)) {
         standing.set(row.id, row)
         continue
       }
@@ -573,7 +536,6 @@ export class OutcomeDelivery {
       ...[...earlier.values()].filter((row) => !pendingPlans.has(row.plan_id)),
       ...rows,
     ].toSorted((a, b) => a.sequence - b.sequence)
-    const carried = new Set([...summary.map((row) => row.id), ...rows.map((row) => row.id)])
 
     // The pause may be set while this tick is already delivering: check again at the send.
     if (this.runtime.store.architectContactPaused()) return false
@@ -582,6 +544,7 @@ export class OutcomeDelivery {
     if (this.runtime.host.messages)
       await ledger.refreshNativeBoundary(this.runtime.host.messages, sessionID)
     const guidance = new Delivery(sessionID, ledger)
+    let carried: string[] = []
     try {
       const dispatch = await prepareColdDispatch(
         this.runtime.store,
@@ -595,8 +558,9 @@ export class OutcomeDelivery {
               rows.every(
                 (row) =>
                   (!coldRows.has(row.id) ||
-                    this.runtime.store.plan(row.plan_id)?.owner === session.id ||
-                    this.reviewDecisionBound(row, session.id)) &&
+                    (isReviewDecisionRow(row)
+                      ? boundReviewDecision(this.runtime.store, row, session.id)
+                      : this.runtime.store.plan(row.plan_id)?.owner === session.id)) &&
                   this.runtime.store.outboxRowByMessage(session.id, row.message_id)?.state ===
                     "pending",
               )
@@ -623,6 +587,7 @@ export class OutcomeDelivery {
       const recipient = await host.session(sessionID)
       if (this.runtime.store.architectContactPaused()) return false
       if (!this.runtime.validArchitect(recipient)) return true
+      const decisions = new Map<string, IntegrationReviewRecord>()
       for (const row of rows) {
         const current = this.runtime.store.outboxRowByID(row.id)
         if (
@@ -635,71 +600,28 @@ export class OutcomeDelivery {
           return true
         const plan = this.runtime.store.plan(current.plan_id)
         const payload = JSON.parse(current.payload)
-        // Generic plan outcomes are pinned to the plan's current Architect. Review and
-        // recovery rows have their own durable recipient binding and must remain deliverable
-        // while a plan owner changes.
-        const ownerBound = payload.status !== "integration-review" && !isRecoveryBundleRow(current)
-        if (
-          !plan ||
-          (ownerBound && plan.owner !== sessionID) ||
-          this.obsoleteReviewReminder(plan, payload, sessionID) ||
-          (payload.status === "integration-review" && !this.reviewDecisionBound(current, sessionID))
-        )
-          return true
+        if (!plan || this.obsoleteReviewReminder(plan, payload, sessionID)) return true
+        if (payload.status === "integration-review") {
+          const review = boundReviewDecision(this.runtime.store, current, sessionID)
+          if (!review) return true
+          decisions.set(row.id, review)
+        } else if (!isRecoveryBundleRow(current) && plan.owner !== sessionID) return true
       }
-      let resetBrief: string | undefined
-      if (dispatch === "compacted") {
-        const briefs = [...pendingPlanGroups(summary)].flatMap((group) => {
-          const plan = this.runtime.store.plan(group[0]!.plan_id)
-          if (!plan) return []
-          const byNotice = group.map(outcomeTaskIDs)
-          const taskIDs = [...new Set(byNotice.flat())]
-          const briefs: string[] = []
-          if (byNotice.some((ids) => !ids.length))
-            briefs.push(`Resume plan ${plan.id}. Read its current state with lz-inspect-plan.`)
-          if (taskIDs.length) briefs.push(this.freshArchitectContext(plan, taskIDs))
-          return briefs
-        })
-        resetBrief = [...new Set(briefs)].join("\n\n")
-      }
-      const includedAcceptanceAttempts = new Set<string>()
-      for (const row of summary) {
-        const payload = JSON.parse(row.payload)
-        if (
-          payload.status === "task-accepted" &&
-          typeof payload.attemptID === "string" &&
-          (payload.fallow || payload.scope)
-        )
-          includedAcceptanceAttempts.add(payload.attemptID)
-      }
-      const handoffRows = summary.filter((row) => {
-        if (pendingPlans.has(row.plan_id)) return true
-        if (this.runtime.store.plan(row.plan_id)?.owner === sessionID) return true
-        return this.reviewDecisionBound(row, sessionID)
-      })
-      const handoffs = [...pendingPlanGroups(handoffRows)]
-        .map((group) =>
-          taskHandoffBrief(this.runtime.store, group[0]!.plan_id, group.flatMap(outcomeTaskIDs), {
-            includedAcceptanceAttempts,
-          }),
-        )
-        .filter(Boolean)
+      const notice = buildOutcomeNotice(
+        this.runtime.store,
+        summary,
+        sessionID,
+        decisions,
+        guidance,
+        dispatch === "compacted",
+      )
+      carried = notice.outboxIDs
       await host.notify({
         sessionID,
         id: carrier.message_id,
-        text:
-          (resetBrief ? `${resetBrief}\n\n` : "") +
-          coalescedOutcomeText(
-            summary.map((row) => ({ planID: row.plan_id, payload: row.payload })),
-            this.runtime.store.repository.projectCode(),
-            guidance,
-          ) +
-          (handoffs.length ? "\n\n" + handoffs.join("\n\n") : ""),
+        text: notice.text,
         resume: rows.some((row) => Boolean(row.resume)),
-        metadata:
-          rows.length > 1
-            ? { ...ownership, lazersOutboxIDs: rows.map((row) => row.id) }
-            : ownership,
+        metadata: carried.length > 1 ? { ...ownership, lazersOutboxIDs: carried } : ownership,
       })
     } catch (error) {
       // A lost response may still have admitted the notice. If it is queued or already
@@ -735,7 +657,7 @@ export class OutcomeDelivery {
           ? {
               kind: "host-admitted",
               sessionID,
-              coalescedOutboxIDs: [...carried],
+              coalescedOutboxIDs: carried,
               replacedMessageIDs: stale.map((entry) => entry.id),
             }
           : { kind: "merged-into-notice", byOutboxID: carrier.id },

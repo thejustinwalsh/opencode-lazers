@@ -114,6 +114,29 @@ export function integrationReviewIn(db: Database, projectDirectory: string, revi
   return select(db, projectDirectory, "review.id=?", [reviewID])[0]
 }
 
+/** Read the exact review and its evidence only while every decision assignment still agrees. */
+export function boundReviewDecisionIn(
+  db: Database,
+  projectDirectory: string,
+  notice: { reviewID: string; planID: string; round: number; state: "reported" | "stopped" },
+  sessionID: string,
+) {
+  return select(
+    db,
+    projectDirectory,
+    `review.id=? AND review.plan_id=? AND review.round=? AND review.state=?
+      AND json_array_length(review.task_ids_json)>0
+      AND NOT EXISTS (SELECT 1 FROM json_each(review.task_ids_json) task WHERE NOT EXISTS
+        (SELECT 1 FROM runner_task_phases phase WHERE phase.task_id=task.value
+           AND phase.plan_id=review.plan_id AND phase.operation_id=review.id
+           AND phase.phase=CASE review.state WHEN 'stopped' THEN 'auditWaiting' ELSE 'decision' END
+           AND phase.session_id=?))`,
+    [notice.reviewID, notice.planID, notice.round, notice.state, sessionID],
+    undefined,
+    1,
+  )[0]
+}
+
 export function integrationReviewsForTaskIn(
   db: Database,
   projectDirectory: string,

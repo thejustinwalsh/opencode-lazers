@@ -7,7 +7,11 @@ export function taskHandoffBrief(
   store: RunnerStore,
   planID: string,
   taskIDs: readonly string[],
-  options?: { compact?: boolean; includedAcceptanceAttempts?: ReadonlySet<string> },
+  options?: {
+    compact?: boolean
+    includedAcceptanceAttempts?: ReadonlySet<string>
+    omitReview?: boolean
+  },
 ) {
   return store.read((db) =>
     [...new Set(taskIDs)]
@@ -29,7 +33,7 @@ export function taskHandoffBrief(
             !handoff.integrationReview &&
             !handoff.binding.completion?.feedback
             ? renderCompactTaskHandoff(handoff)
-            : renderTaskHandoff(handoff)
+            : renderTaskHandoff(handoff, { omitReview: options?.omitReview })
           : `Task ${taskID}: read its current contract with lz-get-task.`
       })
       .join("\n\n"),

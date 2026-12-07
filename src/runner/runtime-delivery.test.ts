@@ -8,12 +8,15 @@ import {
   countArchitectContact,
   deliverPendingOutcomes,
   drive,
+  fallowFinding,
   fixture,
   handOverPlan,
   includeArtifact,
   outboxStates,
   prepareIdleArchitect,
+  registeredIntegrationReview,
   reopenRuntime,
+  reviewOf,
   runPlan,
   transitions,
   withoutDraft,
@@ -518,8 +521,19 @@ test("queued outcomes follow an archived Architect to its replacement as one not
 })
 
 test("an unread bound review handoff survives owner movement and runtime restart", async () => {
-  const f = fixture({ commit: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  const acceptanceFile = "inherited-task-acceptance.ts"
+  const f = fixture({
+    commit: true,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+    fallowReviewRun: async () =>
+      reviewOf(
+        fallowFinding(acceptanceFile, 12, {
+          attribution: "inherited",
+        }),
+      ),
+  })
   const { plan } = await acceptPlan(f, f.receipt.planID)
+  expect(f.notifications.some((notice) => notice.text.includes(acceptanceFile))).toBe(true)
   includeArtifact(f, plan.artifact!)
   f.auditor.report = (report) => ({
     ...report,
@@ -534,10 +548,7 @@ test("an unread bound review handoff survives owner movement and runtime restart
   })
   const backlog = architectBacklog(f, 1)
   const review = await acceptIntegrationReview(f, { planID: plan.id, taskID: f.tasks[0]!.id })
-  f.sessions.set("successor", { ...f.sessions.get("owner")!, id: "successor", messages: [] })
-  f.store.atomic((db) =>
-    db.query("UPDATE runner_plans SET owner=? WHERE id=?").run("successor", plan.id),
-  )
+  handOverPlan(f, plan.id)
   f.sessions.get("owner")!.busy = true
 
   const restarted = reopenRuntime(f)
@@ -546,6 +557,8 @@ test("an unread bound review handoff survives owner movement and runtime restart
     (notice) => notice.sessionID === "owner" && notice.text.includes(review.id),
   )
   expect(first?.text).toContain("The bound review finding was recorded.")
+  expect(first?.text).not.toContain(acceptanceFile)
+  expect(first?.text).not.toContain('"reviewableTasks"')
   expect(f.inbox.get("owner")).toHaveLength(1)
 
   backlog.emit(backlog.ids[0]!, { status: "blocked", reason: "An unrelated plan needs attention." })
@@ -555,7 +568,57 @@ test("an unread bound review handoff survives owner movement and runtime restart
   expect(replacement?.text).toContain(review.id)
   expect(replacement?.text).toContain("The bound review finding was recorded.")
   expect(replacement?.text).toContain("An unrelated plan needs attention.")
+  expect(replacement?.text).not.toContain(acceptanceFile)
+  expect(replacement?.text).not.toContain("LAZERS task handoff")
   expect(f.events.filter((event) => event.startsWith("cancel:"))).toHaveLength(2)
+})
+
+test("replacing an unread rejected review cannot deliver the next Architect's report", async () => {
+  const f = fixture({ commit: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  const { plan } = await acceptPlan(f, f.receipt.planID)
+  const taskID = f.tasks[0]!.id
+  includeArtifact(f, plan.artifact!)
+  const backlog = architectBacklog(f, 1)
+  const first = await acceptIntegrationReview(f, { planID: plan.id, taskID })
+  f.sessions.get("owner")!.busy = true
+  await deliverPendingOutcomes(f)
+  const original = f.notifications.at(-1)!
+  expect(original.text).toContain(first.id)
+  const originalRow = f.store.outboxRowByMessage("owner", original.id)!
+  const control = await registeredIntegrationReview(f.runtime)
+  await control.execute({
+    action: "reject",
+    reviewID: first.id,
+    requestID: "reject-unread-review",
+    reason: "The next Architect will stage a fresh review.",
+  })
+  handOverPlan(f, plan.id)
+  f.auditor.report = (report) => ({
+    ...report,
+    concerns: ["This is the next Architect's report."],
+  })
+  const second = await acceptIntegrationReview(f, { planID: plan.id, taskID })
+  f.store.updatePlanOwner(plan.id, "owner-2", "owner")
+  const notify = f.host.notify
+  f.host.notify = async (input) => {
+    if (input.sessionID === "owner-2") throw new Error("The bound inbox is temporarily unavailable")
+    return notify(input)
+  }
+  backlog.emit(backlog.ids[0]!, { status: "blocked", reason: "An unrelated plan needs attention." })
+  expect(await deliverPendingOutcomes(f)).toBe(true)
+  expect(f.inbox.get("owner")).toHaveLength(1)
+  const replacement = f.notifications.at(-1)!
+  expect(replacement.text).toContain("An unrelated plan needs attention.")
+  expect(replacement.text).not.toContain(first.id)
+  expect(replacement.text).not.toContain(second.id)
+  expect(replacement.text).not.toContain("This is the next Architect's report.")
+  const carrier = f.store.outboxRowByMessage("owner", replacement.id)!
+  expect(f.store.coalescedOutboxIDs(carrier.id)).not.toContain(originalRow.id)
+
+  f.host.notify = notify
+  expect(await deliverPendingOutcomes(f)).toBe(false)
+  expect(f.notifications.at(-1)).toMatchObject({ sessionID: "owner-2" })
+  expect(f.notifications.at(-1)?.text).toContain("This is the next Architect's report.")
 })
 
 test("an interrupted worker resumes without an Architect command", async () => {
