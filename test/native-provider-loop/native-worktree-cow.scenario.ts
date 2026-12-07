@@ -95,8 +95,7 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
       const supportsClone = storageCapabilities.forcedClone
       const supportsCacheSeed =
         storageCapabilities.forcedClone && storageCapabilities.atomicNoReplace
-      let installCapturedStartRace = false
-      let capturedStartRaceCommand = ""
+      let prepareCapturedStartRace: (() => Promise<void>) | undefined
       const writerScript = join(fixture.state, "gated-writer.sh")
       await writeFile(
         writerScript,
@@ -214,12 +213,10 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
           worktree: {
             create: (input: Parameters<typeof client.worktree.create>[0]) =>
               Effect.tryPromise(async () => {
-                if (installCapturedStartRace) {
-                  installCapturedStartRace = false
-                  await client.project.update({
-                    projectID: project.id,
-                    commands: { start: capturedStartRaceCommand },
-                  })
+                if (prepareCapturedStartRace) {
+                  const prepare = prepareCapturedStartRace
+                  prepareCapturedStartRace = undefined
+                  await prepare()
                 }
                 return client.worktree.create(input)
               }),
@@ -259,22 +256,28 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
         'rm -rf "$OPENCODE_WORKTREE_PATH/build/deps"',
         `/bin/sh ${shellQuote(writerScript)} "$OPENCODE_WORKTREE_PATH" </dev/null >/dev/null 2>&1 &`,
       ].join("\n")
-      await mkdir(dirname(raceHook), { recursive: true })
-      await writeFile(
-        raceHook,
-        [
-          "#!/bin/sh",
-          "set -eu",
-          `printf entered > ${shellQuote(raceEntered)}`,
-          `rm -f ${shellQuote(raceHook)}`,
-          `while [ ! -e ${shellQuote(raceRelease)} ]; do sleep 0.02; done`,
-          "",
-        ].join("\n"),
-      )
-      await chmod(raceHook, 0o755)
       await client.project.update({ projectID: project.id, commands: { start: "" } })
-      capturedStartRaceCommand = capturedEmptyCacheStart
-      installCapturedStartRace = true
+      prepareCapturedStartRace = async () => {
+        // Install the gating hook only after the initial no-start observation. It removes
+        // itself, so the metadata fence (not either hook check) must refuse cache seeding.
+        await mkdir(dirname(raceHook), { recursive: true })
+        await writeFile(
+          raceHook,
+          [
+            "#!/bin/sh",
+            "set -eu",
+            `printf entered > ${shellQuote(raceEntered)}`,
+            `rm -f ${shellQuote(raceHook)}`,
+            `while [ ! -e ${shellQuote(raceRelease)} ]; do sleep 0.02; done`,
+            "",
+          ].join("\n"),
+        )
+        await chmod(raceHook, 0o755)
+        await client.project.update({
+          projectID: project.id,
+          commands: { start: capturedEmptyCacheStart },
+        })
+      }
       const raceCreation = host.worktree({
         directory: join(worktreeRoot, "captured-start-race"),
         base: requestedRef,
@@ -364,8 +367,14 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
         await $`git -C ${root} rev-parse --path-format=absolute --git-path hooks/post-checkout`.text()
       ).trim()
       await mkdir(dirname(hook), { recursive: true })
-      await writeFile(hook, '#!/bin/sh\nprintf hook > "$PWD/checkout-hook-ran"\n')
-      await chmod(hook, 0o755)
+      const installSelfRemovingHook = async () => {
+        await writeFile(
+          hook,
+          `#!/bin/sh\nset -eu\nprintf hook > "$PWD/checkout-hook-ran"\nrm -- ${shellQuote(hook)}\n`,
+        )
+        await chmod(hook, 0o755)
+      }
+      await installSelfRemovingHook()
       const unsafe = await nativeCreate("unsafe")
       expect(await readFile(join(unsafe.directory, "checkout-hook-ran"), "utf8")).toBe("hook")
       await verifyStartedTree(unsafe.directory, false)
@@ -375,9 +384,23 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
         directory: unsafe.directory,
         force: true,
       })
-      await unlink(hook)
+      expect(await Bun.file(hook).exists()).toBe(false)
 
       await client.project.update({ projectID: project.id, commands: { start: "" } })
+      await installSelfRemovingHook()
+      const unsafeTask = await host.worktree({
+        directory: join(worktreeRoot, "unsafe-task"),
+        base: requestedRef,
+      })
+      expect(await readFile(join(unsafeTask, "checkout-hook-ran"), "utf8")).toBe("hook")
+      expect(await Bun.file(join(unsafeTask, "build/deps/value")).exists()).toBe(false)
+      await unlink(join(unsafeTask, "checkout-hook-ran"))
+      await client.worktree.remove({
+        projectID: project.id,
+        directory: unsafeTask,
+        force: false,
+      })
+
       const desktopWithoutStart = await nativeCreate("desktop-without-start")
       expect(await Bun.file(join(desktopWithoutStart.directory, "build/deps/value")).exists()).toBe(
         false,

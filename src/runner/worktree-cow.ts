@@ -74,16 +74,31 @@ async function shareCheckout(
   }
 }
 
+/** A checkout hook may leave a writer running even if it removes itself during checkout. */
+export async function checkoutHookAbsent(source: string) {
+  try {
+    const hook = await git(source, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-path",
+      "hooks/post-checkout",
+    ])
+    return await lstat(hook).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === "ENOENT",
+    )
+  } catch {
+    return false
+  }
+}
+
 export async function shareableNativeWorktreeAdmin(source: string, directory: string) {
-  const hook = (
-    await git(source, ["rev-parse", "--path-format=absolute", "--git-path", "hooks/post-checkout"])
-  ).trim()
   const sparse = await git(source, ["config", "--type=bool", "--get", "core.sparseCheckout"]).catch(
     () => "",
   )
   if (
     sparse.trim() === "true" ||
-    (await lstat(hook).catch(() => undefined)) ||
+    !(await checkoutHookAbsent(source)) ||
     (await git(directory, ["ls-tree", "HEAD", "--", ".gitmodules"])).trim()
   )
     return

@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import type { WorktreeDefinition } from "@opencode/plugin/effect/worktree"
 import type { WorktreeEntry } from "@opencode/plugin/worktree"
 import { Worktree } from "@opencode/schema/worktree"
-import { shareNativeWorktree } from "./worktree-cow.ts"
+import { checkoutHookAbsent, shareNativeWorktree } from "./worktree-cow.ts"
 
 async function git(directory: string, args: string[], signal: AbortSignal) {
   if (signal.aborted) throw new DOMException("The operation was aborted", "AbortError")
@@ -49,12 +49,6 @@ export function nativeCopyOnWriteGitStrategy(input: {
     create: (request) =>
       Effect.tryPromise({
         try: async (signal) => {
-          await git(
-            request.sourceDirectory,
-            ["worktree", "add", "--detach", "--", request.directory, request.branch ?? "HEAD"],
-            signal,
-          )
-          const directory = await realpath(request.directory)
           const enabled = (() => {
             try {
               return input.enabled?.() !== false
@@ -62,7 +56,17 @@ export function nativeCopyOnWriteGitStrategy(input: {
               return false
             }
           })()
-          if (resolve(request.sourceDirectory) === resolve(input.projectDirectory) && enabled)
+          const canShare =
+            enabled &&
+            resolve(request.sourceDirectory) === resolve(input.projectDirectory) &&
+            (await checkoutHookAbsent(request.sourceDirectory))
+          await git(
+            request.sourceDirectory,
+            ["worktree", "add", "--detach", "--", request.directory, request.branch ?? "HEAD"],
+            signal,
+          )
+          const directory = await realpath(request.directory)
+          if (canShare)
             await shareNativeWorktree(
               request.sourceDirectory,
               directory,
