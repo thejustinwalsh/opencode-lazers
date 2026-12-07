@@ -403,6 +403,7 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         ...(reviewProblem && { reviewProblem }),
         repository,
         pullRequestNumber: remote.number,
+        ...(remote.nodeID && { pullRequestID: remote.nodeID }),
         pullRequestURL: remote.url ?? `https://${repository}/pull/${remote.number}`,
         branch: remote.branch,
         head: remote.head,

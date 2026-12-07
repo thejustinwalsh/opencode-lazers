@@ -1,3 +1,5 @@
+import { sameObservedPullRequest } from "../../code-review/integrations/pr-identity.ts"
+import { deliveryPullRequest, matchesPullRequestObservation } from "./identity.ts"
 import { reviewDDL } from "./review-watch.ts"
 import type { GithubReviewFacts } from "./github-review.ts"
 import { randomUUID } from "node:crypto"
@@ -131,6 +133,12 @@ export type PrDeliveryRow = {
   version: number
   createdAt: number
   updatedAt: number
+}
+
+export type PublicationAnchorAdvance = {
+  publicationID: string
+  expectedPublishedCommit: string
+  reviewedCommit: string
 }
 
 type DeliverySQLRow = Omit<
@@ -275,10 +283,169 @@ function assertIdentity(row: PrDeliveryRow, input: PrDeliveryInput): void {
   ]
   const changed = pairs.find(([, actual, expected]) => actual !== expected)
   if (changed) throw new Error(`PR delivery target is already bound to a different ${changed[0]}`)
-  if (row.pullRequestID !== input.pullRequestID || row.pullRequestURL !== input.pullRequestURL)
+  if (
+    !sameObservedPullRequest(deliveryPullRequest(row), deliveryPullRequest(input), row.repository)
+  )
     throw new Error("PR delivery target has a different pull request identity")
   if (row.expectedBaseBranch !== input.baseBranch)
     throw new Error("PR delivery target has a different authorized destination")
+}
+
+function samePullRequestIdentity(
+  value: string | null,
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+): boolean {
+  if (!value) return false
+  try {
+    const pullRequest = JSON.parse(value) as {
+      id?: unknown
+      number?: unknown
+      url?: unknown
+    }
+    const { id, number, url } = pullRequest
+    if (typeof id !== "string" || typeof number !== "number" || typeof url !== "string")
+      return false
+    const target = { id, number, url }
+    return (
+      sameObservedPullRequest(deliveryPullRequest(row), target, row.repository) &&
+      matchesPullRequestObservation(target, {
+        ...observation,
+        pullRequestURL: observation.pullRequestURL ?? row.pullRequestURL,
+      })
+    )
+  } catch {
+    return false
+  }
+}
+
+type DeliveryTargetIdentity = {
+  repository: string | null
+  remote_name: string | null
+  branch: string
+  landing_task_id: string | null
+  base_branch: string
+  base_revision: string
+  observed_head: string
+  pull_request_json: string | null
+}
+
+function matchesDeliveryTarget(
+  target: DeliveryTargetIdentity | null | undefined,
+  row: PrDeliveryRow,
+  expectedHead: string,
+  observation: PrDeliveryObservation,
+): target is DeliveryTargetIdentity {
+  return (
+    !!target &&
+    target.repository === row.repository &&
+    target.remote_name === row.remote &&
+    target.branch === row.branch &&
+    target.landing_task_id === row.taskID &&
+    target.observed_head === expectedHead &&
+    samePullRequestIdentity(target.pull_request_json, row, observation)
+  )
+}
+
+function advancePublicationAnchorIn(
+  db: Database,
+  row: PrDeliveryRow,
+  advance: PublicationAnchorAdvance,
+  expectedTargetHead: string,
+  observation: PrDeliveryObservation,
+  now: number,
+): boolean {
+  if (
+    !db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_publications'").get()
+  )
+    return false
+  const target = db
+    .query<DeliveryTargetIdentity, [string, string]>(
+      `SELECT repository,remote_name,branch,landing_task_id,base_branch,base_revision,observed_head,pull_request_json
+       FROM code_review_integration_targets WHERE project_directory=? AND target_id=? LIMIT 1`,
+    )
+    .get(row.projectDirectory, row.targetID)
+  if (
+    !matchesDeliveryTarget(target, row, expectedTargetHead, observation) ||
+    target.base_branch !== observation.base ||
+    !observation.baseRevision ||
+    target.base_revision !== observation.baseRevision
+  )
+    return false
+  return (
+    db
+      .query(
+        `UPDATE runner_publications
+         SET published_commit=?,base_branch=?,updated_at=?
+         WHERE project_directory=? AND target_id=? AND task_id=? AND remote=? AND repository=?
+           AND head_branch=? AND id=? AND published_commit=? AND reviewed_commit=?
+           AND state IN ('queued','publishing','published')`,
+      )
+      .run(
+        observation.head,
+        observation.base,
+        now,
+        row.projectDirectory,
+        row.targetID,
+        row.taskID,
+        row.remote,
+        row.repository,
+        row.branch,
+        advance.publicationID,
+        advance.expectedPublishedCommit,
+        advance.reviewedCommit,
+      ).changes === 1
+  )
+}
+
+function advanceVerifiedPublicationAnchorIn(
+  db: Database,
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+  reviewedHead: string,
+  verifiedRewrite: boolean,
+  publicationAnchorAdvance: PublicationAnchorAdvance | undefined,
+  actionable: string | undefined,
+  now: number,
+): boolean {
+  if (actionable) return true
+  if (publicationAnchorAdvance) {
+    if (!verifiedRewrite || publicationAnchorAdvance.reviewedCommit !== row.reviewedHead)
+      return false
+    return advancePublicationAnchorIn(
+      db,
+      row,
+      publicationAnchorAdvance,
+      reviewedHead,
+      observation,
+      now,
+    )
+  }
+  if (!verifiedRewrite || observation.head !== reviewedHead) return true
+  if (
+    !db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_publications'").get()
+  )
+    return true
+  const publication = db
+    .query<{ id: string; reviewed_commit: string }, [string, string, string, string]>(
+      `SELECT id,reviewed_commit FROM runner_publications
+       WHERE project_directory=? AND target_id=? AND task_id=? AND published_commit=?
+         AND state IN ('queued','publishing','published') LIMIT 1`,
+    )
+    .get(row.projectDirectory, row.targetID, row.taskID, row.reviewedHead)
+  if (!publication) return true
+  return advancePublicationAnchorIn(
+    db,
+    row,
+    {
+      publicationID: publication.id,
+      expectedPublishedCommit: row.reviewedHead,
+      reviewedCommit: publication.reviewed_commit,
+    },
+    reviewedHead,
+    observation,
+    now,
+  )
 }
 
 function eventFor(observation: PrDeliveryObservation, stacked: boolean) {
@@ -393,11 +560,10 @@ export function restackedParent(
   if (
     !observation.authoritative ||
     observation.repository !== row.repository ||
-    observation.pullRequestNumber !== row.pullRequestNumber ||
     observation.branch !== row.branch ||
     observation.head === row.reviewedHead ||
     !observation.baseRevision ||
-    observation.pullRequestURL !== row.pullRequestURL ||
+    !matchesPullRequestObservation(deliveryPullRequest(row), observation) ||
     observation.base !== observation.defaultBranch
   )
     return
@@ -417,6 +583,47 @@ export function restackedParent(
     member?.mergeCommit ??
     (observation.landedParent?.number === prior ? observation.landedParent.mergeCommit : undefined)
   )
+}
+
+function isPublicationRewriteIdentity(
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+  publicationAnchor: string,
+): boolean {
+  return (
+    /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(publicationAnchor) &&
+    observation.authoritative === true &&
+    observation.repository === row.repository &&
+    matchesPullRequestObservation(deliveryPullRequest(row), observation) &&
+    observation.branch === row.branch &&
+    observation.head !== publicationAnchor &&
+    observation.state === "OPEN" &&
+    !!observation.defaultBranch &&
+    observation.base === observation.defaultBranch &&
+    !!observation.baseRevision
+  )
+}
+
+export function publicationRewriteParent(
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+  publicationAnchor: string,
+): { number: number; branch: string; commit: string } | undefined {
+  if (!isPublicationRewriteIdentity(row, observation, publicationAnchor)) return
+  const previous = row.currentBelowPullRequest ?? row.lastBelowPullRequest
+  if (!previous) return
+  const info = checkedStack({ ...row, reviewedHead: observation.head }, observation)
+  const member = info.members[info.index - 1]
+  // An observed parent outside the prefix is not a pruned parent.
+  if (!member && info.members.some((entry) => entry.number === previous)) return
+  const branch = member?.branch ?? observation.landedParent?.branch
+  if (!branch) return
+  if (!member?.mergeCommit && observation.landedParent?.branch !== branch) return
+  const commit = restackedParent(
+    { ...row, reviewedHead: publicationAnchor, expectedBaseBranch: branch },
+    observation,
+  )
+  if (commit) return { number: previous, branch, commit }
 }
 
 function updateRow(
@@ -541,8 +748,22 @@ export class PrDeliveryStore {
           existing.reviewedHead === input.reviewedHead &&
           existing.expectedBaseBranch === input.baseBranch &&
           existing.expectedBaseRevision === input.baseRevision
-        )
-          return existing
+        ) {
+          if (
+            existing.pullRequestID === input.pullRequestID &&
+            existing.pullRequestURL === input.pullRequestURL
+          )
+            return existing
+          return updateRow(
+            db,
+            existing,
+            {
+              pull_request_id: input.pullRequestID,
+              pull_request_url: input.pullRequestURL,
+            },
+            now,
+          )
+        }
         const nextState =
           existing.reviewedHead === input.reviewedHead
             ? existing.state
@@ -660,6 +881,8 @@ export class PrDeliveryStore {
     observation: PrDeliveryObservation,
     expectedVersion?: number,
     verifiedRewrite = false,
+    publicationAnchorAdvance?: PublicationAnchorAdvance,
+    leaseOwner?: string,
   ): PrDeliveryRow {
     const now = observation.now ?? Date.now()
     return this.repository.atomic((db) => {
@@ -667,19 +890,38 @@ export class PrDeliveryStore {
       if (!row) throw new Error("PR delivery target is not bound")
       if (expectedVersion !== undefined && row.version !== expectedVersion)
         throw new Error("A newer task reconciliation superseded this GitHub observation")
+      if (
+        leaseOwner !== undefined &&
+        (row.leaseOwner !== leaseOwner || (row.leaseExpiresAt ?? 0) <= now)
+      )
+        throw new Error("The PR reconciliation lease expired before recording the observation")
       const identityError =
         observation.repository !== row.repository
           ? "Remote observation belongs to a different repository"
-          : observation.pullRequestNumber !== row.pullRequestNumber
+          : !matchesPullRequestObservation(deliveryPullRequest(row), {
+                ...observation,
+                pullRequestURL: observation.pullRequestURL ?? row.pullRequestURL,
+              })
             ? "Remote observation belongs to a different pull request"
             : observation.branch !== row.branch
               ? "Remote observation belongs to a different branch"
               : undefined
       const rewrite = verifiedRewrite && !!restackedParent(row, observation)
       const reviewedHead = rewrite ? observation.head : row.reviewedHead
-      const stackInfo = checkedStack({ ...row, reviewedHead }, observation)
+      const publicationRecovery =
+        !!publicationAnchorAdvance &&
+        publicationAnchorAdvance.reviewedCommit === row.reviewedHead &&
+        publicationAnchorAdvance.expectedPublishedCommit !== observation.head
+      const stackInfo = checkedStack(
+        {
+          ...row,
+          reviewedHead: publicationRecovery ? observation.head : reviewedHead,
+        },
+        observation,
+      )
       const sameReviewedHead = observation.head === reviewedHead
-      const canSyncBase = stackInfo.validBase && sameReviewedHead && !identityError
+      const headMatchesDelivery = sameReviewedHead || publicationRecovery
+      const canSyncBase = stackInfo.validBase && headMatchesDelivery && !identityError
       const verifiedMergedContainment =
         observation.state === "MERGED" &&
         observation.containment?.status === "checked" &&
@@ -689,14 +931,16 @@ export class PrDeliveryStore {
         identityError ??
         observation.rewriteFailure?.reason ??
         stackInfo.reason ??
-        (!sameReviewedHead ? "Remote pull request head differs from the reviewed head" : undefined)
+        (!headMatchesDelivery
+          ? "Remote pull request head differs from the reviewed head"
+          : undefined)
       if (
         verifiedMergedContainment &&
         stackInfo.reason === "The previously observed GitHub stack no longer exists"
       )
         actionable =
           identityError ??
-          (!sameReviewedHead
+          (!headMatchesDelivery
             ? "Remote pull request head differs from the reviewed head"
             : undefined)
       if (
@@ -745,26 +989,15 @@ export class PrDeliveryStore {
           .get()
         if (targetExists) {
           const target = db
-            .query<
-              {
-                repository: string | null
-                base_branch: string
-                base_revision: string
-                observed_head: string
-              },
-              [string, string]
-            >(
-              `SELECT repository,base_branch,base_revision,observed_head
+            .query<DeliveryTargetIdentity, [string, string]>(
+              `SELECT repository,remote_name,branch,landing_task_id,base_branch,base_revision,observed_head,pull_request_json
                FROM code_review_integration_targets WHERE project_directory=? AND target_id=? LIMIT 1`,
             )
             .get(projectDirectory, targetID)
-          if (
-            !target ||
-            target.repository !== row.repository ||
-            target.observed_head !== row.reviewedHead
-          ) {
+          if (!matchesDeliveryTarget(target, row, row.reviewedHead, observation)) {
             syncBase = false
-            actionable ??= "The integration target changed; re-inspect and replan its destination"
+            actionable ??=
+              "The integration target or pull request identity changed; re-inspect and replan its destination"
           } else if (
             target.base_branch !== row.expectedBaseBranch ||
             target.base_revision !== row.expectedBaseRevision
@@ -803,17 +1036,40 @@ export class PrDeliveryStore {
             ) {
               db.query(
                 `UPDATE runner_publications SET base_branch=?,updated_at=?
-                 WHERE project_directory=? AND target_id=? AND state='queued'`,
-              ).run(observation.base, now, projectDirectory, targetID)
+                 WHERE project_directory=? AND target_id=? AND task_id=? AND remote=? AND repository=?
+                   AND head_branch=? AND state IN ('queued','publishing')`,
+              ).run(
+                observation.base,
+                now,
+                projectDirectory,
+                targetID,
+                row.taskID,
+                row.remote,
+                row.repository,
+                row.branch,
+              )
             }
           }
         }
       }
+      const publicationAnchorHeld = advanceVerifiedPublicationAnchorIn(
+        db,
+        row,
+        observation,
+        reviewedHead,
+        verifiedRewrite,
+        publicationAnchorAdvance,
+        actionable,
+        now,
+      )
+      if (!publicationAnchorHeld)
+        actionable ??=
+          "The publication anchor or reviewed target changed during rewrite verification"
       const stacked =
         !!stackInfo.stack &&
         stackInfo.index >= 0 &&
         !stackInfo.reason &&
-        sameReviewedHead &&
+        headMatchesDelivery &&
         !identityError
       const event = actionable ? ({ type: "RECONCILE" } as const) : eventFor(observation, stacked)
       const state = prDeliveryTransition(row.state, event)

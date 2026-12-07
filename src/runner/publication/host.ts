@@ -376,7 +376,7 @@ export async function publishReviewedCommit(
     throw new Error("Refresh the target base and re-review the combined candidate")
   if (pullRequest) {
     const inspected = await inspectPullRequest(command, input, pullRequest.url)
-    if (inspected.id !== pullRequest.id || inspected.number !== pullRequest.number)
+    if (!sameObservedPullRequest(pullRequest, inspected, input.repository))
       throw new Error("The GitHub pull request identity changed during publication")
     return { remoteHead: input.reviewedCommit, pushAcknowledged, pullRequest: inspected }
   }
