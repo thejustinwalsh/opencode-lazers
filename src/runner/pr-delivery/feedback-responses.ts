@@ -14,7 +14,6 @@ export const feedbackResponses = z
     }),
   )
   .min(1)
-  .max(12)
 
 export type FeedbackResponses = z.infer<typeof feedbackResponses>
 export type ReviewConversation = Pick<

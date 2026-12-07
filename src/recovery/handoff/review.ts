@@ -27,7 +27,7 @@ const ReviewInput = z.strictObject({
     .max(200)
     .refine((value) => value.trim().length > 0),
   draftVersion: z.int().positive(),
-  evidence: z.array(HandoffEvidenceSchema).max(100).default([]),
+  evidence: z.array(HandoffEvidenceSchema).default([]),
   reviewID: z.uuid().optional(),
 })
 
@@ -241,7 +241,7 @@ function usageFrom(usage: SystemOneOutput["usage"] | undefined): HandoffUsage {
 
 function boundedError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
-  return message.slice(0, 2_000) || "System One review failed without an error message."
+  return message || "System One review failed without an error message."
 }
 
 function concernText(findings: readonly HandoffReviewFinding[]): string[] {

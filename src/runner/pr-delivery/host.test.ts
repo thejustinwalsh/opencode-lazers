@@ -9,6 +9,7 @@ const oid = (digit: string) => digit.repeat(40)
 function pullRequest(overrides: Record<string, unknown> = {}) {
   return JSON.stringify({
     number: 21,
+    node_id: "PR_21",
     html_url: "https://github.com/acme/project/pull/21",
     state: "open",
     draft: false,
@@ -148,6 +149,7 @@ test("observes current PR facts and ordered stack neighbors from the remote", as
   expect(result).toMatchObject({
     repository,
     pullRequestNumber: 21,
+    pullRequestID: "PR_21",
     branch: "feat/task-21",
     head: oid("1"),
     base: "feat/base",

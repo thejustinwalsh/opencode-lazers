@@ -1,7 +1,32 @@
 import { expect, test } from "bun:test"
 import { drive, fixture, runPlan, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
+import { completionContracts } from "./task-completion.ts"
 
 useRuntimeFixtureCleanup()
+
+test("completion contracts preserve long authored reports and complete evidence", () => {
+  const longText = "report detail ".repeat(400)
+  const evidence = Array.from({ length: 24 }, (_, index) => `evidence-${index}: ${longText}`)
+  const result = completionContracts["lz-complete-audit"].safeParse({
+    summary: longText,
+    evidence,
+    findings: evidence,
+    commitMessage: longText,
+    selfEvaluation: {
+      worked: longText,
+      wentWrong: longText,
+      struggled: longText,
+      recommendations: longText,
+    },
+  })
+
+  expect(result.success).toBe(true)
+  if (!result.success) return
+  if (!("evidence" in result.data) || !("findings" in result.data))
+    throw new Error("Expected audit work result")
+  expect(result.data.evidence).toHaveLength(evidence.length)
+  expect(result.data.findings).toHaveLength(evidence.length)
+})
 
 test("a second native restart preserves the final mechanical failure over an older open packet", async () => {
   const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })

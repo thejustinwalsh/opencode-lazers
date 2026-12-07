@@ -75,7 +75,7 @@ export const schemaModules = {
     ],
   },
   "runner-pr-delivery": {
-    generation: 7,
+    generation: 8,
     source: "src/runner/pr-delivery/store.ts",
     tables: [
       "runner_pr_deliveries",
@@ -88,8 +88,8 @@ export const schemaModules = {
     ],
   },
   runner: {
-    // 34: index reviewed parent relationships for cross-plan handoffs.
-    generation: 34,
+    // 36: read the accepted report for an exact attempt even after notice coalescing.
+    generation: 36,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",

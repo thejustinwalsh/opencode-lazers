@@ -197,15 +197,13 @@ export const FallowDupesOutput = z.strictObject({
       id: text,
       lines: z.int().nonnegative(),
       tokens: z.int().nonnegative(),
-      instances: z
-        .array(
-          z.strictObject({
-            file: text,
-            startLine: z.int().nonnegative(),
-            endLine: z.int().nonnegative(),
-          }),
-        )
-        .max(5),
+      instances: z.array(
+        z.strictObject({
+          file: text,
+          startLine: z.int().nonnegative(),
+          endLine: z.int().nonnegative(),
+        }),
+      ),
       moreInstances: z.int().nonnegative(),
     }),
   ),

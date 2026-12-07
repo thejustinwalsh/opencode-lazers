@@ -162,7 +162,7 @@ test("collects current-head reviews, requested reviewers, threads, conversation 
   )
 })
 
-test("fails closed when a review page is truncated", async () => {
+test("fails closed when GitHub repeats a review page cursor", async () => {
   const command = commandFor(
     {
       data: {
@@ -194,7 +194,7 @@ test("fails closed when a review page is truncated", async () => {
       pullRequestNumber: 4,
       head: oid,
     }),
-  ).rejects.toThrow("bounded")
+  ).rejects.toThrow("pagination did not advance")
 })
 
 test("paginates comments and preserves amended review facts before the final head check", async () => {
@@ -239,7 +239,9 @@ test("paginates comments and preserves amended review facts before the final hea
   }
   const command: StackHostCommand = async (_directory, _executable, args) => {
     if (args.includes("graphql")) {
-      if (args.some((arg) => arg.includes("after=comments-1")))
+      const cursor = args.find((arg) => arg.startsWith("after=comments-"))
+      if (cursor) {
+        const page = Number(cursor.slice("after=comments-".length))
         return {
           code: 0,
           stderr: "",
@@ -248,10 +250,10 @@ test("paginates comments and preserves amended review facts before the final hea
               repository: {
                 pullRequest: {
                   comments: {
-                    pageInfo: { hasNextPage: false },
+                    pageInfo: { hasNextPage: page < 12, endCursor: "comments-" + (page + 1) },
                     nodes: [
                       {
-                        databaseId: 101,
+                        databaseId: 100 + page,
                         body: "new",
                         createdAt: "2026-01-02T00:00:00Z",
                         updatedAt: null,
@@ -265,6 +267,7 @@ test("paginates comments and preserves amended review facts before the final hea
             },
           }),
         }
+      }
       return { code: 0, stderr: "", stdout: JSON.stringify(graph) }
     }
     if (args.some((arg) => arg.includes("/pulls/")))
@@ -300,7 +303,8 @@ test("paginates comments and preserves amended review facts before the final hea
     pullRequestNumber: 4,
     head: oid,
   })
-  expect(facts.comments).toHaveLength(101)
+  expect(facts.comments).toHaveLength(112)
+  expect(facts.comments.at(-1)?.id).toBe(112)
   expect(facts.reviews[0]).toMatchObject({ updatedAt: "2026-01-02T00:00:00Z" })
   expect(facts.authorLogin).toBe("owner")
 })

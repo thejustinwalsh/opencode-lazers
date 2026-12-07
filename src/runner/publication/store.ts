@@ -328,6 +328,27 @@ export class PublicationStore {
     })
   }
 
+  renewForPublish(
+    owner: string,
+    id: string,
+    reviewedCommit: string,
+    now: number,
+    leaseMs: number,
+  ): PublicationRow | undefined {
+    return this.repository.atomic((db) => {
+      const renewed = db
+        .query(
+          `UPDATE runner_publications
+           SET lease_expires_at=?,updated_at=?
+           WHERE id=? AND project_directory=? AND state='publishing' AND lease_owner=?
+             AND reviewed_commit=? AND lease_expires_at>?`,
+        )
+        .run(now + leaseMs, now, id, this.repository.projectDirectory, owner, reviewedCommit, now)
+      if (renewed.changes !== 1) return undefined
+      return rowIn(db, id)
+    })
+  }
+
   markPublished(owner: string, id: string, result: PublicationResult, now = Date.now()): boolean {
     return this.repository.atomic((db) => {
       const row = rowIn(db, id)
@@ -362,7 +383,7 @@ export class PublicationStore {
       const state = publicationTransition(row.state, { type: "RETRY" })
       const attempts = row.attempts + 1
       const delay = Math.min(300_000, 1_000 * 2 ** Math.min(attempts - 1, 8))
-      const reason = String(error instanceof Error ? error.message : error).slice(0, 2_000)
+      const reason = String(error instanceof Error ? error.message : error)
       const updated = db
         .query(
           `UPDATE runner_publications SET state=?,attempts=?,next_attempt_at=?,last_error=?,

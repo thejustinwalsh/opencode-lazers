@@ -1,5 +1,8 @@
 import { z } from "zod"
+import { FallowAcceptance } from "../audit/contract.ts"
+import { ScopeReport } from "../runner/scope.ts"
 import { CodeReviewIntegrationTargetSchema } from "../code-review/integrations/contract.ts"
+import { IntegrationReviewReportSchema } from "../runner/integration-review/contract.ts"
 import { SelfEvaluationPacket } from "../runner/completion-packet.ts"
 
 export const TaskHandoffSchema = z.strictObject({
@@ -20,7 +23,7 @@ export const TaskHandoffSchema = z.strictObject({
         routeState: z.string().min(1),
         failureCount: z.number().int().nonnegative(),
         failureLimit: z.number().int().positive(),
-        feedback: z.string().max(600).optional(),
+        feedback: z.string().optional(),
       })
       .optional(),
   }),
@@ -51,7 +54,7 @@ export const TaskHandoffSchema = z.strictObject({
   stackRelations: z
     .strictObject({
       reviewedParentTaskID: z.uuid().optional(),
-      reviewedChildTaskIDs: z.array(z.uuid()).max(100),
+      reviewedChildTaskIDs: z.array(z.uuid()),
     })
     .optional(),
   retainedWorkspace: z
@@ -66,33 +69,39 @@ export const TaskHandoffSchema = z.strictObject({
     .optional(),
   taskState: z.string(),
   planState: z.string(),
-  reason: z.string().max(600).nullable(),
+  reason: z.string().nullable(),
   lastFailure: z
     .strictObject({
       attemptID: z.string(),
       sessionID: z.string(),
-      feedback: z.string().max(600),
+      feedback: z.string(),
     })
     .optional(),
   acceptedResult: z
     .strictObject({
       attemptID: z.uuid(),
-      artifact: z.string().max(600).nullable(),
+      artifact: z.string().nullable(),
       result: z
-        .strictObject({
-          summary: z.string().max(600).nullable(),
-          evidence: z.array(z.string().max(600)).max(12),
+        .looseObject({
+          summary: z.string().nullable(),
+          evidence: z.array(z.string()),
+          findings: z.array(z.string()).optional(),
+          observations: z.array(z.string()).optional(),
+          decision: z.string().optional(),
         })
         .nullable(),
       routeState: z.string().nullable(),
       packet: SelfEvaluationPacket.nullable(),
     })
     .optional(),
+  acceptedChecks: z
+    .strictObject({ fallow: FallowAcceptance.optional(), scope: ScopeReport.optional() })
+    .optional(),
   checkEvidence: z.array(
     z.strictObject({
       id: z.string().min(1),
       checkID: z.string().nullable(),
-      artifact: z.string().max(600).nullable(),
+      artifact: z.string().nullable(),
       outcome: z.enum(["passed", "failed", "unknown"]),
       exitCode: z.number().int().nullable(),
     }),
@@ -101,34 +110,7 @@ export const TaskHandoffSchema = z.strictObject({
     .strictObject({
       reviewID: z.uuid(),
       state: z.string().min(1),
-      report: z
-        .strictObject({
-          finalCommit: z.string().nullable(),
-          findings: z.array(
-            z.strictObject({
-              id: z.string().min(1),
-              severity: z.string().min(1),
-              summary: z.string().min(1).max(600),
-              disposition: z.string().min(1),
-              path: z.string().max(600).optional(),
-            }),
-          ),
-          fixes: z.array(
-            z.strictObject({
-              commit: z.string().min(1),
-              summary: z.string().min(1).max(600),
-            }),
-          ),
-          checks: z.array(
-            z.strictObject({
-              id: z.string().min(1),
-              exitCode: z.number().int().nullable(),
-              evidence: z.string().max(600).nullable(),
-            }),
-          ),
-          concerns: z.array(z.string()),
-        })
-        .nullable(),
+      report: IntegrationReviewReportSchema.partial({ coverage: true }).nullable(),
       completion: z
         .strictObject({
           routeState: z.string(),

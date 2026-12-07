@@ -23,7 +23,7 @@ export const ArchitectContact = Rpc.define({
   methods: {
     get: { input: z.strictObject({}), output: Setting },
     set: {
-      input: z.strictObject({ state: State, reason: z.string().max(500).optional() }),
+      input: z.strictObject({ state: State, reason: z.string().optional() }),
       output: Setting,
     },
   },

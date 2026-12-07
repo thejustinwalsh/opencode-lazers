@@ -77,7 +77,7 @@ function notificationText(action: PrReviewAction): string {
       `LAZERS ${prefix}: ${target} (${action.pullRequestURL}) at ${action.head}`,
       `Action ${action.id}, task ${action.taskID}`,
       action.brief,
-      "Read the complete GitHub items and their replies before answering. The commands below fetch review bodies, inline threads with replies, and the PR conversation. Match each item by ID. For an inline reply, in_reply_to_id identifies its root. Read the entire review body, including text following HTML comments.",
+      "The items above contain the reviewer’s full text. Check GitHub for later edits and replies before answering. The commands below fetch review bodies, inline threads and the PR conversation. Match items by ID and inline replies by in_reply_to_id.",
       ...commands,
     ].join("\n")
   }

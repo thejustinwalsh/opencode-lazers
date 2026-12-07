@@ -55,7 +55,7 @@ export const StackControlInput = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("hold"),
     taskID: z.uuid(),
-    reason: z.string().trim().min(1).max(500),
+    reason: z.string().trim().min(1),
     confirmedMergeFailed: z
       .literal(true)
       .optional()
@@ -203,7 +203,7 @@ export class StackControls {
       const rows = this.repository.read((db) =>
         db
           .query<Record<string, unknown>, [string, string, number]>(
-            `SELECT rowid AS cursor,pr,head,created_at AS judgedAt,cutoff,items,substr(brief,1,2000) AS excerpt,scores,decision,reason,architect_response AS architectResponse FROM runner_pr_comment_decisions WHERE project_directory=? AND repository=? AND rowid<? ORDER BY rowid DESC LIMIT 12`,
+            `SELECT rowid AS cursor,pr,head,created_at AS judgedAt,cutoff,items,brief AS excerpt,scores,decision,reason,architect_response AS architectResponse FROM runner_pr_comment_decisions WHERE project_directory=? AND repository=? AND rowid<? ORDER BY rowid DESC LIMIT 12`,
           )
           .all(
             this.repository.projectDirectory,

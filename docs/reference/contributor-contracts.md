@@ -195,6 +195,10 @@ The [roadmap](../../design/roadmap.md) and dated review files record plans and o
 
 - There is no source quarantine or source guard. Never add a host call scoped to a worktree location from an observation path: it boots the location. Read a location-scoped inventory only after `debug.location.list` shows it loaded, and identify a recorded workspace by path.
 
+### Runtime messages
+
+Deliver authored task instructions, results, review findings and feedback in full to the assigned session. Preserve each item across persistence, restart and handoff. Links identify the source and let agents read later replies. A UI preview or history page can present a smaller view while the underlying message stays complete.
+
 ### GitHub review and merge readiness
 
 The PR watch belongs to the landing task. Planning records the repository, merge choice, expected review apps, requested users or teams, named checks and minimum human approvals. The default merge choice is manual. The Architect can set auto-merge for a plan and override it per target. Legacy drafts keep their existing publication state.

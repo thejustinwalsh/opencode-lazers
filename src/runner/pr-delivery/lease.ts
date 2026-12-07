@@ -60,7 +60,7 @@ export function retryPrDelivery(
     db
       .query(
         `UPDATE runner_pr_deliveries SET next_wake_at=?,reason=?,version=version+1,updated_at=?
-     WHERE project_directory=? AND target_id=? AND version=? AND lease_owner=?`,
+     WHERE project_directory=? AND target_id=? AND version=? AND lease_owner=? AND lease_expires_at>?`,
       )
       .run(
         now + 15_000,
@@ -70,6 +70,7 @@ export function retryPrDelivery(
         targetID,
         expectedVersion,
         owner,
+        now,
       ),
   )
 }

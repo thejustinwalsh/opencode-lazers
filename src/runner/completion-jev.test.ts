@@ -13,11 +13,11 @@ function packet(overrides: Partial<SelfEvaluationPacket> = {}): SelfEvaluationPa
 }
 
 function judgeFixture(answer: (key: string, request: number) => number) {
-  const calls: Array<{ questions: Record<string, unknown> }> = []
+  const calls: Array<{ questions: Record<string, unknown>; state?: unknown }> = []
   const decisions = {
     select: () => ({ providerID: "test", id: "judge" }),
     transport: () => ({
-      systemOne: async (input: { questions: Record<string, unknown> }) => {
+      systemOne: async (input: { questions: Record<string, unknown>; state?: unknown }) => {
         calls.push(input)
         return {
           model: "test/judge",
@@ -109,4 +109,17 @@ test("configured Jev keeps the no-model fallback", async () => {
   })
   expect(result.accepted).toBe(true)
   expect(calls).toBe(0)
+})
+
+test("configured Jev sends complete evidence to the grounded question", async () => {
+  const { judge, calls } = judgeFixture(() => 1)
+  const evidence = {
+    report: "full evidence ".repeat(2_000),
+    checks: Array.from({ length: 20 }, (_, i) => i),
+  }
+
+  await judge({ role: "audit", packet: packet(), evidence })
+
+  expect(calls).toHaveLength(2)
+  expect((calls[1]!.state as { evidence: string }).evidence).toBe(JSON.stringify(evidence))
 })

@@ -237,7 +237,7 @@ test("plan-level resume requires a reason and excludes task or candidate control
   expect(CommandInput.shape.action.description).toContain("Without taskID")
 })
 
-test("Architect continuity preserves exact authored decisions and bounds the handoff", () => {
+test("Architect continuity preserves exact authored decisions without clipping the handoff", () => {
   const continuity = {
     decisions: [" Keep the accepted direction. "],
     unresolvedQuestions: ["Confirm rollout."],
@@ -249,13 +249,13 @@ test("Architect continuity preserves exact authored decisions and bounds the han
   expect(
     ArchitectContinuityInput.safeParse({ decisions: ["x".repeat(1001)], unresolvedQuestions: [] })
       .success,
-  ).toBe(false)
+  ).toBe(true)
   expect(
     ArchitectContinuityInput.safeParse({
-      decisions: Array.from({ length: 10 }, () => "x".repeat(1000)),
-      unresolvedQuestions: Array.from({ length: 10 }, () => "y".repeat(1000)),
+      decisions: Array.from({ length: 12 }, () => "x".repeat(1000)),
+      unresolvedQuestions: Array.from({ length: 12 }, () => "y".repeat(1000)),
     }).success,
-  ).toBe(false)
+  ).toBe(true)
 })
 
 test("CommandInput scopes exact review-input aliases to owner reconciliation", () => {

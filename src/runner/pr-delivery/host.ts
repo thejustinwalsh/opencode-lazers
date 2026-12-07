@@ -394,10 +394,7 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
               signal,
             }).catch((error: unknown) => {
               signal?.throwIfAborted()
-              reviewProblem = (error instanceof Error ? error.message : String(error)).slice(
-                0,
-                1200,
-              )
+              reviewProblem = error instanceof Error ? error.message : String(error)
               return undefined
             })
           : undefined
@@ -406,6 +403,7 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         ...(reviewProblem && { reviewProblem }),
         repository,
         pullRequestNumber: remote.number,
+        ...(remote.nodeID && { pullRequestID: remote.nodeID }),
         pullRequestURL: remote.url ?? `https://${repository}/pull/${remote.number}`,
         branch: remote.branch,
         head: remote.head,

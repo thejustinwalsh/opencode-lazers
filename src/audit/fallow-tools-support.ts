@@ -33,10 +33,12 @@ export function dupesGroups(report: DuplicationReport) {
         id: `${first.file}:${first.start_line}:${index}`,
         lines: group.line_count,
         tokens: group.token_count,
-        instances: group.instances
-          .slice(0, 5)
-          .map((i) => ({ file: i.file, startLine: i.start_line, endLine: i.end_line })),
-        moreInstances: Math.max(0, group.instances.length - 5),
+        instances: group.instances.map((i) => ({
+          file: i.file,
+          startLine: i.start_line,
+          endLine: i.end_line,
+        })),
+        moreInstances: 0,
       }
     })
 }
