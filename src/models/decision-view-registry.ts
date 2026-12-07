@@ -1,3 +1,5 @@
+import { waitForWriteLock } from "../storage.ts"
+
 /**
  * How a stream's `authorize` reaches the decision views of its project without importing the
  * Models server: `registerModelsServer` registers an opener per project directory, and the Models
@@ -7,13 +9,16 @@
 type Opener = {
   /** A pooled operator lease can only be opened by a producer of this datastore. */
   datastoreID?: string
-  open(request: unknown): number | Promise<number>
+  /** An opener's admission retry budget; tests can keep contention checks short. */
+  admissionDeadlineMs?: number
+  open(request: unknown): number
   release(viewID: number): void
   /** Read the agents' host routes again and store what changed (asynchronous, never awaited). */
   refreshHostAgents?(agentID?: string): void
   refreshPricePolicy?(): Promise<void>
 }
 const key = Symbol.for("lazers.models.decisionViewOpeners.v1")
+const ADMISSION_DEADLINE_MS = 5_000
 const host = globalThis as typeof globalThis & { [key]?: Map<string, Opener[]> }
 const openers = (): Map<string, Opener[]> => (host[key] ??= new Map())
 
@@ -40,14 +45,16 @@ function findOpener(projectDirectory: string, datastoreID?: string) {
     : list?.findLast((opener) => opener.datastoreID === datastoreID)
 }
 
-export async function openDecisionViewFor(
+export function openDecisionViewFor(
   projectDirectory: string,
   request: unknown,
   datastoreID?: string,
 ): Promise<number> {
   const opener = findOpener(projectDirectory, datastoreID)
   if (!opener) throw new Error("Models scope is unavailable")
-  return opener.open(request)
+  return waitForWriteLock(() => opener.open(request), {
+    deadlineMs: opener.admissionDeadlineMs ?? ADMISSION_DEADLINE_MS,
+  })
 }
 
 /** A stream that `openDecisionViewFor` admitted no longer holds the view. */

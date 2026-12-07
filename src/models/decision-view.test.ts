@@ -514,7 +514,7 @@ test("view lifecycle: building → ready; idle sweep drops; a stream on a droppe
   const shared = acquireSharedConnection(fixture.path)
   try {
     const request = { filters: filtersOf("systems", "testing"), basis: null, taskID: null }
-    const viewID = await views.open(fixture.projectDirectory, request)
+    const viewID = views.open(fixture.projectDirectory, request)
     const state = () =>
       shared.db
         .query<{ state: string; entry_count: number }, [number]>(
@@ -530,7 +530,7 @@ test("view lifecycle: building → ready; idle sweep drops; a stream on a droppe
     expect(row!.entry_count).toBeGreaterThan(0)
     expect(views.writes.get(viewID)!.transactions).toBeGreaterThan(0)
     // A second open with nothing changed: the worker answers unchanged, nothing is written.
-    await views.open(fixture.projectDirectory, request)
+    views.open(fixture.projectDirectory, request)
     await views.settle()
     expect(calls.at(-1)!.known).not.toBeNull()
 
@@ -549,7 +549,7 @@ test("view lifecycle: building → ready; idle sweep drops; a stream on a droppe
       .get(viewID)!.n
     expect(rows).toBe(0)
     // The next open creates and builds it again.
-    const again = await views.open(fixture.projectDirectory, request)
+    const again = views.open(fixture.projectDirectory, request)
     await views.settle()
     expect(
       shared.db
@@ -614,7 +614,7 @@ test("idle: an open view with no revision or evidence change asks the worker not
   )
   const shared = acquireSharedConnection(fixture.path)
   try {
-    await views.open(fixture.projectDirectory, {
+    views.open(fixture.projectDirectory, {
       filters: filtersOf(null, "bug-repair"),
       basis: null,
       taskID: null,
@@ -668,7 +668,7 @@ test("a price refresh reaches a held view: an evidence write rebuilds it, even p
   )
   const shared = acquireSharedConnection(fixture.path)
   try {
-    const viewID = await views.open(fixture.projectDirectory, {
+    const viewID = views.open(fixture.projectDirectory, {
       filters: filtersOf(null, null),
       basis: null,
       taskID: null,
@@ -802,7 +802,7 @@ test("a stream closed while its view is building aborts the build: nothing is wr
       )
       .get(viewID)!
   try {
-    const viewID = await views.open(fixture.projectDirectory, request)
+    const viewID = views.open(fixture.projectDirectory, request)
     for (let i = 0; i < 100 && !calls.length; i++) await Bun.sleep(5)
     expect(calls).toHaveLength(1)
     // The stream closes mid-build: the worker's call is aborted and its result is never written.
@@ -823,7 +823,7 @@ test("a stream closed while its view is building aborts the build: nothing is wr
     // A reopen builds it at once and writes its rows.
     gate = Promise.withResolvers<void>()
     gate.resolve()
-    expect(await views.open(fixture.projectDirectory, request)).toBe(viewID)
+    expect(views.open(fixture.projectDirectory, request)).toBe(viewID)
     await views.settle()
     expect(calls).toHaveLength(2)
     expect(views.writes.has(viewID)).toBe(true)

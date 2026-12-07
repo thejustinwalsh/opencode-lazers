@@ -220,10 +220,10 @@ function modelContentionFixture(admissionDeadlineMs?: number) {
       },
     },
     async () => [],
-    admissionDeadlineMs === undefined ? {} : { admissionDeadlineMs },
   )
   const unregister = registerDecisionViewOpener(CONTENTION_PROJECT, {
     datastoreID: CONTENTION_DATASTORE,
+    ...(admissionDeadlineMs === undefined ? {} : { admissionDeadlineMs }),
     open: (request) =>
       views.open(CONTENTION_PROJECT, StoredDecisionViewRequestSchema.parse(request)),
     release: (viewID) => views.release(viewID),
