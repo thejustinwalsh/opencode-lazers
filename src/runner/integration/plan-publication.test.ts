@@ -15,6 +15,7 @@ import {
 } from "../runtime.fixture.ts"
 import { git } from "../artifacts.ts"
 import { taskHandoff } from "../task-handoff.ts"
+import { serveTestGitHubRemote } from "./test-github-remote.ts"
 
 useRuntimeFixtureCleanup()
 
@@ -120,6 +121,7 @@ async function runPublicationScenario(taskScoped: boolean) {
     taskFiles: [{ name: "a", path: "a.txt" }],
   })
   baseRevision = f.base
+  serveTestGitHubRemote(f.root)
   publicationDelegate.publish = githubPublicationHost(f.repository, command).publish
   const planID = f.receipt.planID
   await runPlan(f)

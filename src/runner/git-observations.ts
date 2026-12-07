@@ -35,6 +35,21 @@ export class GitObservations {
     return this.read(`git\0${directory}\0${args.join("\0")}`, () => gitAsync(directory, args))
   }
 
+  remoteBranch(directory: string, remote: string, branch: string): string {
+    const ref = `refs/heads/${branch}`
+    const output = this.git(directory, ["ls-remote", "--heads", "--", remote, ref])
+    const matches = output.split(/\r?\n/).flatMap((line) => {
+      const [objectID, observedRef, extra] = line.split("\t")
+      if (observedRef !== ref) return []
+      if (extra !== undefined || !/^[0-9a-f]{40,64}$/.test(objectID ?? ""))
+        throw new Error(`Git returned an invalid remote branch ${remote}/${branch}`)
+      return [objectID]
+    })
+    if (matches.length !== 1)
+      throw new Error(`Could not read exactly one remote branch ${remote}/${branch}`)
+    return matches[0]!
+  }
+
   isAncestor(directory: string, ancestor: string, descendant: string): boolean {
     return this.read(`ancestor\0${directory}\0${ancestor}\0${descendant}`, () =>
       commitIsAncestor(directory, ancestor, descendant),

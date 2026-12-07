@@ -748,7 +748,9 @@ export class CommandPipeline {
       obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(targetBranch)}^{commit}`])
     const baseBranchHead =
       published?.baseHead ??
-      obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(baseBranch)}^{commit}`])
+      (remote && repository && !existing
+        ? obs.remoteBranch(directory, remote, baseBranch)
+        : obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(baseBranch)}^{commit}`]))
     const resolvedBaseRevision =
       published?.baseHead ??
       obs.git(directory, ["rev-parse", "--verify", `${baseRevision}^{commit}`])
