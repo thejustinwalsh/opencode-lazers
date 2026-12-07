@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOwnedTestProcess } from "../../src/audit/wasm/owned-test-process.ts"
 // These modules are loaded by owned child processes and OpenCode's plugin loader.
+import type {} from "./native-worktree-cow.scenario.ts"
 import type {} from "./native-feature.scenario.ts"
 import type {} from "./native-host.scenario.ts"
 import type {} from "./native-provider-failure.scenario.ts"
@@ -18,6 +19,7 @@ import type {} from "./native-target-handoff.scenario.ts"
 import type {} from "./native-verifier.scenario.ts"
 
 const SCENARIOS = [
+  ["native copy-on-write checkout survives a restart", "native-worktree-cow.scenario.ts"],
   ["native feature journey through local landing", "native-feature.scenario.ts"],
   ["native embedded provider tool roundtrip", "native-host.scenario.ts"],
   ["public ServerFetch native session transport", "native-server.scenario.ts"],

@@ -531,6 +531,12 @@ test("one feature repairs a failed check, survives audit restart and lands on it
               )
               .all(),
             phases: db.query("SELECT * FROM fixture_phases").all(),
+            cleanupEffects: db
+              .query(
+                "SELECT state, json_extract(receipt,'$.error') AS reason, json_extract(receipt,'$.lastObservation.error') AS latest FROM runner_effects WHERE kind='worktree-remove'",
+              )
+              .all(),
+            cleanupReason: plan()?.reason,
             failure: String(error),
           }),
           { cause: error },
@@ -561,6 +567,7 @@ test("one feature repairs a failed check, survives audit restart and lands on it
     "sample",
     {
       setup: setupSkillMonorepo,
+      worktreeCopyOnWrite: true,
     },
   )
 })
