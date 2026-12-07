@@ -57,6 +57,7 @@ import {
 import { observeNativeWorktreeActivity } from "./cleanup/native-worktree-activity.ts"
 import { sameCanonicalProjectDirectory } from "./cleanup/canonical-ownership.ts"
 import { shareNewWorktree } from "./worktree-cow.ts"
+import { stockShellWorkingDirectories } from "./cleanup/stock-shell-directories.ts"
 import { nativeShellWorkingDirectories } from "./cleanup/native-shell-directories.ts"
 
 export type NativeInboxEndpoint = NonNullable<Awaited<ReturnType<typeof Service.discover>>>
@@ -93,7 +94,11 @@ const nativeInboxDependencies: NativeInboxDependencies = {
   make: (endpoint) => {
     const service = { baseUrl: endpoint.url, headers: Service.headers(endpoint) }
     return Object.assign(OpenCode.make(service), {
-      shellWorkingDirectories: nativeShellWorkingDirectories(service),
+      shellWorkingDirectories: nativeShellWorkingDirectories(
+        service,
+        fetch,
+        stockShellWorkingDirectories,
+      ),
     })
   },
   processID: () => process.pid,
