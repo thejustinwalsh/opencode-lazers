@@ -591,7 +591,7 @@ export class PlanningReviews {
       } catch (error) {
         store.moveRun(run.id, "running", "failed", {
           ...ended,
-          reason: `malformed completion: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}`,
+          reason: `malformed completion: ${error instanceof Error ? error.message : String(error)}`,
         })
       }
       return
@@ -623,7 +623,7 @@ export class PlanningReviews {
     } catch (error) {
       store.moveRun(run.id, "running", "failed", {
         ...facts,
-        reason: `malformed: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}`,
+        reason: `malformed: ${error instanceof Error ? error.message : String(error)}`,
       })
     }
   }

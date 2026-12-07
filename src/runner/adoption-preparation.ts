@@ -402,7 +402,7 @@ export class AdoptionPreparation {
     const violations = await this.adoptionArtifactScopeViolations(latest, oldArtifact, branch)
     if (violations.length)
       throw new Error(
-        `Worker artifact contains changes outside the task's authorized scope: ${violations.slice(0, 20).join(", ")}`,
+        `Worker artifact contains changes outside the task's authorized scope: ${violations.join(", ")}`,
       )
     const candidateTree = candidate.tree
     const candidateIndex = candidate.index

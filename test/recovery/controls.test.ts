@@ -4,6 +4,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import type { ToolEditor } from "@opencode/plugin/effect/tool"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Effect, Schema } from "effect"
+import type { z } from "zod"
 import { HandoffDraft } from "../../src/recovery/handoff/schema.ts"
 import { HandoffReviewer } from "../../src/recovery/handoff/review.ts"
 import {
@@ -470,12 +471,15 @@ test("registered controls preserve concern decisions, tracked same-worker checkp
 
   const responseInput = {
     requestID: checkpointInput.requestID,
-    completed: "Compared the new check with the requested outcome.",
+    completed:
+      "Compared the new check with the requested outcome.\n" + "diagnostic line\n".repeat(600),
     attempted: ["Reran the focused check."],
-    currentBlockers: [],
+    currentBlockers: Array.from({ length: 25 }, (_, i) => `Blocked check ${i + 1}`),
     nextApproach: "Inspect the failing boundary and make a targeted correction.",
     evidence: [{ kind: "verification", reference: "check:next" }],
   }
+  const responseSchema = f.tools.get("lz-respond-recovery-checkpoint")!.input as z.ZodType
+  expect(responseSchema.parse(responseInput)).toEqual(responseInput)
   const syntheticHistory = f.messages.get("ses-accepted") ?? []
   const prematureCall = worker("checkpoint-premature", "msg_premature_response")
   f.messages.set("ses-accepted", [{ id: String(prematureCall.messageID), type: "assistant" }])
@@ -507,7 +511,7 @@ test("registered controls preserve concern decisions, tracked same-worker checkp
     architect("checkpoint-readback"),
   )
   expect(completedCheckpoint.consumption?.messageID).toBe(checkpoint.command.messageID)
-  expect(completedCheckpoint.response?.completed).toContain("Compared")
+  expect(completedCheckpoint.response).toMatchObject(responseInput)
 
   const request = await f.invoke<HandoffRequest>(
     "lz-request-handoff",

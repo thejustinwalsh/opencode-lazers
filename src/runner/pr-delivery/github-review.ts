@@ -324,11 +324,12 @@ async function paginateConnection(
 ): Promise<unknown[]> {
   const first = connection(initial, field)
   const nodes = [...first.nodes]
-  let cursor = first.hasNextPage ? first.endCursor : null
-  let pages = 0
-  while (first.hasNextPage || cursor) {
-    if (!cursor || pages++ >= 10)
-      throw new Error(`GitHub review ${field} exceeds the bounded page limit`)
+  const seen = new Set<string>()
+  let nextPage = first
+  while (nextPage.hasNextPage) {
+    const cursor = nextPage.endCursor
+    if (!cursor || seen.has(cursor)) throw new Error("GitHub review pagination did not advance")
+    seen.add(cursor)
     const page = await json(
       input.command,
       input.directory,
@@ -352,8 +353,7 @@ async function paginateConnection(
     )
     const next = connection(page, field)
     nodes.push(...next.nodes)
-    cursor = next.endCursor
-    if (!next.hasNextPage) break
+    nextPage = next
   }
   return nodes
 }
@@ -367,11 +367,12 @@ async function paginateThreadComments(
     "comments",
   )
   const nodes = [...first.nodes]
-  let cursor = first.hasNextPage ? first.endCursor : null
-  let pages = 0
-  while (first.hasNextPage || cursor) {
-    if (!cursor || pages++ >= 10)
-      throw new Error("GitHub review thread comments exceed the bounded page limit")
+  const seen = new Set<string>()
+  let nextPage = first
+  while (nextPage.hasNextPage) {
+    const cursor = nextPage.endCursor
+    if (!cursor || seen.has(cursor)) throw new Error("GitHub review pagination did not advance")
+    seen.add(cursor)
     const page = await json(
       input.command,
       input.directory,
@@ -397,8 +398,7 @@ async function paginateThreadComments(
       "comments",
     )
     nodes.push(...next.nodes)
-    cursor = next.endCursor
-    if (!next.hasNextPage) break
+    nextPage = next
   }
   return nodes
 }

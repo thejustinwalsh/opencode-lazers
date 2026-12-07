@@ -3,7 +3,7 @@ import { checkFailureReason } from "./checks.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import type { AttemptRow } from "./store.ts"
 
-/** Give the foreground caller bounded diagnostics even when advisory lookup is slow. */
+/** Give the foreground caller the complete check diagnostics even when advisory lookup is slow. */
 export async function completionDiagnostic(
   core: RuntimeCore,
   attempt: AttemptRow,
@@ -13,8 +13,8 @@ export async function completionDiagnostic(
   const message = [
     checkFailureReason(receipt),
     receipt.command,
-    receipt.stdout.trim().slice(-4000),
-    receipt.stderr.trim().slice(-4000),
+    receipt.stdout.trim(),
+    receipt.stderr.trim(),
     receiptID && `Full receipt: ${receiptID} (lz-inspect-plan ${attempt.plan_id}).`,
   ]
     .filter(Boolean)

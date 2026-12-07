@@ -38,8 +38,6 @@ export const RECOVERY_STALE_MS = 2 * 3_600_000
 export const RECOVERY_REPRAISE_MS = 6 * 3_600_000
 /** A bundle that could not reach an Architect is tried again no sooner than this. */
 const RECOVERY_RETRY_MS = 5 * 60_000
-/** Items beyond this get one identifying line instead of their full detail; none is left out. */
-const RECOVERY_TEXT_ITEMS = 60
 
 export const RECOVERY_BUNDLE_STATUS = "recovery-bundle"
 export const HEALTH_CHECK_STATUS = "worker-health-check"
@@ -602,7 +600,7 @@ export class RecoveryBundles {
       )
     } catch (error) {
       // One task's unreadable record must not keep the other items from the Architect.
-      return [`Recovery facts could not be read: ${String(error).slice(0, 300)}`]
+      return [`Recovery facts could not be read: ${String(error)}`]
     }
   }
 
@@ -1143,7 +1141,7 @@ export function recoveryBundleText(serialized: string): string {
     (item) => item.kind !== "worker-concern" && item.kind !== "failed-task",
   )
   const full = [...failed, ...running, ...waiting].filter((item) => !told.has(item.key))
-  const listed = full.slice(0, RECOVERY_TEXT_ITEMS)
+  const listed = full
   const named = [...full.slice(listed.length), ...bundle.items.filter((i) => told.has(i.key))]
   const ref = (item: RecoveryItem) => item.reference ?? `plan ${item.planID.slice(0, 8)}`
   const lines = listed.flatMap((item, index) => {

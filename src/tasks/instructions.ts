@@ -27,14 +27,8 @@ export function taskInstructions(detail: TaskDetail): string {
   const skills = proposal.requirements.skills.map((suggestion) => {
     const line = suggestion.split(/\r?\n/, 1)[0]!.trim()
     const separator = line.indexOf(" — ")
-    const name = (separator < 0 ? line : line.slice(0, separator)).slice(0, 120)
-    const rawDescription =
-      separator < 0
-        ? ""
-        : line
-            .slice(separator + 3)
-            .trim()
-            .slice(0, 240)
+    const name = separator < 0 ? line : line.slice(0, separator)
+    const rawDescription = separator < 0 ? "" : line.slice(separator + 3).trim()
     const description =
       rawDescription || "Description unavailable (legacy suggestion stores only a name)."
     return `${name}: ${description}`

@@ -94,7 +94,7 @@ export const VerificationTimeoutAmendmentSchema = z.strictObject({
   retainedTaskID: z.uuid().optional(),
   retainedTaskRevision: z.int().positive().optional(),
   retainedAttemptID: z.uuid().optional(),
-  reason: z.string().min(1).max(2000),
+  reason: z.string().min(1),
   createdAt: z.int().min(0),
 })
 export type VerificationTimeoutAmendment = z.infer<typeof VerificationTimeoutAmendmentSchema>

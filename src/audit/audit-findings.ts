@@ -33,8 +33,6 @@ export type ClassifyContext = {
 const DEFAULT_MAX_CRAP = 30
 export { DEFAULT_MAX_CRAP }
 /** Inherited findings kept as context in the package; the summary counts every one. */
-const INHERITED_LIMIT = 25
-
 type Action = { type: string; comment?: string }
 function suppressionOf(actions: readonly Action[] | undefined): FallowFinding["suppress"] {
   const comment = actions?.find((a) => a.type === "suppress-line")?.comment
@@ -183,9 +181,11 @@ function duplicationFinding(
     line: anchor.start_line,
     endLine: anchor.end_line,
     message: `${lines} lines repeat ${others[0] ? `${others[0].file}:${others[0].start_line}-${others[0].end_line}` : "another location"}${others.length > 1 ? ` and ${others.length - 1} more` : ""}`,
-    relatedLocations: others
-      .slice(0, 3)
-      .map((i) => ({ file: i.file, line: i.start_line, endLine: i.end_line })),
+    relatedLocations: others.map((i) => ({
+      file: i.file,
+      line: i.start_line,
+      endLine: i.end_line,
+    })),
     suggestion: "Keep one implementation and import it instead of copying it.",
   }
 }
@@ -524,7 +524,7 @@ function suppressionSuggestion(finding: EngineDiffRiskFinding): string | undefin
 
 function diffRiskFinding(finding: EngineDiffRiskFinding): FallowFinding {
   const key = finding.kind ? `${finding.rule}:${finding.kind}` : finding.rule
-  const related = (finding.related ?? []).slice(0, 3).map((r) => ({
+  const related = (finding.related ?? []).map((r) => ({
     file: r.path,
     line: r.line ?? 1,
   }))
@@ -621,7 +621,7 @@ function notChecked(report: EngineAudit): FallowPackage["config"]["classesNotChe
 
 /**
  * The typed package of one audit: every finding the engine reported for the change, introduced
- * and worsened ones first, inherited ones as context (at most 25; the summary counts all).
+ * and worsened ones first, inherited ones as context.
  */
 export function buildPackage(report: EngineAudit, context: ClassifyContext): FallowPackage {
   const worsenedMode = report.attribution.worsened
@@ -649,7 +649,7 @@ export function buildPackage(report: EngineAudit, context: ClassifyContext): Fal
     ...((context.head ?? report.head_sha) ? { head: context.head ?? report.head_sha } : {}),
     config: context.config,
     thresholds: context.thresholds,
-    findings: [...live, ...inherited.slice(0, INHERITED_LIMIT)],
+    findings: [...live, ...inherited],
     summary: {
       errors: live.filter((f) => f.severity === "error").length,
       warnings: live.filter((f) => f.severity === "warn").length,

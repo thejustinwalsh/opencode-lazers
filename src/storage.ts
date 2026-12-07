@@ -790,7 +790,7 @@ export class TaskRepository {
     module: string,
     generation: number,
     tables: readonly string[],
-    install: (db: Database) => void,
+    install: (db: Database, previousGeneration: number) => void,
   ): void {
     const read = () =>
       this.db
@@ -798,16 +798,16 @@ export class TaskRepository {
           "SELECT generation FROM schema_modules WHERE module=?",
         )
         .get(module)
-    const needsInstall = () => {
-      const stored = read()?.generation
+    const needsInstall = (stored: number | undefined) => {
       if (stored !== undefined && stored > generation)
         throw new Error(`Unsupported LAZERS schema module ${module} generation ${stored}`)
       return stored === undefined || stored < generation
     }
-    if (!needsInstall()) return
+    if (!needsInstall(read()?.generation)) return
     this.atomic((db) => {
-      if (!needsInstall()) return
-      install(db)
+      const previous = read()?.generation
+      if (!needsInstall(previous)) return
+      install(db, previous ?? 0)
       db.query(
         `INSERT INTO schema_modules VALUES(?,?,?,?) ON CONFLICT(module)
         DO UPDATE SET generation=excluded.generation,tables_json=excluded.tables_json,installed_at=excluded.installed_at`,

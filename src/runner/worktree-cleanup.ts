@@ -256,7 +256,7 @@ export class WorktreeCleanup {
         // that is not a source advance. Any other changed head or dirty path remains a blocker.
         if (drift.paths.length || (drift.headChanged && drift.head !== attempt.artifact))
           throw new LiveActivityBlockedError(
-            `Approved task workspace has unaccounted edits or advanced source; preserve it: ${drift.paths.slice(0, 20).join(", ")}`,
+            `Approved task workspace has unaccounted edits or advanced source; preserve it: ${drift.paths.join(", ")}`,
           )
       }
       const observed = await this.runtime.host.session(attempt.session_id, { messages: true })

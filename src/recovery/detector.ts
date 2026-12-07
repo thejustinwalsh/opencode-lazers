@@ -240,20 +240,20 @@ export function evaluateRules(
   if (tail.protectedWrites.length)
     add(
       "out-of-scope-write",
-      `wrote protected paths: ${tail.protectedWrites.slice(0, 6).join(", ")}`,
+      `wrote protected paths: ${tail.protectedWrites.join(", ")}`,
       tail.protectedWrites.length,
       "steer",
       "The worker wrote a protected path, the one hard scope boundary; lz-checkpoint-recovery-worker to stop it and revert, or take it over with lz-request-handoff.",
-      `paths: ${tail.protectedWrites.slice(0, 20).join(", ")}`,
+      `paths: ${tail.protectedWrites.join(", ")}`,
     )
   else if (tail.outOfScope.length >= t.outOfScopePaths)
     add(
       "out-of-scope-write",
-      `edited outside the write scope: ${tail.outOfScope.slice(0, 6).join(", ")}`,
+      `edited outside the write scope: ${tail.outOfScope.join(", ")}`,
       tail.outOfScope.length,
       "steer",
       "The worker diverged from the planned scope; lz-checkpoint-recovery-worker to stop it, and review the paths before accepting (lz-plan-command amend-scope only if the writes were right).",
-      `paths: ${tail.outOfScope.slice(0, 20).join(", ")}`,
+      `paths: ${tail.outOfScope.join(", ")}`,
     )
   if (tail.trailingToolFailures >= t.trailingToolFailures)
     add(
@@ -374,8 +374,6 @@ type ConcernVersion = Omit<RecoveryFinding, "ruleID" | "evidence"> & {
 }
 
 /** The stored concern's own bound on its reason. */
-const REASON_LENGTH = RecoveryConcernInput.shape.reason.maxLength ?? Infinity
-
 const magnitudeOf = (concern: StoredConcern) =>
   Number(concern.evidence[0]?.note?.match(/magnitude=(\d+)/)?.[1] ?? 0)
 
@@ -843,7 +841,7 @@ export class RecoveryDetector {
     const { store, handoff } = this.deps
     const { concernID, ruleID, version } = next
     // The condition is the Architect's own text, stored in full on its disposition.
-    const reason = next.reason.slice(0, REASON_LENGTH)
+    const reason = next.reason
     const receipt = handoff.recordConcern(
       {
         requestID: next.requestID ?? `detector:${concernID}:${version}`,

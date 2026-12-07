@@ -6,7 +6,6 @@ import { workspaceChanges } from "./workspace.ts"
 import { samePhysicalWorkspace } from "../workspace-location.ts"
 
 const ACTIVE = ["preparing", "running", "verifying"]
-const PATH_LIMIT = 20
 
 /** What a narrowing records, once the command proved it safe. */
 export type NarrowingDecision = {
@@ -79,7 +78,7 @@ export function proveNarrowing(
     ).filter((change) => change.class !== "in-scope" && change.class !== "expected-new")
     if (uncovered.length)
       throw new Error(
-        `Scope narrowing would leave current work of attempt ${attempt.id} unauthorized; cover these paths in scopeReplacement (nothing was changed or discarded): ${JSON.stringify(uncovered.slice(0, PATH_LIMIT).map((change) => `${change.path} (${change.class === "protected" ? "protected" : change.status})`))}${uncovered.length > PATH_LIMIT ? ` and ${uncovered.length - PATH_LIMIT} more` : ""}`,
+        `Scope narrowing would leave current work of attempt ${attempt.id} unauthorized; cover these paths in scopeReplacement (nothing was changed or discarded): ${JSON.stringify(uncovered.map((change) => `${change.path} (${change.class === "protected" ? "protected" : change.status})`))}`,
       )
   }
   return {

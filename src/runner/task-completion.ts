@@ -20,29 +20,26 @@ import { rebindCommitHandoff, updateCommitHandoff } from "./commit-handoff-store
 import { type CompletionJevRole } from "./completion-jev.ts"
 import { selfEvaluationPrompt, SelfEvaluationPacket } from "./completion-packet.ts"
 
-const text = z.string().trim().min(1).max(2000)
-const evidence = z.array(text).min(1).max(12)
+const text = z.string().trim().min(1)
+const evidence = z.array(text).min(1)
 const commitPath = z.string().min(1).max(1000)
 const workResult = z.strictObject({
   summary: text,
   selfEvaluation: z.union([text, SelfEvaluationPacket]).optional(),
   evidence,
   /** The message used when the runtime commits the selected candidate. */
-  commitMessage: z.string().trim().min(1).max(2000).optional(),
+  commitMessage: z.string().trim().min(1).optional(),
   /** Explicitly selected paths. Omitted paths must be accounted for separately. */
-  commitPaths: z.array(commitPath).max(2000).optional(),
+  commitPaths: z.array(commitPath).optional(),
   /** Workspace paths intentionally retained for a later role. */
-  leaveUncommittedPaths: z.array(commitPath).max(2000).optional(),
+  leaveUncommittedPaths: z.array(commitPath).optional(),
   stagingPolicy: z.literal("worktree").optional(),
 })
 const packetResult = z.strictObject({ selfEvaluation: SelfEvaluationPacket })
 const result = z.union([workResult, packetResult])
 export const completionContracts = {
   "lz-complete-implementation": z.union([workResult, packetResult]),
-  "lz-complete-audit": z.union([
-    workResult.extend({ findings: z.array(text).max(12) }),
-    packetResult,
-  ]),
+  "lz-complete-audit": z.union([workResult.extend({ findings: z.array(text) }), packetResult]),
   "lz-complete-verification": z.union([
     workResult.extend({ observations: evidence }),
     packetResult,

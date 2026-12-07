@@ -362,7 +362,7 @@ export class PublicationStore {
       const state = publicationTransition(row.state, { type: "RETRY" })
       const attempts = row.attempts + 1
       const delay = Math.min(300_000, 1_000 * 2 ** Math.min(attempts - 1, 8))
-      const reason = String(error instanceof Error ? error.message : error).slice(0, 2_000)
+      const reason = String(error instanceof Error ? error.message : error)
       const updated = db
         .query(
           `UPDATE runner_publications SET state=?,attempts=?,next_attempt_at=?,last_error=?,

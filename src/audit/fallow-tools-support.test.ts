@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import { FallowDupesOutput } from "./contract.ts"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -31,7 +32,7 @@ test("page slices and reports nextOffset only while more remain", () => {
   })
 })
 
-test("dupesGroups ranks worst first by token count and caps instances at five", () => {
+test("the duplicate-code tool returns every matching location in each paged group", () => {
   const report = {
     clone_groups: [
       {
@@ -52,10 +53,15 @@ test("dupesGroups ranks worst first by token count and caps instances at five", 
       },
     ],
   } as never
-  const groups = dupesGroups(report)
+  const { groups } = FallowDupesOutput.parse({
+    groups: dupesGroups(report),
+    total: 2,
+    duplicationPct: 5,
+    nextOffset: null,
+  })
   expect(groups[0]!.tokens).toBe(100)
-  expect(groups[1]!.instances).toHaveLength(5)
-  expect(groups[1]!.moreInstances).toBe(2)
+  expect(groups[1]!.instances).toHaveLength(7)
+  expect(groups[1]!.moreInstances).toBe(0)
 })
 
 test("healthFunctions sorts by the requested metric, worst first", () => {

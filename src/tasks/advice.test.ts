@@ -90,6 +90,7 @@ test("advice persists append-only with exact replay, correction, conflicts, prov
   const firstInput = {
     ...input(task.id, "advice-request-1"),
     findings: [
+      ...Array.from({ length: 5 }, (_, index) => `Finding ${index + 1}\nSupporting detail`),
       "The original worker is interrupted, but its checkout still contains the implementation and focused tests. Reconciliation only rechecks the current hold; it does not continue an interrupted model turn. The existing resume action can continue the same attempt without discarding its workspace, usage or history, while keeping unknown background activity explicitly unknown.",
     ],
     implementationAdvice: [
@@ -116,7 +117,7 @@ test("advice persists append-only with exact replay, correction, conflicts, prov
     },
   })
   const instructions = taskInstructions(await getTaskDetail(repository, { taskID: task.id }))
-  expect(instructions).toContain(firstInput.findings[0]!)
+  for (const finding of firstInput.findings) expect(instructions).toContain(finding)
   expect(instructions).toContain(firstInput.implementationAdvice[0]!)
   const replay = recordTaskAdvice(repository, firstInput, {
     sessionID: "replacement-architect-session",

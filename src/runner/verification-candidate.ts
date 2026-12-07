@@ -1374,7 +1374,7 @@ export class VerificationCandidate {
         artifact: artifact.commit,
         evidence: receipts.map((r) => r.id),
         ...fallowAcceptance(review, this.fallowDispositions(attempt, review)),
-        ...(scopeReportEmpty(scope) ? {} : { scope: boundedScopeReport(scope) }),
+        ...(scopeReportEmpty(scope) ? {} : { scope }),
       },
     }
     this.publishVerifiedAttempt(plan, attempt, checked, repairID, fence, verificationCurrent)
@@ -1502,18 +1502,5 @@ function preparationReceipt(effect: EffectRow): RunnerCheckReceipt | undefined {
     return (JSON.parse(effect.receipt ?? "{}") as { check?: RunnerCheckReceipt }).check
   } catch {
     return undefined
-  }
-}
-
-/** The scope review in the `task-accepted` outcome, bounded so a large change stays readable. */
-function boundedScopeReport(report: ScopeReport): ScopeReport {
-  const limit = 30
-  return {
-    ...report,
-    created: report.created.slice(0, limit),
-    missingExpected: report.missingExpected.slice(0, limit),
-    divergences: report.divergences.slice(0, limit),
-    accepted: report.accepted.slice(0, limit),
-    warnings: report.warnings.slice(0, limit),
   }
 }

@@ -6,33 +6,27 @@ import { canonical } from "../identity.ts"
 import type { TaskRepository } from "../storage.ts"
 import { TaskSpecSchema, type TaskSpec } from "../task.ts"
 
-const AdviceLine = z
-  .string()
-  .min(1)
-  .regex(/\S/, "Advice must contain non-whitespace text")
-  .regex(/^[^\r\n]+$/, "Advice entries must be a single line")
+const AdviceLine = z.string().min(1).regex(/\S/, "Advice must contain non-whitespace text")
 
 const AdviceReference = z.strictObject({
   kind: z.enum(["source", "mini-skill"]),
   reference: z
     .string()
     .min(1)
-    .max(512)
     .regex(/\S/, "References must contain non-whitespace text")
     .regex(/^[^\r\n]+$/, "References must be a single line"),
   description: z
     .string()
     .min(1)
-    .max(160)
     .regex(/\S/, "Descriptions must contain non-whitespace text")
-    .regex(/^[^\r\n]+$/, "Descriptions must be a single line")
+
     .optional(),
 })
 
 const AdviceContent = {
-  findings: z.array(AdviceLine).min(1).max(4),
-  implementationAdvice: z.array(AdviceLine).min(1).max(4),
-  references: z.array(AdviceReference).max(4).default([]),
+  findings: z.array(AdviceLine).min(1),
+  implementationAdvice: z.array(AdviceLine).min(1),
+  references: z.array(AdviceReference).default([]),
 }
 
 const TaskAdviceInput = z.strictObject({

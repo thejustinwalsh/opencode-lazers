@@ -4,12 +4,12 @@ import type { PackageInventory, PackageUse } from "./inventory.ts"
 const SelectionSchema = z.strictObject({
   packageName: z.string().min(1),
   packageVersion: z.string().min(1),
-  reason: z.string().min(1).max(2000),
+  reason: z.string().min(1),
 })
 
 const SourceSchema = z.strictObject({
   url: z.string().url(),
-  title: z.string().min(1).max(1000),
+  title: z.string().min(1),
   retrievedAt: z.string().min(1),
   appliesTo: z.string().min(1),
 })
@@ -18,23 +18,21 @@ const CandidateSchema = z.strictObject({
   gambitID: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,119}$/i),
   packageName: z.string().min(1),
   packageVersion: z.string().min(1),
-  apis: z.array(z.string().min(1)).max(100),
-  paths: z.array(z.string().min(1)).max(100),
-  situation: z.string().min(1).max(4000),
-  pitfall: z.string().min(1).max(4000),
-  action: z.string().min(1).max(4000),
-  example: z.string().max(8000),
-  sources: z.array(SourceSchema).max(30),
+  apis: z.array(z.string().min(1)),
+  paths: z.array(z.string().min(1)),
+  situation: z.string().min(1),
+  pitfall: z.string().min(1),
+  action: z.string().min(1),
+  example: z.string(),
+  sources: z.array(SourceSchema),
 })
 
 type CandidateInput = z.infer<typeof CandidateSchema>
 type SelectionInput = z.infer<typeof SelectionSchema>
-const MAX_BUILDER_ITEMS = 200
-
 /** The JSON domain accepted by lz-complete-gambit-builder before inventory checks. */
 export const BuilderWork = z.strictObject({
-  selections: z.array(SelectionSchema).max(MAX_BUILDER_ITEMS),
-  candidates: z.array(CandidateSchema).max(MAX_BUILDER_ITEMS),
+  selections: z.array(SelectionSchema),
+  candidates: z.array(CandidateSchema),
 })
 export const BuilderWorkSchema = BuilderWork
 export type BuilderWork = z.infer<typeof BuilderWork>
@@ -76,10 +74,8 @@ function parseSelections(raw: unknown, inventory: PackageInventory, invalid: str
     invalid.push("Builder selections field is missing or not an array")
     return []
   }
-  if (raw.length > MAX_BUILDER_ITEMS)
-    invalid.push(`Builder returned more than ${MAX_BUILDER_ITEMS} package selections`)
   const selections: SelectionInput[] = []
-  for (const [index, value] of raw.slice(0, MAX_BUILDER_ITEMS).entries()) {
+  for (const [index, value] of raw.entries()) {
     const parsed = SelectionSchema.safeParse(value)
     if (!parsed.success) {
       invalid.push(`Selection ${index + 1} is invalid`)
@@ -130,11 +126,9 @@ function parseCandidates(raw: unknown, inventory: PackageInventory, invalid: str
     invalid.push("Builder candidates field is missing or not an array")
     return []
   }
-  if (raw.length > MAX_BUILDER_ITEMS)
-    invalid.push(`Builder returned more than ${MAX_BUILDER_ITEMS} Gambit candidates`)
   const candidates: ParsedBuilderResult["candidates"] = []
   const seenIDs = new Set<string>()
-  for (const [index, value] of raw.slice(0, MAX_BUILDER_ITEMS).entries()) {
+  for (const [index, value] of raw.entries()) {
     const parsed = CandidateSchema.safeParse(value)
     if (!parsed.success) {
       invalid.push(`Candidate ${index + 1} is invalid`)
