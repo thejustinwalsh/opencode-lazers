@@ -140,7 +140,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         autoAttempts++
         throw Error("Merge queue unavailable")
       },
-      deliverReviewAction: async (action, signal) => {
+      deliverReviewAction: async (action, signal, lease) => {
         if (action.kind === "mergeReady" && holdNotification) return "retry"
         const result = await deliverReviewAction(
           {
@@ -155,6 +155,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
           },
           action,
           signal,
+          lease,
         )
         if (result === "delivered") delivered.push(action)
         return result
@@ -673,6 +674,18 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     })
     expect(judged).toHaveLength(1)
     expect(delivered.filter((a) => a.kind === "feedback")).toHaveLength(beforeTriage)
+    const interruptedClaim = repository.read((db) =>
+      db
+        .query<{ attempts: number; due_at: number; lease_until: number }, []>(
+          `SELECT a.attempts,a.due_at,a.lease_until
+           FROM runner_pr_review_actions a
+           JOIN runner_pr_comment_decisions d ON d.action_id=a.id
+           WHERE d.reason='interrupted' ORDER BY d.rowid DESC LIMIT 1`,
+        )
+        .get(),
+    )
+    expect(interruptedClaim).toMatchObject({ attempts: 0, due_at: now })
+    expect(interruptedClaim!.lease_until).toBeGreaterThan(now)
     // Simulate a saved partial classifier payload without changing the watch brief or item key.
     const actionID = () =>
       repository.read((db) => readReviewWatchIn(db, directory, targetID)!.actionID!)
@@ -691,8 +704,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     repository.close()
     repository = new TaskRepository(database, directory)
     service = start(repository)
-    now += 60_000
-    await service.reconcileTaskPR(targetID)
+    now = interruptedClaim!.lease_until
     await tick()
     expect(judged).toHaveLength(2)
     expect(judged[1]).toEqual(judged[0])

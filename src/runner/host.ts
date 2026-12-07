@@ -281,13 +281,17 @@ export interface RunnerHost {
   }): Promise<void>
   /** Durable keyed upsert/readback only; never prompts, moves or restarts a worker. */
   updateInstruction(input: WorkerInstruction): Promise<void>
-  notify(input: {
-    sessionID: string
-    id: string
-    text: string
-    resume: boolean
-    metadata?: OutcomeOwnership
-  }): Promise<void>
+  notify(
+    input: {
+      sessionID: string
+      id: string
+      text: string
+      resume: boolean
+      metadata?: OutcomeOwnership
+    },
+    /** Final synchronous ownership check after target lookup, before native queue submission. */
+    beforeSubmit?: () => void,
+  ): Promise<void>
   interrupt(id: string): Promise<void>
   /** Stop running shell jobs owned by the exact worker attempt during cancellation. */
   cancelWorkerShellJobs?(input: {
