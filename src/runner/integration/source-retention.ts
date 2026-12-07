@@ -4,7 +4,7 @@ function sourceRef(integrationID: string, kind: "base" | "artifact"): string {
   return `refs/lazers/integration-sources/${integrationID}/${kind}`
 }
 
-async function retainCommit(directory: string, ref: string, commit: string): Promise<void> {
+export async function retainCommit(directory: string, ref: string, commit: string): Promise<void> {
   if (!isObjectID(commit)) throw new Error("Integration source retention requires full commit IDs")
   const resolved = await gitRun(directory, ["rev-parse", "--verify", `${commit}^{commit}`])
   if (resolved.code !== 0 || resolved.stdout !== commit)

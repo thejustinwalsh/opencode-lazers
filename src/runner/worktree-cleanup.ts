@@ -53,7 +53,7 @@ import { supersededReviewMaintenance } from "./cleanup/review-maintenance.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
 import { finalHandoffRef } from "./commit-handoff-finalize.ts"
 import { latestCommitHandoff } from "./commit-handoff-store.ts"
-import { retainIntegrationReviewHead } from "./integration/source-retention.ts"
+import { retainCommit, retainIntegrationReviewHead } from "./integration/source-retention.ts"
 import { nativeSessionHasActivity } from "./host.ts"
 
 /** A cleanup blocker that the host can observe directly, so a short poll re-checks it. */
@@ -712,6 +712,18 @@ export class WorktreeCleanup {
     return false
   }
 
+  private removalEffect(planID: string, workspace: string) {
+    return (
+      this.runtime.store.read((db) =>
+        db
+          .query<EffectRow, [string, string]>(
+            "SELECT id,plan_id,task_id,attempt_id,kind,state,payload,receipt,fence FROM runner_effects WHERE plan_id=? AND kind='worktree-remove' AND state<>'failed' AND json_extract(payload,'$.workspace')=? LIMIT 1",
+          )
+          .get(planID, workspace),
+      ) ?? undefined
+    )
+  }
+
   async retireFinishedCheckout(fence: number): Promise<number | undefined> {
     const next = this.runtime.store.read((db) =>
       db
@@ -787,14 +799,7 @@ export class WorktreeCleanup {
       )
     }
     if (!current()) return WORKTREE_CLEANUP_FALLBACK_MS
-    const previous =
-      this.runtime.store.read((db) =>
-        db
-          .query<EffectRow, [string, string]>(
-            "SELECT * FROM runner_effects WHERE plan_id=? AND kind='worktree-remove' AND state<>'failed' AND json_extract(payload,'$.workspace')=? LIMIT 1",
-          )
-          .get(plan.id, next.workspace),
-      ) ?? undefined
+    const previous = this.removalEffect(plan.id, next.workspace)
     if (previous?.state === "completed") return 0
     const effect =
       previous ??
@@ -970,6 +975,9 @@ export class WorktreeCleanup {
       const candidateBlockers = await this.removeCommitHandoffWorkspacesForPlan(
         plan,
         cleanupCurrent,
+        fence,
+        mode,
+        facts,
       )
       if (!cleanupCurrent()) return
       for (const [workspace, reason] of candidateBlockers) blockers.set(workspace, reason)
@@ -1119,6 +1127,9 @@ export class WorktreeCleanup {
   private async removeCommitHandoffWorkspacesForPlan(
     plan: PlanRow,
     cleanupCurrent: () => boolean,
+    fence: number,
+    mode: WorktreeCleanupRun["mode"],
+    facts: CleanupFacts,
   ): Promise<Map<string, string>> {
     const blockers = new Map<string, string>()
     const pageSize = 100
@@ -1129,12 +1140,13 @@ export class WorktreeCleanup {
           .query<
             {
               rowid: number
+              handoff_id: string
               checked_workspace: string | null
               retired_workspaces: string
             },
             [string, number, number]
           >(
-            `SELECT h.rowid,h.checked_workspace,h.retired_workspaces
+            `SELECT h.rowid,h.handoff_id,h.checked_workspace,h.retired_workspaces
              FROM runner_commit_handoffs h JOIN runner_attempts a ON a.id=h.attempt_id
              WHERE a.plan_id=? AND h.rowid>?
              ORDER BY h.rowid LIMIT ?`,
@@ -1164,7 +1176,55 @@ export class WorktreeCleanup {
         ]
         for (const candidate of candidates) {
           try {
-            await this.removeVerificationCheckout(plan, candidate, cleanupCurrent)
+            const previous = this.removalEffect(plan.id, candidate)
+            if (this.isCanonicalOrPlanHome(plan.id, candidate))
+              throw new Error("Preserve the project or plan home checkout")
+            if (previous?.state === "completed") {
+              if (existsSync(candidate))
+                throw new Error(
+                  "Another checkout occupies a retired verification path; preserve it",
+                )
+              continue
+            }
+            const run: WorktreeCleanupRun = {
+              plan,
+              workspace: candidate,
+              fence,
+              mode,
+              facts,
+              previous,
+              cleanupCurrent,
+              effect:
+                previous ??
+                this.runtime.effect(
+                  plan.id,
+                  null,
+                  null,
+                  "worktree-remove",
+                  { workspace: candidate },
+                  fence,
+                ),
+              source: undefined,
+              retryFacts: undefined,
+              removalStarted: false,
+            }
+            await this.removeVerificationCheckout(
+              plan,
+              candidate,
+              cleanupCurrent,
+              async () => {
+                const head = await gitAsync(candidate, ["rev-parse", "HEAD"])
+                const ref = `refs/lazers/verification/${Buffer.from(handoff.handoff_id).toString("hex")}/${head}`
+                await retainCommit(candidate, ref, head)
+                run.retainedHead = { ref, head }
+                return head
+              },
+              () => this.beginCleanup(run),
+            )
+            if (cleanupCurrent()) {
+              this.beginCleanup(run)
+              await this.confirmWorktreeRemoved(run, resolve(candidate))
+            }
           } catch (error) {
             blockers.set(candidate, errorText(error))
           }
