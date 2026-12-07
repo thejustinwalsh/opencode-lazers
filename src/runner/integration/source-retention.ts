@@ -17,11 +17,26 @@ export async function retainCommit(directory: string, ref: string, commit: strin
     throw new Error(`Could not retain integration source ${commit}: ${retained.stderr}`)
 }
 
-/** Keep the exact verification checkout commit, including a replaced or re-signed candidate. */
-export async function retainVerificationHead(directory: string, handoffID: string, head: string) {
+async function retainVerificationHead(directory: string, handoffID: string, head: string) {
   const ref = `refs/lazers/verification/${Buffer.from(handoffID).toString("hex")}/${head}`
   await retainCommit(directory, ref, head)
   return { head, ref }
+}
+
+/** Content containment does not keep the exact checked or live commit reachable. */
+export async function retainVerificationHeads(
+  directory: string,
+  handoffID: string,
+  {
+    head,
+    checkedCommit,
+    finalHead,
+  }: { head: string; checkedCommit?: string | null; finalHead?: string },
+) {
+  if (checkedCommit != null && checkedCommit !== head && checkedCommit !== finalHead)
+    await retainVerificationHead(directory, handoffID, checkedCommit)
+  // The removal receipt describes the live checkout, not the separate checked object.
+  if (head !== finalHead) return retainVerificationHead(directory, handoffID, head)
 }
 
 /** Keep the original attempt comparison's Git objects reachable through cleanup and GC. */

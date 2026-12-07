@@ -60,7 +60,7 @@ import { finalHandoffRef } from "./commit-handoff-finalize.ts"
 import { latestCommitHandoff } from "./commit-handoff-store.ts"
 import {
   retainIntegrationReviewHead,
-  retainVerificationHead,
+  retainVerificationHeads,
 } from "./integration/source-retention.ts"
 import { nativeSessionHasActivity } from "./host.ts"
 
@@ -808,25 +808,27 @@ export class WorktreeCleanup {
   ) {
     const { workspace, plan } = run
     const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
-    if (candidate.kind === "superseded") {
-      run.retainedHead = await retainVerificationHead(workspace, candidate.id, head)
-    } else if (
-      head === candidate.checkedCommit &&
-      (await gitAsync(workspace, ["rev-parse", "--verify", finalHandoffRef(candidate.id)]).catch(
-        () => undefined,
-      )) === candidate.finalCommit
-    ) {
-      if (head !== candidate.finalCommit)
-        run.retainedHead = await retainVerificationHead(workspace, candidate.id, head)
-    } else {
-      await this.assertHeadMerged(plan.id, workspace, head).catch(async (error) => {
-        if (
-          !plan.artifact ||
-          (await headContained(workspace, head, plan.artifact)).status !== "contained"
-        )
-          throw error
+    if (candidate.kind === "accepted") {
+      const finalRefHead = await gitAsync(workspace, [
+        "rev-parse",
+        "--verify",
+        `${finalHandoffRef(candidate.id)}^{object}`,
+      ]).catch(() => undefined)
+      const finalHead = finalRefHead === candidate.finalCommit ? finalRefHead : undefined
+      if (head !== candidate.checkedCommit || !finalHead)
+        await this.assertHeadMerged(plan.id, workspace, head).catch(async (error) => {
+          if (
+            !plan.artifact ||
+            (await headContained(workspace, head, plan.artifact)).status !== "contained"
+          )
+            throw error
+        })
+      run.retainedHead = await retainVerificationHeads(workspace, candidate.id, {
+        head,
+        checkedCommit: candidate.checkedCommit,
+        finalHead,
       })
-    }
+    } else run.retainedHead = await retainVerificationHeads(workspace, candidate.id, { head })
     return head
   }
 
@@ -1088,12 +1090,13 @@ export class WorktreeCleanup {
             {
               rowid: number
               handoff_id: string
+              checked_commit: string | null
               checked_workspace: string | null
               retired_workspaces: string
             },
             [string, number, number]
           >(
-            `SELECT h.rowid,h.handoff_id,h.checked_workspace,h.retired_workspaces
+            `SELECT h.rowid,h.handoff_id,h.checked_commit,h.checked_workspace,h.retired_workspaces
              FROM runner_commit_handoffs h JOIN runner_attempts a ON a.id=h.attempt_id
              WHERE a.plan_id=? AND h.rowid>?
              ORDER BY h.rowid LIMIT ?`,
@@ -1157,7 +1160,11 @@ export class WorktreeCleanup {
             }
             await this.retireVerificationCheckout(run, async () => {
               const head = await gitAsync(candidate, ["rev-parse", "HEAD"])
-              run.retainedHead = await retainVerificationHead(candidate, handoff.handoff_id, head)
+              run.retainedHead = await retainVerificationHeads(candidate, handoff.handoff_id, {
+                head,
+                checkedCommit:
+                  candidate === handoff.checked_workspace ? handoff.checked_commit : null,
+              })
               return head
             })
           } catch (error) {
