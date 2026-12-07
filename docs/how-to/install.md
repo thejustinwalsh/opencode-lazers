@@ -100,7 +100,9 @@ See [user controls](../reference/user-controls.md#local-inference) for feature s
 
 ## Optional copy-on-write worktrees
 
-Set `worktreeCopyOnWrite` in the LAZERS plugin options in the project's OpenCode configuration. The default is off. With `true`, LAZERS shares matching tracked files and seeds an ignored root `node_modules` when the primary checkout is clean and matches the requested commit. To choose different dependency or build directories, provide project-relative paths:
+Enable **Share tracked files in worktrees** in **Settings → LAZERS → Projects** for the project. It is off by default. LAZERS then selects its Git-compatible strategy for new Desktop and task worktrees, replacing other registered strategies while enabled, and clones eligible, byte-identical tracked files before OpenCode runs the project's start command. OpenCode still runs that command once with its usual arguments and environment. Checkout and source remain independently writable.
+
+The equivalent plugin option remains available for project configuration. Its legacy object form is still accepted:
 
 ```json
 {
@@ -108,8 +110,8 @@ Set `worktreeCopyOnWrite` in the LAZERS plugin options in the project's OpenCode
 }
 ```
 
-Choose caches that the project's tools can relocate. Cache seeding is not an atomic snapshot, and LAZERS does not validate the bytes of ignored caches against the requested commit. Keep the source cache directories quiescent while the worktree is created. If other processes may write to a cache during creation, omit that directory or set `"caches": []` to disable all cache seeding and keep sharing tracked files. External links and partially copied caches are skipped.
+After a successful native task-worktree create, LAZERS may seed configured ignored caches only when native project observations show no start command and an unchanged project record/update stamp before and after creation. The legacy `true` option defaults to `node_modules`; the object form selects project-relative cache paths. Because OpenCode exposes a millisecond update stamp rather than a revision counter, LAZERS first waits past the sampled stamp and skips seeding on uncertain or changed metadata. It uses Darwin's `renamex_np(RENAME_EXCL)` or Linux's `renameat2(RENAME_NOREPLACE)` and fails closed if the mounted filesystem does not support atomic no-replace publication. Desktop worktrees are never seeded. If a start command is configured or its captured-command race is observed, LAZERS leaves cache directories to OpenCode and the project.
 
-A filesystem without clone support uses a normal Git checkout. Repositories with a post-checkout hook, a worktree start command, sparse checkout, submodules, or a custom worktree strategy keep their native checkout. Sharing runs after Git creates the checkout, so initial creation still needs space for one ordinary checkout. OpenCode records the returned directory in its native inventory. Worker sessions and non-forced cleanup use the same project worktree location with either setting. Turning sharing off keeps existing worktrees usable.
+A filesystem without clone support uses an ordinary Git checkout. Repositories with a post-checkout hook, sparse checkout, or submodules also keep their ordinary checkout. LAZERS never rewrites tracked files after native start; command edits, created files, failures, cache changes, and any command descendants that remain active are left to OpenCode and the project. Initial creation still needs space for one ordinary checkout. OpenCode records the returned directory in its native inventory; the same Git worktree strategy ID keeps existing worktrees listable and removable after disabling or restarting. Turning sharing off affects new worktrees only.
 
 LAZERS retires finished audit and verification checkouts while the task continues through delivery. A dirty checkout or active shell stays available. Open the task's history for the cleanup reason. If the OpenCode service cannot report detached shells, LAZERS preserves the checkout and retries. This maintenance runs independently of dispatch.

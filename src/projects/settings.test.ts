@@ -36,6 +36,7 @@ test("built-in defaults apply when nothing is stored or passed", () => {
     limit: null,
     weight: 1,
     spendCeilingTokens: null,
+    worktreeCopyOnWrite: false,
   })
 })
 
@@ -127,13 +128,18 @@ test("a structured setting round-trips and is validated per name", () => {
   expect(globalSettings(repo).decisionModel).toEqual({ kind: "architect" })
 })
 
-test("planningAutoDispatch defaults to true and stores false", () => {
+test("project boolean settings keep their independent defaults and stored values", () => {
   const repo = repository()
   expect(projectSettings(repo, "k").planningAutoDispatch).toBe(true)
+  expect(projectSettings(repo, "k").worktreeCopyOnWrite).toBe(false)
   setProjectSetting(repo, "k", "planningAutoDispatch", false)
+  setProjectSetting(repo, "k", "worktreeCopyOnWrite", true)
   expect(projectSettings(repo, "k").planningAutoDispatch).toBe(false)
+  expect(projectSettings(repo, "k").worktreeCopyOnWrite).toBe(true)
   expect(projectSettings(repo, "other").planningAutoDispatch).toBe(true)
+  expect(projectSettings(repo, "other").worktreeCopyOnWrite).toBe(false)
   expect(() => setProjectSetting(repo, "k", "planningAutoDispatch", 1 as never)).toThrow()
+  expect(() => setProjectSetting(repo, "k", "worktreeCopyOnWrite", 1 as never)).toThrow()
 })
 
 test("a database written before structured values reads unchanged", () => {
@@ -165,6 +171,7 @@ test("a database written before structured values reads unchanged", () => {
     weight: 2.5,
     spendCeilingTokens: null,
     planningAutoDispatch: true,
+    worktreeCopyOnWrite: false,
     setupDismissedAt: null,
   })
 })

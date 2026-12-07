@@ -17,6 +17,37 @@ const setting = <T extends z.ZodType>(schema: T, builtIn: z.output<T>): SettingD
   builtIn,
 })
 
+const worktreeCachePath = z
+  .string()
+  .min(1)
+  .refine(
+    (path) =>
+      !path.startsWith("/") &&
+      !/^[a-z]:/i.test(path) &&
+      !path.includes("\\") &&
+      !path.includes("\0") &&
+      path
+        .split("/")
+        .every((part) => part && part !== "." && part !== ".." && part.toLowerCase() !== ".git"),
+  )
+const WorktreeCopyOnWriteOptionSchema = z.union([
+  z.boolean(),
+  z.strictObject({ caches: z.array(worktreeCachePath) }),
+])
+export function worktreeCopyOnWriteOption(value: unknown) {
+  const parsed = WorktreeCopyOnWriteOptionSchema.safeParse(value)
+  if (!parsed.success) return undefined
+  return {
+    enabled: parsed.data !== false,
+    caches:
+      parsed.data === true
+        ? ["node_modules"]
+        : typeof parsed.data === "boolean"
+          ? []
+          : parsed.data.caches,
+  }
+}
+
 const count = z.int().min(1)
 const amount = z.number().finite().positive()
 
@@ -72,6 +103,7 @@ export const projectSettingDefs = {
   weight: setting(amount, 1),
   spendCeilingTokens: setting(count.nullable(), null),
   planningAutoDispatch: setting(z.boolean(), true),
+  worktreeCopyOnWrite: setting(z.boolean(), false),
   /** When the owner dismissed the "no verification profile" notice, as epoch milliseconds. */
   setupDismissedAt: setting(count.nullable(), null),
 }

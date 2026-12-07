@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { registerProject } from "../project-key.ts"
 import { meterRepository } from "../runner/read-meter.fixture.ts"
 import { RunnerStore } from "../runner/store.ts"
@@ -17,6 +17,7 @@ import {
 } from "../streams/sources/projects.ts"
 import {
   ensureProjectOverviewSchema,
+  projectsDefaultsOf,
   setProjectOverviewDefaults,
   type ProjectsDefaults,
 } from "./overview-store.ts"
@@ -73,6 +74,72 @@ async function fixture() {
 
 type Fixture = Awaited<ReturnType<typeof fixture>>
 
+test("copy-on-write plugin defaults stay scoped to a project and stored settings win", async () => {
+  const f = await fixture()
+  const [alpha, beta, gamma] = f.keys as [string, string, string]
+  const initial = f.ops.list()
+  const unrelatedDefaults = {
+    agingMs: initial.globalSettings.agingMs,
+    spendCeilingTokens: initial.projects[0]!.settings.spendCeilingTokens,
+  }
+  expect(projectsDefaultsOf({}).byProject).toBeUndefined()
+  setProjectOverviewDefaults(f.a, projectsDefaultsOf({ worktreeCopyOnWrite: true }, alpha))
+  setProjectOverviewDefaults(f.a, projectsDefaultsOf({}, beta))
+  setProjectOverviewDefaults(
+    f.a,
+    projectsDefaultsOf({ worktreeCopyOnWrite: { caches: ["build/deps"] } }, gamma),
+  )
+
+  const settings = () =>
+    Object.fromEntries(
+      f.ops.list().projects.map((project) => [project.key, project.settings.worktreeCopyOnWrite]),
+    )
+  expect(settings()).toEqual({ [alpha]: true, [beta]: false, [gamma]: true })
+  const refreshed = f.ops.list()
+  expect(refreshed.globalSettings.agingMs).toBe(unrelatedDefaults.agingMs)
+  expect(refreshed.projects[0]!.settings.spendCeilingTokens).toBe(
+    unrelatedDefaults.spendCeilingTokens,
+  )
+  setProjectOverviewDefaults(f.a, projectsDefaultsOf({}, alpha))
+  expect(settings()[alpha]).toBe(false)
+  setProjectOverviewDefaults(f.a, projectsDefaultsOf({ worktreeCopyOnWrite: true }, alpha))
+  expect(settings()[alpha]).toBe(true)
+  expect(
+    await f.a.read(
+      (db) =>
+        db
+          .query<{ settings: string }, [string]>(
+            "SELECT settings FROM project_overview WHERE key=?",
+          )
+          .get(alpha)?.settings,
+    ),
+  ).toContain('"worktreeCopyOnWrite":true')
+
+  f.ops.setSetting({ kind: "project", key: alpha }, "worktreeCopyOnWrite", false)
+  f.ops.setSetting({ kind: "project", key: gamma }, "worktreeCopyOnWrite", false)
+  expect(settings()).toEqual({ [alpha]: false, [beta]: false, [gamma]: false })
+  f.ops.setSetting({ kind: "project", key: alpha }, "worktreeCopyOnWrite", undefined)
+  f.ops.setSetting({ kind: "project", key: gamma }, "worktreeCopyOnWrite", undefined)
+  expect(settings()).toEqual({ [alpha]: true, [beta]: false, [gamma]: true })
+
+  const isolated = new TaskRepository(
+    join(dirname(f.path), "isolated.sqlite"),
+    f.a.projectDirectory,
+  )
+  new RunnerStore(isolated)
+  ensureProjectOverviewSchema(isolated)
+  await registerProject(isolated, {
+    directory: f.a.projectDirectory,
+    opencodeProjectID: "isolated-installation",
+  })
+  setProjectOverviewDefaults(isolated, projectsDefaultsOf({}, alpha))
+  const isolatedOps = projectsOperations(isolated, { loaded: () => [] })
+  expect(isolatedOps.list().projects[0]!.settings.worktreeCopyOnWrite).toBe(false)
+  expect(settings()[alpha]).toBe(true)
+  isolated.close()
+  expect(await streamed(f)).toEqual(f.ops.list())
+})
+
 async function streamed(f: Fixture) {
   const read = async <C extends Parameters<typeof streamColumns>[0]>(source: C, order: string) => {
     const stream = openStream(f.pool, source as never, {
@@ -120,6 +187,7 @@ test("projects.list parity: equals Projects.list (paused, contact paused, active
     proofs: [],
   })
   f.ops.setSetting({ kind: "project", key: gamma }, "limit", 3)
+  f.ops.setSetting({ kind: "project", key: gamma }, "worktreeCopyOnWrite", true)
   f.ops.setCode(gamma, "GAM")
   const expected = f.ops.list()
   expect(expected.projects.map((project) => project.loaded)).toEqual([true, false, false])

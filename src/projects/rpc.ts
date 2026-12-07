@@ -46,6 +46,7 @@ import { activeProfileForKey, activateRevision, profileRevisions } from "./profi
 import type { ProfileRevisionRow } from "./profile-store.ts"
 import { reviewTimingDefs } from "./setting-schemas.ts"
 import type { GlobalSettings, ProjectSettings } from "./settings.ts"
+import { projectSettingsDefaultsFor, projectsDefaultsFor } from "./overview-store.ts"
 import type { ProjectsDefaults } from "./overview-store.ts"
 import {
   readProjectAgentSupplement,
@@ -114,6 +115,7 @@ function listProjects(
 ): ProjectsListing {
   const live = liveDirectories(loaded)
   const pauses = pauseRecords(repository)
+  const resolvedDefaults = projectsDefaultsFor(repository, defaults)
   const pauseOf = (scope: PauseScope) => {
     const record = pauses.find((candidate) =>
       scope.kind === "global"
@@ -131,11 +133,15 @@ function listProjects(
       loaded: isLoaded(project.paths, live),
       pause: pauseOf({ kind: "project", key: project.key }),
       architectContact: architectContactReason(repository, project.paths),
-      settings: projectSettings(repository, project.key, defaults.project),
+      settings: projectSettings(
+        repository,
+        project.key,
+        projectSettingsDefaultsFor(repository, project.key, resolvedDefaults),
+      ),
       profile: profileState(repository, project.key),
     })),
     globalPause: pauseOf({ kind: "global" }),
-    globalSettings: globalSettings(repository, defaults.global),
+    globalSettings: globalSettings(repository, resolvedDefaults.global),
   }
 }
 
@@ -535,6 +541,8 @@ export function registerProjects(
   options: Parameters<typeof projectsOperations>[1] & {
     /** This location's OpenCode project id, for the caller's session check. */
     projectID: string
+    /** Reload the canonical project's selected worktree strategy after its opt-in changes. */
+    reloadWorktreeStrategies?: (key: string) => Promise<void>
   },
 ) {
   const operations = projectsOperations(repository, {
@@ -617,7 +625,12 @@ export function registerProjects(
     setPause: (input) =>
       Effect.sync(() => operations.setPause(input.scope, input.paused, input.reason ?? "")),
     setSetting: (input) =>
-      Effect.sync(() => operations.setSetting(input.scope, input.name, input.value)),
+      Effect.promise(async () => {
+        const outcome = operations.setSetting(input.scope, input.name, input.value)
+        if (outcome.ok && input.scope.kind === "project" && input.name === "worktreeCopyOnWrite")
+          await options.reloadWorktreeStrategies?.(input.scope.key)
+        return outcome
+      }),
     agentInstructions: (input) =>
       assertAgentInstructionPermission(
         input.sessionID,

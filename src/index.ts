@@ -48,6 +48,9 @@ import {
 } from "./planning/tools.ts"
 import { PlanningStore } from "./planning/store.ts"
 import { projectKeyOfDirectory, projectSettings } from "./projects/settings.ts"
+import { worktreeCopyOnWriteOption } from "./projects/setting-schemas.ts"
+import { nativeCopyOnWriteGitStrategy } from "./runner/native-worktree-strategy.ts"
+import { projectKeyFor } from "./project-key.ts"
 import { registerRunnerTools, submitPlanReceipt } from "./runner/tools.ts"
 import {
   architectContextStubsMode,
@@ -86,11 +89,15 @@ import { sectionAsync, sectionEffect, stallProbe, timedHooks } from "./diagnosti
 import { loadLazersCore } from "./core/load.ts"
 import { nativeEventSubscriptions } from "./core/event-hub.ts"
 import { guidanceLedgerFor, runbook } from "./guidance/index.ts"
-import { coreSnapshot, loadedProjectDirectories } from "./core/registry.ts"
+import {
+  canonicalProjectContexts,
+  coreSnapshot,
+  loadedProjectDirectories,
+} from "./core/registry.ts"
 import { registerProjects } from "./projects/rpc.ts"
 import { registerProjectAgentInstructionDelivery } from "./projects/agent-instructions/delivery.ts"
 import { registerPackagedAgentRequestComposition } from "./agents/request-composition.ts"
-import { projectsDefaultsOf } from "./projects/overview-store.ts"
+import { projectsDefaultsOf, setProjectOverviewDefaults } from "./projects/overview-store.ts"
 import { taskDatabasePath } from "./storage.ts"
 import { registerCodeReview } from "./code-review/comparisons/rpc.ts"
 import { registerCodeReviewIntegrations } from "./code-review/integrations/rpc.ts"
@@ -149,6 +156,36 @@ export default Plugin.define({
       yield* core.workerAgentSetup.register(ctx)
       const { repository, runtime, progress } = core
       const projectID = ctx.location.project.id
+      const projectKey =
+        projectKeyOfDirectory(repository, repository.projectDirectory) ??
+        (yield* Effect.promise(() => projectKeyFor(repository.projectDirectory))).key
+      const projectsDefaults = projectsDefaultsOf(ctx.options, projectKey)
+      yield* Effect.sync(() => setProjectOverviewDefaults(repository, projectsDefaults))
+      yield* sectionEffect(
+        "setup:WorktreeCopyOnWrite",
+        Effect.gen(function* () {
+          const option = worktreeCopyOnWriteOption(ctx.options.worktreeCopyOnWrite)
+          const copyOnWriteOption =
+            option?.enabled === true ? ctx.options.worktreeCopyOnWrite : true
+          const enabled = () =>
+            projectSettings(
+              repository,
+              projectKeyOfDirectory(repository, repository.projectDirectory) ?? projectKey,
+              { worktreeCopyOnWrite: option?.enabled ?? false },
+            ).worktreeCopyOnWrite
+          yield* ctx.worktree.transform((editor) =>
+            enabled()
+              ? editor.add(
+                  nativeCopyOnWriteGitStrategy({
+                    projectDirectory: repository.projectDirectory,
+                    copyOnWriteOption,
+                    enabled,
+                  }),
+                )
+              : undefined,
+          )
+        }),
+      )
       yield* sectionEffect("setup:Retention", () =>
         registerRetention(ctx, core.retention).pipe(Effect.orDie),
       )
@@ -496,6 +533,14 @@ export default Plugin.define({
           loaded: loadedProjectDirectories,
           wake: core.wake,
           dataDirectory: dirname(taskDatabasePath(dataDirectory)),
+          reloadWorktreeStrategies: async (key) => {
+            await Promise.all(
+              canonicalProjectContexts<Plugin.Context>(
+                repository.path,
+                (directory) => projectKeyOfDirectory(repository, directory) === key,
+              ).map((owner) => Effect.runPromise(owner.worktree.reload())),
+            )
+          },
           proofWorkspace: {
             create: ({ base, name }) =>
               runtime.host.worktree({
@@ -504,7 +549,7 @@ export default Plugin.define({
               }),
             remove: (directory) => runtime.host.removeWorktree(directory),
           },
-          defaults: projectsDefaultsOf(ctx.options),
+          defaults: projectsDefaults,
         }).pipe(Effect.orDie),
       )
       yield* sectionEffect("setup:ArchitectAutomation", () => registerArchitectAutomation(ctx))
