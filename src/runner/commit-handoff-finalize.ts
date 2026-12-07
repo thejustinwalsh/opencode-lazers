@@ -16,6 +16,10 @@ async function commitShape(directory: string, commit: string) {
   return { tree, parents: parents.split(/\s+/).filter(Boolean) }
 }
 
+export function finalHandoffRef(handoffID: string) {
+  return `refs/lazers/runner/${Buffer.from(handoffID).toString("hex")}/final`
+}
+
 export type FinalizeCommitInput = {
   directory: string
   handoffID: string
@@ -33,7 +37,7 @@ export async function finalizeCommit(
   input: FinalizeCommitInput,
 ): Promise<{ commit: string; ref: string }> {
   const { directory, sourceParent } = input
-  const ref = `refs/lazers/runner/${Buffer.from(input.handoffID).toString("hex")}/final`
+  const ref = finalHandoffRef(input.handoffID)
   const [candidate, source] = await Promise.all([
     commitShape(directory, input.checkedCommit),
     commitShape(directory, sourceParent),

@@ -19,6 +19,7 @@ import {
   useRuntimeFixtureCleanup,
 } from "./runtime.fixture.ts"
 import { upsertCommitHandoff } from "./commit-handoff-store.ts"
+import { finalHandoffRef } from "./commit-handoff-finalize.ts"
 import { canonicalProjectWorktreePath } from "./workspace-location.ts"
 import { summarizeCheckReceipt } from "./runtime-helpers.ts"
 import {
@@ -305,18 +306,129 @@ test("integrated cleanup removes historical graph candidates from their own sett
   ).toEqual(checksBefore)
 })
 
+test("finished verification retires distinct checked and superseded heads before plan integration", async () => {
+  const clock = { offset: 0 }
+  const { f, plan, attempt } = await acceptedMergedFixture({ clock })
+  const artifact = plan.artifact!
+  const candidate = canonicalProjectWorktreePath(f.root, "finished-check")
+  const retired = canonicalProjectWorktreePath(f.root, "replaced-check")
+  const dirty = canonicalProjectWorktreePath(f.root, "dirty-replaced-check")
+  await f.host.worktree({ directory: candidate, base: artifact })
+  await f.host.worktree({ directory: retired, base: attempt.base_commit })
+  await f.host.worktree({ directory: dirty, base: artifact })
+  git(candidate, ["commit", "--amend", "-m", "test: checked candidate"])
+  writeFileSync(join(retired, "superseded.txt"), "not in the accepted artifact\n")
+  git(retired, ["add", "superseded.txt"])
+  git(retired, ["commit", "-m", "test: superseded candidate"])
+  const checkedHead = git(candidate, ["rev-parse", "HEAD"])
+  const retiredHead = git(retired, ["rev-parse", "HEAD"])
+  expect(checkedHead).not.toBe(artifact)
+  expect(() => git(f.root, ["merge-base", "--is-ancestor", retiredHead, artifact])).toThrow()
+  git(f.root, ["update-ref", finalHandoffRef(attempt.id), artifact])
+  const unpublished = join(dirty, "unpublished")
+  writeFileSync(unpublished, "keep")
+  recordCleanupCandidate(f, attempt, artifact, candidate, {
+    checkedCommit: checkedHead,
+    retiredWorkspaces: [retired, dirty],
+  })
+  writeFileSync(join(candidate, "unmerged.txt"), "not in the accepted artifact\n")
+  git(candidate, ["add", "unmerged.txt"])
+  git(candidate, ["commit", "-m", "test: external unmerged change"])
+  const nativeRemove = f.host.removeWorktree
+  const remove = spyOn(f.host, "removeWorktree").mockImplementation(async (workspace) => {
+    await nativeRemove(workspace)
+    if (workspace === retired || workspace === candidate)
+      throw new Error("Native removal response lost")
+  })
+  const verificationRef = (head: string) =>
+    `refs/lazers/verification/${Buffer.from(attempt.id).toString("hex")}/${head}`
+  const removals = (workspace: string) =>
+    f.store
+      .effects(plan.id)
+      .filter((e) => e.kind === "worktree-remove" && JSON.parse(e.payload).workspace === workspace)
+  await f.runtime.stop()
+  const { runtime } = reopenRuntime(f)
+  await runtime.tick()
+  await runtime.tick()
+  await runtime.tick()
+  expect(existsSync(candidate)).toBe(true)
+  expect(removals(candidate)[0]?.receipt).toContain("unmerged commits")
+  expect(remove.mock.calls.some(([path]) => path === candidate)).toBe(false)
+
+  git(candidate, ["reset", "--hard", artifact])
+  git(candidate, ["commit", "--amend", "-m", "test: external contained replacement"])
+  const liveHead = git(candidate, ["rev-parse", "HEAD"])
+  expect(liveHead).not.toBe(checkedHead)
+  expect(() => git(f.root, ["merge-base", "--is-ancestor", liveHead, artifact])).toThrow()
+  const checkedRef = verificationRef(checkedHead)
+  git(f.root, ["update-ref", checkedRef, artifact])
+  clock.offset += 61_000
+  await runtime.tick()
+  await runtime.tick()
+  expect(removals(candidate)[0]?.receipt).toContain("Could not retain integration source")
+  expect(remove.mock.calls.some(([path]) => path === candidate)).toBe(false)
+  expect(git(f.root, ["rev-parse", "--verify", checkedRef])).toBe(artifact)
+
+  git(f.root, ["update-ref", "-d", checkedRef, artifact])
+  clock.offset += 61_000
+  await runtime.tick()
+  await runtime.tick()
+  clock.offset += 61_000
+  await runtime.tick()
+  await runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("accepted")
+  expect(git(f.root, ["rev-parse", "--verify", checkedRef])).toBe(checkedHead)
+  for (const [workspace, head] of [
+    [candidate, liveHead],
+    [retired, retiredHead],
+  ] as const) {
+    const ref = verificationRef(head)
+    expect(existsSync(workspace)).toBe(false)
+    expect(git(f.root, ["rev-parse", "--verify", ref])).toBe(head)
+    expect(removals(workspace)).toHaveLength(1)
+    expect(removals(workspace)[0]?.state).toBe("completed")
+    expect(JSON.parse(removals(workspace)[0]!.receipt!).retainedHead).toEqual({ head, ref })
+  }
+  expect(readFileSync(unpublished, "utf8")).toBe("keep")
+  expect(removals(dirty)[0]?.receipt).toContain("dirty")
+
+  rmSync(unpublished)
+  await acceptIntegrationReview(f, { planID: plan.id, runtime })
+  await runtime.command(
+    {
+      requestID: "integrate-after-verification-retirement",
+      planID: plan.id,
+      action: "integrated",
+      artifact,
+      targetBranch: "main",
+      reason: "Merged reviewed artifact",
+    },
+    "owner",
+  )
+  await runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+  for (const workspace of [candidate, retired]) {
+    expect(removals(workspace)).toHaveLength(1)
+    expect(remove.mock.calls.filter(([path]) => path === workspace)).toHaveLength(1)
+  }
+})
+
 test("integrated cleanup removes a commit-bound check checkout after the worker checkout", async () => {
   const { f, plan, attempt, integrate } = await acceptedMergedFixture()
   const artifact = plan.artifact!
   const candidate = canonicalProjectWorktreePath(f.root, "commit-bound-check")
   await f.host.worktree({ directory: candidate, base: artifact })
+  git(candidate, ["commit", "--amend", "-m", "test: distinct checked commit"])
+  const checkedHead = git(candidate, ["rev-parse", "HEAD"])
   f.host.observeWorktreeActivity = async () => ({ state: "settled" })
   recordCleanupCandidate(f, attempt, artifact, candidate, {
+    checkedCommit: checkedHead,
     finalCommit: null,
     terminalEvent: null,
     terminalScore: null,
     selectedPaths: [],
   })
+  git(candidate, ["reset", "--hard", artifact])
 
   const removed: string[] = []
   const remove = f.host.removeWorktree
@@ -329,6 +441,13 @@ test("integrated cleanup removes a commit-bound check checkout after the worker 
 
   expect(removed).toContain(candidate)
   expect(await f.host.worktrees()).not.toContain(candidate)
+  expect(
+    git(f.root, [
+      "rev-parse",
+      "--verify",
+      `refs/lazers/verification/${Buffer.from(attempt.id).toString("hex")}/${checkedHead}`,
+    ]),
+  ).toBe(checkedHead)
   expect(f.store.plan(plan.id)?.state).toBe("integrated")
 })
 

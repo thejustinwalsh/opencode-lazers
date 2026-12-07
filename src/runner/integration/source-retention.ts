@@ -4,7 +4,7 @@ function sourceRef(integrationID: string, kind: "base" | "artifact"): string {
   return `refs/lazers/integration-sources/${integrationID}/${kind}`
 }
 
-async function retainCommit(directory: string, ref: string, commit: string): Promise<void> {
+export async function retainCommit(directory: string, ref: string, commit: string): Promise<void> {
   if (!isObjectID(commit)) throw new Error("Integration source retention requires full commit IDs")
   const resolved = await gitRun(directory, ["rev-parse", "--verify", `${commit}^{commit}`])
   if (resolved.code !== 0 || resolved.stdout !== commit)
@@ -15,6 +15,28 @@ async function retainCommit(directory: string, ref: string, commit: string): Pro
   const existing = await gitRun(directory, ["rev-parse", "--verify", `${ref}^{commit}`])
   if (existing.code !== 0 || existing.stdout !== commit)
     throw new Error(`Could not retain integration source ${commit}: ${retained.stderr}`)
+}
+
+async function retainVerificationHead(directory: string, handoffID: string, head: string) {
+  const ref = `refs/lazers/verification/${Buffer.from(handoffID).toString("hex")}/${head}`
+  await retainCommit(directory, ref, head)
+  return { head, ref }
+}
+
+/** Content containment does not keep the exact checked or live commit reachable. */
+export async function retainVerificationHeads(
+  directory: string,
+  handoffID: string,
+  {
+    head,
+    checkedCommit,
+    finalHead,
+  }: { head: string; checkedCommit?: string | null; finalHead?: string },
+) {
+  if (checkedCommit != null && checkedCommit !== head && checkedCommit !== finalHead)
+    await retainVerificationHead(directory, handoffID, checkedCommit)
+  // The removal receipt describes the live checkout, not the separate checked object.
+  if (head !== finalHead) return retainVerificationHead(directory, handoffID, head)
 }
 
 /** Keep the original attempt comparison's Git objects reachable through cleanup and GC. */

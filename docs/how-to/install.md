@@ -97,3 +97,19 @@ The task workflow uses your selected OpenCode model. Local inference does not ne
 Local dictation and Read Aloud live in **Settings → LAZERS**. They share the ruNNtime Omni model, which downloads about 1.6 GB on first use. Choose the model for System One decisions under **Projects → Decision model**.
 
 See [user controls](../reference/user-controls.md#local-inference) for feature switches and cache controls.
+
+## Optional copy-on-write worktrees
+
+Set `worktreeCopyOnWrite` in the LAZERS plugin options in the project's OpenCode configuration. The default is off. With `true`, LAZERS shares matching tracked files and seeds an ignored root `node_modules` when the primary checkout is clean and matches the requested commit. To choose different dependency or build directories, provide project-relative paths:
+
+```json
+{
+  "worktreeCopyOnWrite": { "caches": ["node_modules", "packages/web/node_modules"] }
+}
+```
+
+Choose caches that the project's tools can relocate. Cache seeding is not an atomic snapshot, and LAZERS does not validate the bytes of ignored caches against the requested commit. Keep the source cache directories quiescent while the worktree is created. If other processes may write to a cache during creation, omit that directory or set `"caches": []` to disable all cache seeding and keep sharing tracked files. External links and partially copied caches are skipped.
+
+A filesystem without clone support uses a normal Git checkout. Repositories with a post-checkout hook, a worktree start command, sparse checkout, submodules, or a custom worktree strategy keep their native checkout. Sharing runs after Git creates the checkout, so initial creation still needs space for one ordinary checkout. OpenCode records the returned directory in its native inventory. Worker sessions and non-forced cleanup use the same project worktree location with either setting. Turning sharing off keeps existing worktrees usable.
+
+LAZERS retires finished audit and verification checkouts while the task continues through delivery. A dirty checkout or active shell stays available. Open the task's history for the cleanup reason. If the OpenCode service cannot report detached shells, LAZERS preserves the checkout and retries. This maintenance runs independently of dispatch.

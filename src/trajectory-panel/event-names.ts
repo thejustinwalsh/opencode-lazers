@@ -233,6 +233,7 @@ export const runnerTransitions: Record<string, string> = {
   WORKER_STARTED: "Worker started",
   WORKER_STOPPED: "Worker stopped",
   WORKSPACE_SELECTED: "Workspace selected",
+  WORKTREE_CLEANUP_HELD: "Worktree cleanup held",
   WORKTREE_RECOVERY_RESUMED: "Worktree recovery resumed",
   WORKTREE_STARTUP_FAILURE_SETTLED_ABSENT: "Worktree startup failure settled",
   WORKTREES_RECONCILED: "Worktrees reconciled",

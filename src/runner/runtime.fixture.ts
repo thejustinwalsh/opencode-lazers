@@ -365,6 +365,7 @@ export function fixture(
         .split("\n")
         .filter((line) => line.startsWith("worktree "))
         .map((line) => line.slice(9)),
+    observeWorktreeActivity: async () => ({ state: "settled" }),
     removeWorktree: async (directory) => {
       git(root, ["worktree", "remove", directory])
     },

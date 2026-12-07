@@ -56,6 +56,7 @@ import {
 } from "./cleanup/native-project.ts"
 import { observeNativeWorktreeActivity } from "./cleanup/native-worktree-activity.ts"
 import { sameCanonicalProjectDirectory } from "./cleanup/canonical-ownership.ts"
+import { shareNewWorktree } from "./worktree-cow.ts"
 import { nativeShellWorkingDirectories } from "./cleanup/native-shell-directories.ts"
 
 export type NativeInboxEndpoint = NonNullable<Awaited<ReturnType<typeof Service.discover>>>
@@ -1159,7 +1160,28 @@ export function nativeHost(
         })
       }
       const exit = await Effect.runPromiseExit(operation)
-      if (Exit.isSuccess(exit)) return exit.value.directory
+      if (Exit.isSuccess(exit)) {
+        const directory = exit.value.directory
+        await shareNewWorktree(
+          repository.projectDirectory,
+          directory,
+          ctx.options?.worktreeCopyOnWrite,
+          async () => {
+            const client = await connectedClient()
+            const [projects, trees] = await Promise.all([
+              client.project?.list(),
+              Effect.runPromise(ctx.worktree.list({ projectID: create.projectID })),
+            ])
+            const project = projects?.find((entry) => entry.id === create.projectID)
+            return Boolean(
+              project &&
+              !project.commands?.start?.trim() &&
+              trees.some((tree) => tree.directory === directory && tree.strategy === "git"),
+            )
+          },
+        )
+        return directory
+      }
       const [reason] = exit.cause.reasons
       if (exit.cause.reasons.length === 1 && reason && Cause.isFailReason(reason)) {
         const evidence = nativeWorktreeFailureEvidence(reason.error)
