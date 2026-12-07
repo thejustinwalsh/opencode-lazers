@@ -10,6 +10,7 @@ import {
 } from "../runtime.fixture.ts"
 import { RunnerStore } from "../store.ts"
 import { taskHandoff } from "../task-handoff.ts"
+import { serveTestGitHubRemote } from "./test-github-remote.ts"
 import { git } from "../artifacts.ts"
 
 useRuntimeFixtureCleanup()
@@ -90,6 +91,7 @@ test("a partially enrolled reviewed parent waits, then wakes when its child targ
   const parentBranch = "feature/partial-parent"
   const childBranch = "feature/partial-child"
   git(f.root, ["remote", "add", "github", "https://github.com/example/lazers.git"])
+  serveTestGitHubRemote(f.root)
   git(f.root, ["branch", parentBranch, artifact])
   git(f.root, ["branch", childBranch, artifact])
   const parentTarget = await f.runtime.command(
@@ -253,6 +255,7 @@ test("an explicitly reviewed parent starts its child before remote integration a
   const targetBranch = "feature/reviewed-parent"
   const childBranch = "feature/reviewed-child"
   git(f.root, ["remote", "add", "github", "https://github.com/example/lazers.git"])
+  serveTestGitHubRemote(f.root)
   git(f.root, ["branch", targetBranch, parentArtifact])
   const integrationCandidate = git(f.root, [
     "commit-tree",
@@ -438,6 +441,7 @@ test("a child in a second plan dispatches from its open reviewed parent PR targe
   const parentBranch = "stack/parent"
   const childBranch = "stack/child"
   git(f.root, ["remote", "add", "github", "https://github.com/example/lazers.git"])
+  serveTestGitHubRemote(f.root)
   git(f.root, ["branch", parentBranch, artifact])
   git(f.root, ["branch", childBranch, artifact])
   const parentTarget = await f.runtime.command(

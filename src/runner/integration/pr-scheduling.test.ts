@@ -7,6 +7,7 @@ import {
   runPlan,
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
+import { serveTestGitHubRemote } from "./test-github-remote.ts"
 
 useRuntimeFixtureCleanup()
 
@@ -18,6 +19,7 @@ async function enrollTarget(
 ) {
   if (!git(f.root, ["remote"]).split("\n").includes("github"))
     git(f.root, ["remote", "add", "github", "https://github.com/example/project.git"])
+  serveTestGitHubRemote(f.root)
   const baseBranch = branch === "main" ? "trunk" : "main"
   git(f.root, ["branch", branch === "main" ? baseBranch : branch, f.base])
   return f.runtime.command(
