@@ -83,19 +83,22 @@ type NativeWorktreeCacheDependencies = {
   publish?: CachePublisher
 }
 
-async function safeCacheParent(directory: string, path: string) {
+async function cachePublicationTarget(directory: string, path: string) {
+  const parts = path.split("/")
   let parent = directory
-  for (const part of path.split("/").slice(0, -1)) {
-    parent = join(parent, part)
-    const existing = await lstat(parent).catch((error: NodeJS.ErrnoException) => {
+  if ((await realpath(parent)) !== parent) throw new Error("Unsafe cache parent")
+  for (const [index, part] of parts.slice(0, -1).entries()) {
+    const next = join(parent, part)
+    const existing = await lstat(next).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error
       return undefined
     })
-    if (!existing) await mkdir(parent)
-    else if (!existing.isDirectory()) throw new Error("Unsafe cache parent")
-    if ((await realpath(parent)) !== parent) throw new Error("Unsafe cache parent")
+    if (!existing) return { parent, target: next, suffix: parts.slice(index + 1) }
+    if (!existing.isDirectory() || (await realpath(next)) !== next)
+      throw new Error("Unsafe cache parent")
+    parent = next
   }
-  return parent
+  return { parent, target: join(directory, path), suffix: [] }
 }
 
 async function seedCachePath(
@@ -131,19 +134,16 @@ async function seedCachePath(
   const scratch = await mkdtemp(join(admin, "lazers-cache-"))
   const staged = join(scratch, "content")
   try {
-    await warmCacheDirectory(from, staged, from, cloneFile)
-    const parent = await safeCacheParent(directory, path)
+    const { parent, target: publishTarget, suffix } = await cachePublicationTarget(directory, path)
+    const stagedCache = join(staged, ...suffix)
+    if (suffix.length) await mkdir(dirname(stagedCache), { recursive: true })
+    await warmCacheDirectory(from, stagedCache, from, cloneFile)
+    if ((await realpath(parent)) !== parent) throw new Error("Unsafe cache parent")
     if ((await stat(parent)).dev !== (await stat(admin)).dev)
       throw new Error("Cache stage and destination are on different filesystems")
-    // A concurrent cache creator, including one that only made an empty directory, wins.
-    if (
-      await lstat(target).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error
-        return undefined
-      })
-    )
-      return
-    await publish(staged, target)
+    // Publish at the first missing component: unsupported rename or a concurrent creator
+    // must not leave partial parent directories behind.
+    await publish(staged, publishTarget)
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }

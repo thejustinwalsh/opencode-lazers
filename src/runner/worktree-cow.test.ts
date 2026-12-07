@@ -259,7 +259,7 @@ test("native no-start task cache seeds stage completely and keep concurrent dest
       expect(flags.every((mode) => mode & constants.COPYFILE_FICLONE_FORCE)).toBe(true)
     } else {
       await seedNativeWorktreeCaches(fixture.root, fixture.directory, config)
-      expect(await Bun.file(join(fixture.directory, "build/deps")).exists()).toBe(false)
+      expect(await readdir(fixture.directory)).not.toContain("build")
     }
 
     const failed = join(fixture.root + ".worktrees", "staging-failure")
@@ -273,7 +273,18 @@ test("native no-start task cache seeds stage completely and keep concurrent dest
       },
     })
     expect(stagedCopies).toBe(2)
-    expect(await Bun.file(join(failed, "build/deps")).exists()).toBe(false)
+    expect(await readdir(failed)).not.toContain("build")
+
+    let refusedPublication = false
+    await seedNativeWorktreeCaches(fixture.root, failed, config, {
+      cloneFile: copyForBehaviorTest,
+      publish: () => {
+        refusedPublication = true
+        throw new Error("injected no-replace capability failure")
+      },
+    })
+    expect(refusedPublication).toBe(true)
+    expect(await readdir(failed)).not.toContain("build")
 
     for (const [name, populated] of [
       ["concurrent-empty", false],
@@ -281,6 +292,7 @@ test("native no-start task cache seeds stage completely and keep concurrent dest
     ] as const) {
       const directory = join(fixture.root + ".worktrees", name)
       await $`git -C ${fixture.root} worktree add --detach -- ${directory} HEAD`.quiet()
+      await mkdir(join(directory, "build"))
       const target = join(directory, "build/deps")
       let publisherEntered = false
       await seedNativeWorktreeCaches(fixture.root, directory, config, {
