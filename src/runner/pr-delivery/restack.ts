@@ -20,10 +20,17 @@ import { IntegrationReviewStore } from "../integration-review/store.ts"
 import { canonicalProjectWorktreePath } from "../workspace-location.ts"
 import type { PrDeliveryObservation, PrDeliveryRow } from "./store.ts"
 
+export type RewriteSource = Pick<
+  PrDeliveryRow,
+  "remote" | "repository" | "branch" | "targetID" | "reviewedHead"
+> & {
+  pendingCommit?: string
+}
+
 export async function verifyRestackedChild(
   repository: TaskRepository,
   host: RunnerHost,
-  row: PrDeliveryRow,
+  row: RewriteSource,
   observation: PrDeliveryObservation,
   parent: string,
   signal: AbortSignal,
@@ -31,7 +38,7 @@ export async function verifyRestackedChild(
   const directory = repository.projectDirectory
   const { head, baseRevision } = observation
   if (
-    ![head, baseRevision, parent, row.reviewedHead].every(
+    ![head, baseRevision, parent, row.reviewedHead, row.pendingCommit ?? head].every(
       (id) => id && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id),
     )
   )
@@ -52,6 +59,9 @@ export async function verifyRestackedChild(
     throw new Error("The rewritten child has different files from the reviewed commit")
   for (const tip of [head, baseRevision!])
     await gitAsync(directory, ["merge-base", "--is-ancestor", parent, tip])
+  if (row.pendingCommit)
+    for (const tip of [head, baseRevision!])
+      await gitAsync(directory, ["merge-base", "--is-ancestor", tip, row.pendingCommit])
   const candidate = await combineArtifacts(directory, baseRevision!, [head])
   const review = new IntegrationReviewStore(repository).landedForTarget(row.targetID)
   if (!review) throw new Error("The integration target has no landed mechanical check plan")

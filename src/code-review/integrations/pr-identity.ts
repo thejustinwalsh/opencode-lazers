@@ -14,7 +14,7 @@ export function sameObservedPullRequest(
   const locator = `github:${owner}/${name}#${observed.number}`
   return (
     recorded.id === observed.id ||
-    (recorded.id.toLowerCase() === locator && observed.id.toLowerCase() !== locator)
+    (recorded.id.toLowerCase() === locator && !/^github:/i.test(observed.id))
   )
 }
 
