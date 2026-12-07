@@ -51,6 +51,7 @@ import { revalidateHeldAdoptionAfterNativeObservation } from "./cleanup/held-ado
 import { assignTaskPhase, releaseTaskPhase, taskPhase } from "./task-phase.ts"
 import { supersededReviewMaintenance } from "./cleanup/review-maintenance.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
+import { finalHandoffRef } from "./commit-handoff-finalize.ts"
 import { latestCommitHandoff } from "./commit-handoff-store.ts"
 import { retainIntegrationReviewHead } from "./integration/source-retention.ts"
 import { nativeSessionHasActivity } from "./host.ts"
@@ -300,6 +301,11 @@ export class WorktreeCleanup {
   ) {
     if (effect.kind === "integration-review-worktree") {
       await this.assertIntegrationReviewQuiescent(effect, allowCancelled)
+      const activity = await this.runtime.host.observeWorktreeActivity?.(workspace)
+      if (activity?.state !== "settled")
+        throw new LiveActivityBlockedError(
+          activity?.reason ?? "Native review checkout activity is unavailable",
+        )
       return true
     }
     if (effect.kind.startsWith("adoption-")) {
@@ -706,6 +712,172 @@ export class WorktreeCleanup {
     return false
   }
 
+  async retireFinishedCheckout(fence: number): Promise<number | undefined> {
+    const next = this.runtime.store.read((db) =>
+      db
+        .query<
+          {
+            kind: "review" | "verification"
+            id: string
+            planID: string
+            taskID: string | null
+            workspace: string
+            due: number
+          },
+          [string, number]
+        >(
+          `WITH candidates(kind,id,planID,taskID,workspace,updated) AS (
+            SELECT 'review',r.id,r.plan_id,r.task_id,r.workspace,r.updated_at
+            FROM runner_integration_reviews r WHERE r.project_directory=?1 AND r.state IN ('landed','superseded') AND r.workspace IS NOT NULL
+            AND EXISTS (SELECT 1 FROM runner_effects creation WHERE creation.plan_id=r.plan_id
+              AND creation.kind='integration-review-worktree' AND creation.state='completed'
+              AND json_extract(creation.payload,'$.reviewID')=r.id AND json_extract(creation.receipt,'$.workspace')=r.workspace)
+            UNION ALL
+            SELECT 'verification',h.handoff_id,a.plan_id,a.task_id,h.checked_workspace,h.updated_at
+            FROM runner_attempts a JOIN runner_commit_handoffs h ON h.attempt_id=a.id
+            WHERE a.project_directory=?1 AND a.state='accepted' AND h.checked_workspace IS NOT NULL
+              AND a.artifact IS NOT NULL AND h.final_commit=a.artifact
+            UNION ALL
+            SELECT 'verification',h.handoff_id,a.plan_id,a.task_id,paths.value,h.updated_at
+            FROM runner_attempts a JOIN runner_commit_handoffs h ON h.attempt_id=a.id, json_each(h.retired_workspaces) paths
+            WHERE a.project_directory=?1 AND paths.type='text' AND paths.value IS NOT h.checked_workspace
+          )
+          SELECT c.*,coalesce(json_extract(e.receipt,'$.retryCheckedAt') + ?2,0) AS due
+          FROM candidates c JOIN runner_plans p ON p.id=c.planID
+          LEFT JOIN runner_effects e ON e.plan_id=c.planID AND e.kind='worktree-remove'
+            AND json_extract(e.payload,'$.workspace')=c.workspace AND e.state<>'failed'
+          WHERE p.state NOT IN ('cleaning','cleanup-blocked','cancelled') AND (e.id IS NULL OR e.state<>'completed')
+            AND (c.kind='review' OR (
+              NOT EXISTS (SELECT 1 FROM runner_attempts a WHERE a.project_directory=?1
+                AND a.workspace=c.workspace AND a.state IN ('preparing','running','verifying'))
+              AND NOT EXISTS (SELECT 1 FROM runner_commit_handoffs other JOIN runner_attempts a ON a.id=other.attempt_id
+                WHERE a.project_directory=?1 AND other.checked_workspace=c.workspace AND a.state IN ('preparing','running','verifying'))))
+          ORDER BY due,c.updated,c.id LIMIT 1`,
+        )
+        .get(this.runtime.directory, WORKTREE_CLEANUP_FALLBACK_MS),
+    )
+    if (!next) return
+    const delay = next.due - this.runtime.now()
+    if (delay > 0) return delay
+    const plan = this.runtime.store.plan(next.planID)
+    if (!plan) return
+    const reviews = new IntegrationReviewStore(this.runtime.store.repository)
+    const current = () => {
+      if (next.kind === "verification")
+        return Boolean(
+          this.runtime.store.read((db) =>
+            db
+              .query(
+                `SELECT 1 FROM runner_commit_handoffs h JOIN runner_attempts a ON a.id=h.attempt_id
+          WHERE h.handoff_id=?1 AND a.plan_id=?2 AND a.project_directory=?3
+            AND ((h.checked_workspace=?4 AND a.state='accepted' AND h.final_commit=a.artifact)
+              OR (h.checked_workspace IS NOT ?4 AND EXISTS (SELECT 1 FROM json_each(h.retired_workspaces) WHERE value=?4)))
+            AND NOT EXISTS (SELECT 1 FROM runner_attempts busy WHERE busy.workspace=?4 AND busy.state IN ('preparing','running','verifying'))
+            AND NOT EXISTS (SELECT 1 FROM runner_commit_handoffs other JOIN runner_attempts active ON active.id=other.attempt_id
+              WHERE other.checked_workspace=?4 AND active.state IN ('preparing','running','verifying'))`,
+              )
+              .get(next.id, plan.id, this.runtime.directory, next.workspace),
+          ),
+        )
+      const review = reviews.get(next.id)
+      return Boolean(
+        review &&
+        review.workspace === next.workspace &&
+        (review.state === "landed" || review.state === "superseded"),
+      )
+    }
+    if (!current()) return WORKTREE_CLEANUP_FALLBACK_MS
+    const previous =
+      this.runtime.store.read((db) =>
+        db
+          .query<EffectRow, [string, string]>(
+            "SELECT * FROM runner_effects WHERE plan_id=? AND kind='worktree-remove' AND state<>'failed' AND json_extract(payload,'$.workspace')=? LIMIT 1",
+          )
+          .get(plan.id, next.workspace),
+      ) ?? undefined
+    if (previous?.state === "completed") return 0
+    const effect =
+      previous ??
+      this.runtime.effect(
+        plan.id,
+        next.taskID,
+        null,
+        "worktree-remove",
+        { workspace: next.workspace },
+        fence,
+      )
+    const run: WorktreeCleanupRun = {
+      plan,
+      fence,
+      mode: "integration",
+      workspace: next.workspace,
+      effect,
+      previous,
+      cleanupCurrent: current,
+      removalStarted: false,
+      retryFacts: undefined,
+      source: undefined,
+      facts: this.cleanupFacts(plan.id),
+    }
+    try {
+      if (this.isCanonicalOrPlanHome(plan.id, next.workspace))
+        throw new Error("Review checkout is also the project or plan home; preserve it")
+      if (next.kind === "review") await this.removeOwnedWorktree(run)
+      else {
+        await this.removeVerificationCheckout(
+          plan,
+          next.workspace,
+          current,
+          async () => {
+            const head = await gitAsync(next.workspace, ["rev-parse", "HEAD"])
+            const accepted = this.runtime.store.read((db) =>
+              db
+                .query<{ final_commit: string }, [string, string, string]>(
+                  "SELECT h.final_commit FROM runner_commit_handoffs h JOIN runner_attempts a ON a.id=h.attempt_id WHERE h.handoff_id=? AND h.checked_workspace=? AND h.checked_commit=? AND h.final_commit=a.artifact AND a.state='accepted'",
+                )
+                .get(next.id, next.workspace, head),
+            )
+            if (
+              accepted &&
+              (await gitAsync(next.workspace, [
+                "rev-parse",
+                "--verify",
+                finalHandoffRef(next.id),
+              ]).catch(() => undefined)) === accepted.final_commit
+            )
+              return head
+            await this.assertHeadMerged(plan.id, next.workspace, head).catch(async (error) => {
+              if (
+                !plan.artifact ||
+                (await headContained(next.workspace, head, plan.artifact)).status !== "contained"
+              )
+                throw error
+            })
+            return head
+          },
+          () => this.beginCleanup(run),
+        )
+        if (current()) {
+          this.beginCleanup(run)
+          await this.confirmWorktreeRemoved(run, resolve(next.workspace))
+        }
+      }
+    } catch (error) {
+      const reason = await this.recordCleanupFailure(run, error)
+      const prior = previous?.receipt ? JSON.parse(previous.receipt) : null
+      if (reason && (prior?.lastObservation?.error ?? prior?.error) !== reason)
+        for (const taskID of next.taskID
+          ? [next.taskID]
+          : this.runtime.store.nodes(plan.id).map((node) => node.task_id)) {
+          this.runtime.store.record(plan.id, taskID, "WORKTREE_CLEANUP_HELD", {
+            workspace: next.workspace,
+            reason,
+          })
+        }
+    }
+    return 0
+  }
+
   async cleanupWorktrees(
     plan: PlanRow,
     fence: number,
@@ -992,87 +1164,7 @@ export class WorktreeCleanup {
         ]
         for (const candidate of candidates) {
           try {
-            let afterEffectRowID = 0
-            for (;;) {
-              const effects = this.runtime.store.read((db) =>
-                db
-                  .query<EffectRow & { cleanup_rowid: number }, [string, number, string, number]>(
-                    `SELECT e.rowid AS cleanup_rowid,e.id,e.plan_id,e.task_id,e.attempt_id,
-                        e.kind,e.state,e.payload,e.receipt,e.fence
-                 FROM runner_effects e
-                 WHERE e.plan_id=? AND e.rowid>? AND
-                   (e.kind LIKE 'verify:%' OR e.kind='mechanical-fix') AND
-                   json_extract(e.payload,'$.workspace')=?
-                 ORDER BY e.rowid LIMIT ?`,
-                  )
-                  .all(plan.id, afterEffectRowID, candidate, pageSize),
-              )
-              for (const effect of effects) {
-                afterEffectRowID = effect.cleanup_rowid
-                const activity = this.runtime.checkEffectActivity(effect)
-                const problem = activity ? checkSettlementProblem(activity) : undefined
-                if (problem)
-                  throw new LiveActivityBlockedError(
-                    `Commit-bound candidate check is not settled; preserve it: ${problem}`,
-                  )
-              }
-              if (effects.length < pageSize) break
-            }
-            const listed = await this.runtime.timed("cleanup:host.worktrees", () =>
-              this.runtime.host.worktrees(),
-            )
-            const nativeListed = listed.some((entry) => resolve(entry) === resolve(candidate))
-            if (!nativeListed && !existsSync(candidate)) continue
-            const observe = this.runtime.host.observeWorktreeActivity
-            if (!observe)
-              throw new LiveActivityBlockedError(
-                "Native worktree activity observation is unavailable; preserve the candidate",
-              )
-            let activity = await this.runtime.timed("cleanup:observeCommitHandoffWorktree", () =>
-              observe.call(this.runtime.host, candidate),
-            )
-            if (activity.state === "unsettled")
-              throw new LiveActivityBlockedError(
-                `Commit-bound candidate has native activity; preserve it: ${activity.reason}`,
-              )
-            if (existsSync(candidate)) {
-              const status = await gitAsync(candidate, [
-                "status",
-                "--porcelain",
-                "--untracked-files=all",
-              ])
-              if (status)
-                throw new LiveActivityBlockedError(
-                  `Commit-bound candidate checkout is dirty; preserve it: ${status.slice(0, 1000)}`,
-                )
-            }
-            if (!cleanupCurrent()) break
-            // Re-observe immediately before removal: a shell can start after the first read.
-            activity = await this.runtime.timed("cleanup:observeCommitHandoffWorktree", () =>
-              observe.call(this.runtime.host, candidate),
-            )
-            if (activity.state === "unsettled")
-              throw new LiveActivityBlockedError(
-                `Commit-bound candidate has native activity; preserve it: ${activity.reason}`,
-              )
-            if (nativeListed)
-              await this.runtime.timed("cleanup:removeCommitHandoffWorktree", () =>
-                this.runtime.host.removeWorktree(candidate),
-              )
-            else if (this.runtime.host.retireWorktreeLocation) {
-              const retiredState = await this.runtime.timed(
-                "cleanup:retireCommitHandoffWorktree",
-                () => this.runtime.host.retireWorktreeLocation!(candidate),
-              )
-              if (
-                retiredState === "active-session" ||
-                retiredState === "current-location" ||
-                retiredState === "unavailable"
-              )
-                throw new LiveActivityBlockedError(
-                  `Commit-bound candidate location could not be retired (${retiredState}); preserve it`,
-                )
-            }
+            await this.removeVerificationCheckout(plan, candidate, cleanupCurrent)
           } catch (error) {
             blockers.set(candidate, errorText(error))
           }
@@ -1081,6 +1173,107 @@ export class WorktreeCleanup {
       if (handoffs.length < pageSize) break
     }
     return blockers
+  }
+
+  private async removeVerificationCheckout(
+    plan: PlanRow,
+    candidate: string,
+    cleanupCurrent: () => boolean,
+    checkHead?: () => Promise<string>,
+    beginRemoval?: () => void,
+  ) {
+    const pageSize = 100
+    let afterEffectRowID = 0
+    for (;;) {
+      const effects = this.runtime.store.read((db) =>
+        db
+          .query<EffectRow & { cleanup_rowid: number }, [string, number, string, number]>(
+            `SELECT e.rowid AS cleanup_rowid,e.id,e.plan_id,e.task_id,e.attempt_id,
+                        e.kind,e.state,e.payload,e.receipt,e.fence
+                 FROM runner_effects e
+                 WHERE e.plan_id=? AND e.rowid>? AND
+                   (e.kind LIKE 'verify:%' OR e.kind='mechanical-fix') AND
+                   json_extract(e.payload,'$.workspace')=?
+                 ORDER BY e.rowid LIMIT ?`,
+          )
+          .all(plan.id, afterEffectRowID, candidate, pageSize),
+      )
+      for (const effect of effects) {
+        afterEffectRowID = effect.cleanup_rowid
+        const activity = this.runtime.checkEffectActivity(effect)
+        const problem = activity ? checkSettlementProblem(activity) : undefined
+        if (problem)
+          throw new LiveActivityBlockedError(
+            `Commit-bound candidate check is not settled; preserve it: ${problem}`,
+          )
+      }
+      if (effects.length < pageSize) break
+    }
+    const listed = await this.runtime.timed("cleanup:host.worktrees", () =>
+      this.runtime.host.worktrees(),
+    )
+    const nativeListed = listed.some((entry) => resolve(entry) === resolve(candidate))
+    if (!nativeListed && !existsSync(candidate)) {
+      if ((await this.gitWorktreePaths()).includes(resolve(candidate)))
+        throw new Error("Verification checkout still has a Git registration")
+      return
+    }
+    if (!nativeListed && existsSync(candidate))
+      throw new LiveActivityBlockedError(
+        "Verification checkout still exists outside the native inventory; preserve it",
+      )
+    const observe = this.runtime.host.observeWorktreeActivity
+    if (!observe)
+      throw new LiveActivityBlockedError(
+        "Native worktree activity observation is unavailable; preserve the candidate",
+      )
+    let activity = await this.runtime.timed("cleanup:observeCommitHandoffWorktree", () =>
+      observe.call(this.runtime.host, candidate),
+    )
+    if (activity.state === "unsettled")
+      throw new LiveActivityBlockedError(
+        `Commit-bound candidate has native activity; preserve it: ${activity.reason}`,
+      )
+    if (existsSync(candidate)) {
+      const status = await gitAsync(candidate, ["status", "--porcelain", "--untracked-files=all"])
+      if (status)
+        throw new LiveActivityBlockedError(
+          `Commit-bound candidate checkout is dirty; preserve it: ${status.slice(0, 1000)}`,
+        )
+    }
+    if (!cleanupCurrent()) return
+    const removableHead = nativeListed && checkHead ? await checkHead() : undefined
+    // Re-observe immediately before removal: a shell can start after the first read.
+    activity = await this.runtime.timed("cleanup:observeCommitHandoffWorktree", () =>
+      observe.call(this.runtime.host, candidate),
+    )
+    if (activity.state === "unsettled")
+      throw new LiveActivityBlockedError(
+        `Commit-bound candidate has native activity; preserve it: ${activity.reason}`,
+      )
+    if (removableHead && removableHead !== (await gitAsync(candidate, ["rev-parse", "HEAD"])))
+      throw new LiveActivityBlockedError(
+        "Verification checkout HEAD changed during cleanup; preserve it",
+      )
+    if (!cleanupCurrent()) return
+    if (nativeListed) beginRemoval?.()
+    if (nativeListed)
+      await this.runtime.timed("cleanup:removeCommitHandoffWorktree", () =>
+        this.runtime.host.removeWorktree(candidate),
+      )
+    else if (this.runtime.host.retireWorktreeLocation) {
+      const retiredState = await this.runtime.timed("cleanup:retireCommitHandoffWorktree", () =>
+        this.runtime.host.retireWorktreeLocation!(candidate),
+      )
+      if (
+        retiredState === "active-session" ||
+        retiredState === "current-location" ||
+        retiredState === "unavailable"
+      )
+        throw new LiveActivityBlockedError(
+          `Commit-bound candidate location could not be retired (${retiredState}); preserve it`,
+        )
+    }
   }
 
   /** Clean, merged, quiescent and still registered: the proofs a registered directory needs. */

@@ -946,6 +946,47 @@ test("fixes stay proven across a rerun-only round, and the fixed commit releases
   expect(git(dependent!.workspace, ["merge-base", "--is-ancestor", finalCommit, "HEAD"])).toBe("")
 })
 
+test("a superseded review retires while the plan stays accepted and retries a held checkout after restart", async () => {
+  let now = Date.now()
+  const { f, plan } = await mergedCandidate({ now: () => now })
+  const old = await stage(f, plan.id)
+  const { workspace } = await old.round("start")
+  const original = workspace!
+  const draft = join(original, "unfinished.txt")
+  writeFileSync(draft, "retain this work")
+  const next = await stage(f, plan.id, { candidate: commit(f.root, "next.txt", "Next candidate") })
+  await f.runtime.tick()
+  expect(existsSync(draft)).toBe(true)
+  expect(
+    f.store
+      .effects(plan.id)
+      .find((e) => e.kind === "worktree-remove" && JSON.parse(e.payload).workspace === original)
+      ?.receipt,
+  ).toContain("dirty")
+  rmSync(draft)
+  await f.runtime.stop()
+  const { runtime } = reopenRuntime(f)
+  now += WORKTREE_CLEANUP_FALLBACK_MS + 1
+  f.host.observeWorktreeActivity = async () => ({
+    state: "unsettled",
+    reason: "detached shell running",
+  })
+  await runtime.tick()
+  expect(existsSync(original)).toBe(true)
+  expect(
+    f.store
+      .effects(plan.id)
+      .find((e) => e.kind === "worktree-remove" && JSON.parse(e.payload).workspace === original)
+      ?.receipt,
+  ).toContain("detached shell running")
+  f.host.observeWorktreeActivity = async () => ({ state: "settled" })
+  now += WORKTREE_CLEANUP_FALLBACK_MS + 1
+  await runtime.tick()
+  expect(existsSync(original)).toBe(false)
+  expect(f.store.plan(plan.id)?.state).toBe("accepted")
+  expect(next.current().state).toBe("staged")
+})
+
 test("a rejected and a superseded review release their worktrees when another candidate lands", async () => {
   const { f, plan } = await mergedCandidate()
   const rejected = await stage(f, plan.id)

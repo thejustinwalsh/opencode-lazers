@@ -2114,6 +2114,10 @@ export class TaskRuntime {
         })
         if (heartbeatFailed) throw heartbeatError
       }
+      const checkoutCleanupDelay = await sectionAsync("tick:retireFinishedCheckout", () =>
+        this.worktreeCleanup.retireFinishedCheckout(fence),
+      )
+      if (checkoutCleanupDelay !== undefined) this.wakeScheduler?.(checkoutCleanupDelay)
       // Stale failed or held work is handed to an Architect as one bundle, then delivered below.
       await sectionAsync("tick:recoveryBundle", async () => {
         // Each step stands alone: one that fails is recorded and the rest still run.

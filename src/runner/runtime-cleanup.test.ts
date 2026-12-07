@@ -305,6 +305,29 @@ test("integrated cleanup removes historical graph candidates from their own sett
   ).toEqual(checksBefore)
 })
 
+test("an accepted verification releases its clean candidate before plan integration and keeps unpublished edits", async () => {
+  const { f, plan, attempt } = await acceptedMergedFixture()
+  const candidate = canonicalProjectWorktreePath(f.root, "finished-check")
+  const retired = canonicalProjectWorktreePath(f.root, "replaced-check")
+  await f.host.worktree({ directory: candidate, base: plan.artifact! })
+  await f.host.worktree({ directory: retired, base: plan.artifact! })
+  writeFileSync(join(retired, "unpublished"), "keep")
+  recordCleanupCandidate(f, attempt, plan.artifact!, candidate, { retiredWorkspaces: [retired] })
+  await f.runtime.stop()
+  const { runtime } = reopenRuntime(f)
+  await runtime.tick()
+  await runtime.tick()
+  expect(existsSync(candidate)).toBe(false)
+  expect(existsSync(join(retired, "unpublished"))).toBe(true)
+  expect(f.store.plan(plan.id)?.state).toBe("accepted")
+  expect(
+    f.store
+      .effects(plan.id)
+      .find((e) => e.kind === "worktree-remove" && JSON.parse(e.payload).workspace === retired)
+      ?.receipt,
+  ).toContain("dirty")
+})
+
 test("integrated cleanup removes a commit-bound check checkout after the worker checkout", async () => {
   const { f, plan, attempt, integrate } = await acceptedMergedFixture()
   const artifact = plan.artifact!
