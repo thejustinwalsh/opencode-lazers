@@ -143,7 +143,6 @@ async function shareNativeCheckout(source: string, directory: string, caches: st
       return
     }
     await shareCheckout(source, directory, temporary)
-    // Caches can depend on any tracked input. Seed only a clean source at the exact starting ref.
     if (
       caches.length &&
       (await git(source, ["rev-parse", "HEAD"])) ===
@@ -168,7 +167,16 @@ async function shareNativeCheckout(source: string, directory: string, caches: st
         const cache = join(scratch, "content")
         try {
           await warmDirectory(from, cache, from)
-          if ((await realpath(dirname(target))) === dirname(target)) await rename(cache, target)
+          let parent = directory
+          for (const part of path.split("/").slice(0, -1)) {
+            parent = join(parent, part)
+            const existing = await lstat(parent).catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== "ENOENT") throw error
+            })
+            if (!existing) await mkdir(parent)
+            else if (!existing.isDirectory()) throw new Error("Unsafe cache parent")
+          }
+          if ((await realpath(parent)) === parent) await rename(cache, target)
         } catch {
           continue
         }

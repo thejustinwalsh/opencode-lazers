@@ -11,13 +11,13 @@ import { withNativeServer } from "./native-server.fixture.ts"
 
 test("native copy-on-write checkout survives a restart", async () => {
   const config = {
-    worktreeCopyOnWrite: { caches: ["deps"] },
+    worktreeCopyOnWrite: { caches: ["build/deps"] },
     async setup(root: string) {
-      await writeFile(join(root, ".gitignore"), "deps/\n")
+      await writeFile(join(root, ".gitignore"), "build/\n")
       await $`git -C ${root} add .gitignore`.quiet()
       await $`git -C ${root} commit -qm "test: ignore the dependency cache"`.quiet()
-      await mkdir(join(root, "deps"))
-      await writeFile(join(root, "deps", "value"), "cached")
+      await mkdir(join(root, "build/deps"), { recursive: true })
+      await writeFile(join(root, "build/deps", "value"), "cached")
     },
   }
   await withNativeServer(
@@ -66,9 +66,9 @@ test("native copy-on-write checkout survives a restart", async () => {
       const contents = await readFile(source, "utf8")
       expect(await readFile(join(tree, "README.md"), "utf8")).toBe(contents)
       if (supportsClone) {
-        expect(await readFile(join(tree, "deps", "value"), "utf8")).toBe("cached")
-        await writeFile(join(tree, "deps", "value"), "worker")
-        expect(await readFile(join(root, "deps", "value"), "utf8")).toBe("cached")
+        expect(await readFile(join(tree, "build/deps", "value"), "utf8")).toBe("cached")
+        await writeFile(join(tree, "build/deps", "value"), "worker")
+        expect(await readFile(join(root, "build/deps", "value"), "utf8")).toBe("cached")
       }
       await writeFile(join(tree, "README.md"), "worker edit")
       expect(await readFile(source, "utf8")).toBe(contents)
@@ -82,7 +82,7 @@ test("native copy-on-write checkout survives a restart", async () => {
       await writeFile(source, "uncommitted local edit")
       const retry = await create()
       expect(await readFile(join(retry, "README.md"), "utf8")).toBe(contents)
-      expect(await Bun.file(join(retry, "deps", "value")).exists()).toBe(false)
+      expect(await Bun.file(join(retry, "build/deps", "value")).exists()).toBe(false)
       await client.worktree.remove({ projectID: project.id, directory: retry, force: false })
       await writeFile(source, contents)
       if (supportsClone) await unlink(join(fixture.state, "clone-probe"))
