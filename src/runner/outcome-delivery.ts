@@ -672,11 +672,11 @@ export class OutcomeDelivery {
         )
           includedAcceptanceAttempts.add(payload.attemptID)
       }
-      const handoffRows = summary.filter(
-        (row) =>
-          pendingPlans.has(row.plan_id) ||
-          this.runtime.store.plan(row.plan_id)?.owner === sessionID,
-      )
+      const handoffRows = summary.filter((row) => {
+        if (pendingPlans.has(row.plan_id)) return true
+        if (this.runtime.store.plan(row.plan_id)?.owner === sessionID) return true
+        return this.reviewDecisionBound(row, sessionID)
+      })
       const handoffs = [...pendingPlanGroups(handoffRows)]
         .map((group) =>
           taskHandoffBrief(this.runtime.store, group[0]!.plan_id, group.flatMap(outcomeTaskIDs), {

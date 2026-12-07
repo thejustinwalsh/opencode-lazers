@@ -3,11 +3,14 @@ import { expect, test } from "bun:test"
 import { retireOutboxLifecycle } from "./retire-gates.ts"
 import {
   architectBacklog,
+  acceptIntegrationReview,
+  acceptPlan,
   countArchitectContact,
   deliverPendingOutcomes,
   drive,
   fixture,
   handOverPlan,
+  includeArtifact,
   outboxStates,
   prepareIdleArchitect,
   reopenRuntime,
@@ -512,6 +515,47 @@ test("queued outcomes follow an archived Architect to its replacement as one not
   expect(f.store.outboxForDelivery()).toEqual([])
   const rows = f.store.detail(f.receipt.planID).delivery as { session_id: string }[]
   expect(rows.every((row) => row.session_id === owner)).toBe(true)
+})
+
+test("an unread bound review handoff survives owner movement and runtime restart", async () => {
+  const f = fixture({ commit: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  const { plan } = await acceptPlan(f, f.receipt.planID)
+  includeArtifact(f, plan.artifact!)
+  f.auditor.report = (report) => ({
+    ...report,
+    findings: [
+      {
+        id: "bound-finding",
+        severity: "medium",
+        summary: "The bound review finding was recorded.",
+        disposition: "fixed",
+      },
+    ],
+  })
+  const backlog = architectBacklog(f, 1)
+  const review = await acceptIntegrationReview(f, { planID: plan.id, taskID: f.tasks[0]!.id })
+  f.sessions.set("successor", { ...f.sessions.get("owner")!, id: "successor", messages: [] })
+  f.store.atomic((db) =>
+    db.query("UPDATE runner_plans SET owner=? WHERE id=?").run("successor", plan.id),
+  )
+  f.sessions.get("owner")!.busy = true
+
+  const restarted = reopenRuntime(f)
+  expect(await deliverPendingOutcomes(restarted)).toBe(false)
+  const first = f.notifications.find(
+    (notice) => notice.sessionID === "owner" && notice.text.includes(review.id),
+  )
+  expect(first?.text).toContain("The bound review finding was recorded.")
+  expect(f.inbox.get("owner")).toHaveLength(1)
+
+  backlog.emit(backlog.ids[0]!, { status: "blocked", reason: "An unrelated plan needs attention." })
+  expect(await deliverPendingOutcomes(restarted)).toBe(false)
+  expect(f.inbox.get("owner")).toHaveLength(1)
+  const replacement = f.notifications.filter((notice) => notice.sessionID === "owner").at(-1)
+  expect(replacement?.text).toContain(review.id)
+  expect(replacement?.text).toContain("The bound review finding was recorded.")
+  expect(replacement?.text).toContain("An unrelated plan needs attention.")
+  expect(f.events.filter((event) => event.startsWith("cancel:"))).toHaveLength(2)
 })
 
 test("an interrupted worker resumes without an Architect command", async () => {
