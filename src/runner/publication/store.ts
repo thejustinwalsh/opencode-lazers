@@ -328,6 +328,27 @@ export class PublicationStore {
     })
   }
 
+  renewForPublish(
+    owner: string,
+    id: string,
+    reviewedCommit: string,
+    now: number,
+    leaseMs: number,
+  ): PublicationRow | undefined {
+    return this.repository.atomic((db) => {
+      const renewed = db
+        .query(
+          `UPDATE runner_publications
+           SET lease_expires_at=?,updated_at=?
+           WHERE id=? AND project_directory=? AND state='publishing' AND lease_owner=?
+             AND reviewed_commit=? AND lease_expires_at>?`,
+        )
+        .run(now + leaseMs, now, id, this.repository.projectDirectory, owner, reviewedCommit, now)
+      if (renewed.changes !== 1) return undefined
+      return rowIn(db, id)
+    })
+  }
+
   markPublished(owner: string, id: string, result: PublicationResult, now = Date.now()): boolean {
     return this.repository.atomic((db) => {
       const row = rowIn(db, id)

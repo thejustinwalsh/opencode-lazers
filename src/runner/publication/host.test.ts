@@ -86,14 +86,15 @@ function fakeHost(
       }
     }
     if (executable === "git" && args[0] === "push") {
+      const next = args.at(-1)?.split(":")[0] ?? commit
       if (options.pushCode && options.pushCode !== 0) {
-        remoteHead = commit
+        remoteHead = next
         return { code: options.pushCode, stdout: "", stderr: "connection lost" }
       }
-      remoteHead = commit
+      remoteHead = next
       list = list.map((item) =>
         item && typeof item === "object"
-          ? { ...(item as Record<string, unknown>), headRefOid: commit }
+          ? { ...(item as Record<string, unknown>), headRefOid: next }
           : item,
       )
       return { code: 0, stdout: "", stderr: "" }
@@ -172,6 +173,37 @@ test("accepts a reviewed remote head after a previous-head acknowledgement loss"
   )
   expect(result.remoteHead).toBe(commit)
   expect(fake.calls.some((call) => call[0] === "git" && call[1] === "push")).toBe(false)
+})
+
+test("publishes a descendant from the verified rewritten tip without replacing its bound PR", async () => {
+  const rewrittenHead = "b".repeat(40)
+  const descendant = "d".repeat(40)
+  const fake = fakeHost({
+    remoteHead: rewrittenHead,
+    list: [pullRequest({ headRefOid: rewrittenHead })],
+  })
+  const result = await publishReviewedCommit(
+    {
+      ...input,
+      reviewedCommit: descendant,
+      expectedRemoteHead: rewrittenHead,
+      boundPullRequest: {
+        id: "PR_kwDO123",
+        number: 12,
+        url: "https://github.com/acme/widget/pull/12",
+      },
+    },
+    fake.command,
+  )
+  expect(result.pullRequest).toMatchObject({
+    id: "PR_kwDO123",
+    number: 12,
+    url: "https://github.com/acme/widget/pull/12",
+    headRefOid: descendant,
+  })
+  const push = fake.calls.find((call) => call[0] === "git" && call[1] === "push")!
+  expect(push).toContain(`--force-with-lease=refs/heads/feat/widget:${rewrittenHead}`)
+  expect(push).not.toContain("--force")
 })
 
 test("refuses a remote branch that moved after review", async () => {
@@ -280,6 +312,7 @@ const localScenarios = [
   "new branch",
   "rollback of advanced tip",
   "rollback of expected tip",
+  "late divergent movement",
 ] as const
 
 async function publishThroughLocalRemote(scenario: (typeof localScenarios)[number]) {
@@ -303,6 +336,14 @@ async function publishThroughLocalRemote(scenario: (typeof localScenarios)[numbe
     await writeFile(join(checkout, "README.md"), "reviewed\n")
     await realGit(checkout, ["commit", "-am", "feat: widget"])
     const reviewed = (await realGit(checkout, ["rev-parse", "HEAD"])).stdout
+    let diverged: string | undefined
+    if (scenario === "late divergent movement") {
+      await realGit(checkout, ["checkout", "-b", "concurrent", "main"])
+      await writeFile(join(checkout, "README.md"), "concurrent change\n")
+      await realGit(checkout, ["commit", "-am", "feat: concurrent branch movement"])
+      diverged = (await realGit(checkout, ["rev-parse", "HEAD"])).stdout
+      await realGit(checkout, ["checkout", "feat/widget"])
+    }
     await realGit(checkout, ["remote", "add", "github", "https://github.com/acme/widget.git"])
     await realGit(checkout, [
       "remote",
@@ -337,8 +378,13 @@ async function publishThroughLocalRemote(scenario: (typeof localScenarios)[numbe
         const separator = rewritten.indexOf("--")
         rewritten[separator + 1] = bare
         if (rollback) {
+          const movedTo = diverged ?? base
+          if (diverged)
+            expect(
+              (await realGit(checkout, ["push", bare, `${diverged}:refs/heads/concurrent`])).code,
+            ).toBe(0)
           expect(
-            (await realGit(bare, ["update-ref", "refs/heads/feat/widget", base, advanced])).code,
+            (await realGit(bare, ["update-ref", "refs/heads/feat/widget", movedTo, advanced])).code,
           ).toBe(0)
         }
       }
@@ -352,7 +398,7 @@ async function publishThroughLocalRemote(scenario: (typeof localScenarios)[numbe
         directory: checkout,
         reviewedCommit: reviewed,
         ...(rollback && {
-          expectedRemoteHead: scenario === "rollback of expected tip" ? advanced : base,
+          expectedRemoteHead: scenario === "rollback of advanced tip" ? base : advanced,
           boundPullRequest: pullRequest(),
         }),
       },
@@ -365,9 +411,12 @@ async function publishThroughLocalRemote(scenario: (typeof localScenarios)[numbe
     } else {
       expect((await publish).pullRequest.headRefOid).toBe(reviewed)
     }
-    expect(
-      (await realGit(checkout, ["ls-remote", bare, "refs/heads/feat/widget"])).stdout,
-    ).toContain(rollback ? base : reviewed)
+    const remoteAfterPush = (
+      await realGit(checkout, ["ls-remote", bare, "refs/heads/feat/widget"])
+    ).stdout.split(/\s+/)[0]
+    expect(remoteAfterPush).toBe(
+      scenario === "late divergent movement" ? diverged : rollback ? base : reviewed,
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }

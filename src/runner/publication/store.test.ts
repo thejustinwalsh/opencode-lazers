@@ -4,6 +4,13 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { TaskRepository } from "../../storage.ts"
 import {
+  installPrDelivery,
+  PrDeliveryStore,
+  publicationRewriteParent,
+  type PrDeliveryObservation,
+} from "../pr-delivery/store.ts"
+import { PrDeliveryService } from "../pr-delivery/service.ts"
+import {
   installPublication,
   PublicationStore,
   readPublicationIn,
@@ -294,6 +301,99 @@ test("a failed stack enrollment retries the same publication before acknowledgin
   expect(service.store.read("/project", target1)?.state).toBe("published")
 })
 
+test("publication rechecks its lease after PR reconciliation before invoking the publisher", async () => {
+  const repo = repository()
+  installPublication(repo)
+  new PublicationStore(repo)
+  ensureTarget(repo, input(), {
+    id: "PR_1",
+    number: 1,
+    url: "https://github.com/acme/project/pull/1",
+  })
+  let hostCalls = 0
+  const service = new PublicationService({
+    repository: repo,
+    now: () => 100,
+    leaseMs: 1_000,
+    host: {
+      publish: async () => {
+        hostCalls += 1
+        throw new Error("must not publish after losing the lease")
+      },
+    },
+    reconcileTaskPR: async () => {
+      repo.atomic((db) =>
+        db
+          .query(
+            "UPDATE runner_publications SET lease_owner='replacement' WHERE project_directory=? AND target_id=?",
+          )
+          .run("/project", target1),
+      )
+    },
+  })
+  service.enqueue(input())
+
+  expect(await service.tick()).toBe(1)
+  expect(hostCalls).toBe(0)
+  expect(
+    repo.read((db) =>
+      db
+        .query<{ state: string; lease_owner: string }, [string]>(
+          "SELECT state,lease_owner FROM runner_publications WHERE target_id=?",
+        )
+        .get(target1),
+    ),
+  ).toEqual({ state: "publishing", lease_owner: "replacement" })
+})
+
+test("publication holds if the bound pull request changes during reconciliation", async () => {
+  const repo = repository()
+  installPublication(repo)
+  new PublicationStore(repo)
+  ensureTarget(repo, input(), {
+    id: "PR_1",
+    number: 1,
+    url: "https://github.com/acme/project/pull/1",
+  })
+  let hostCalls = 0
+  const service = new PublicationService({
+    repository: repo,
+    now: () => 100,
+    host: {
+      publish: async () => {
+        hostCalls += 1
+        throw new Error("must not publish into a replacement PR")
+      },
+    },
+    reconcileTaskPR: async () => {
+      repo.atomic((db) =>
+        db
+          .query(
+            "UPDATE code_review_integration_targets SET pull_request_json=? WHERE project_directory=? AND target_id=?",
+          )
+          .run(
+            JSON.stringify({
+              id: "PR_2",
+              number: 2,
+              url: "https://github.com/acme/project/pull/2",
+              title: "Replacement",
+            }),
+            "/project",
+            target1,
+          ),
+      )
+    },
+  })
+  service.enqueue(input())
+
+  expect(await service.tick()).toBe(1)
+  expect(hostCalls).toBe(0)
+  expect(service.store.read("/project", target1)).toMatchObject({
+    state: "queued",
+    reason: "The bound pull request changed during publication reconciliation",
+  })
+})
+
 test("the task-visible read stays compact and does not expose the lease", () => {
   const repo = repository()
   const store = new PublicationStore(repo)
@@ -375,6 +475,314 @@ test("publication reads a prebound pull request from the target at publish time"
     number: 1,
     url: "https://github.com/acme/project/pull/1",
   })
+})
+
+test("publisher advances verified prefix rewrites and re-verifies legacy stale anchors after reopen", async () => {
+  let repo = repository()
+  installPublication(repo)
+  installPrDelivery(repo)
+  const path = paths.at(-1)!
+  const oldHead = "a".repeat(40)
+  const parentHead = "b".repeat(40)
+  const parentMerge = "c".repeat(40)
+  const rewrittenHead = "d".repeat(40)
+  const baseRevision = "e".repeat(40)
+  const pendingHead = "f".repeat(40)
+  const parentBranch = "feature/parent"
+  const pullRequest = {
+    id: "PR_1",
+    number: 1,
+    url: "https://github.com/acme/project/pull/1",
+  }
+  const targetInput = input({ reviewedCommit: oldHead, baseBranch: parentBranch })
+  new PublicationStore(repo)
+  ensureTarget(repo, targetInput, pullRequest)
+  repo.atomic((db) =>
+    db
+      .query(
+        "UPDATE code_review_integration_targets SET base_revision=? WHERE project_directory=? AND target_id=?",
+      )
+      .run(parentHead, "/project", target1),
+  )
+  const originalObservation: PrDeliveryObservation = {
+    repository: targetInput.repository,
+    pullRequestNumber: pullRequest.number,
+    pullRequestURL: pullRequest.url,
+    branch: targetInput.headBranch,
+    head: oldHead,
+    base: parentBranch,
+    baseRevision: parentHead,
+    defaultBranch: "main",
+    state: "OPEN",
+    mergedAt: null,
+    authoritative: true,
+    stack: {
+      repository: targetInput.repository,
+      number: 7,
+      trunk: "main",
+      authoritative: true,
+      members: [
+        {
+          number: 10,
+          branch: parentBranch,
+          head: parentHead,
+          base: "main",
+          state: "OPEN",
+          mergedAt: null,
+        },
+        {
+          number: pullRequest.number,
+          branch: targetInput.headBranch,
+          head: oldHead,
+          base: parentBranch,
+          state: "OPEN",
+          mergedAt: null,
+        },
+      ],
+    },
+  }
+  let currentObservation: PrDeliveryObservation = {
+    repository: targetInput.repository,
+    pullRequestNumber: pullRequest.number,
+    pullRequestURL: pullRequest.url,
+    branch: targetInput.headBranch,
+    head: rewrittenHead,
+    base: "main",
+    baseRevision,
+    defaultBranch: "main",
+    state: "OPEN",
+    mergedAt: null,
+    authoritative: true,
+    stack: {
+      repository: targetInput.repository,
+      number: 7,
+      trunk: "main",
+      authoritative: true,
+      members: [
+        {
+          number: 10,
+          branch: parentBranch,
+          head: parentHead,
+          base: "main",
+          state: "MERGED",
+          mergedAt: "2026-12-05T12:00:00Z",
+          mergeCommit: parentMerge,
+        },
+        {
+          number: pullRequest.number,
+          branch: targetInput.headBranch,
+          head: rewrittenHead,
+          base: "main",
+          state: "OPEN",
+          mergedAt: null,
+        },
+      ],
+    },
+  }
+  const deliveryStore = new PrDeliveryStore(repo)
+  deliveryStore.bind({
+    projectDirectory: "/project",
+    taskID: task1,
+    targetID: target1,
+    remote: "github",
+    repository: targetInput.repository,
+    pullRequestID: pullRequest.id,
+    pullRequestNumber: pullRequest.number,
+    pullRequestURL: pullRequest.url,
+    branch: targetInput.headBranch,
+    baseBranch: parentBranch,
+    baseRevision: parentHead,
+    reviewedHead: oldHead,
+  })
+  deliveryStore.observe("/project", target1, originalObservation)
+  const publicationStore = new PublicationStore(repo)
+  const original = publicationStore.enqueue(
+    {
+      ...targetInput,
+      reviewedCommit: oldHead,
+    },
+    50,
+  )
+  const firstClaim = publicationStore.claimDue("publisher-first", 50, 10_000, 1)[0]!
+  expect(
+    publicationStore.markPublished(
+      firstClaim.leaseOwner!,
+      firstClaim.id,
+      {
+        pullRequestID: pullRequest.id,
+        pullRequestNumber: pullRequest.number,
+        pullRequestURL: pullRequest.url,
+        pullRequestTitle: "Task",
+      },
+      60,
+    ),
+  ).toBe(true)
+  publicationStore.enqueue(
+    {
+      ...targetInput,
+      reviewedCommit: pendingHead,
+      baseBranch: parentBranch,
+    },
+    100,
+  )
+  expect(
+    repo.read((db) =>
+      db
+        .query<{ id: string }, [string, string]>(
+          "SELECT id FROM runner_publications WHERE project_directory=? AND target_id=?",
+        )
+        .get("/project", target1),
+    ),
+  ).toEqual({ id: original.id })
+
+  const verified: Array<{ reviewedHead: string; parent: string }> = []
+  const published: Array<{
+    reviewedCommit: string
+    expectedRemoteHead?: string | null
+    boundPullRequest?: { id: string; number: number; url: string }
+  }> = []
+  const createServices = () => {
+    const delivery = new PrDeliveryService({
+      repository: repo,
+      directory: "/project",
+      now: () => 100,
+      host: { observePullRequest: async () => currentObservation },
+      verifyRewrite: async (row, observation, parent) => {
+        verified.push({ reviewedHead: row.reviewedHead, parent })
+        expect(observation.head).toBe(rewrittenHead)
+      },
+    })
+    const publisher = new PublicationService({
+      repository: repo,
+      now: () => 100,
+      host: {
+        publish: async (value) => {
+          published.push({
+            reviewedCommit: value.reviewedCommit,
+            expectedRemoteHead: value.expectedRemoteHead,
+            boundPullRequest: value.boundPullRequest,
+          })
+          if (published.length === 2 && currentObservation.stack) {
+            currentObservation = {
+              ...currentObservation,
+              head: pendingHead,
+              stack: {
+                ...currentObservation.stack,
+                members: currentObservation.stack.members.map((member) =>
+                  member.number === pullRequest.number ? { ...member, head: pendingHead } : member,
+                ),
+              },
+            }
+          }
+          return {
+            pullRequestID: pullRequest.id,
+            pullRequestNumber: pullRequest.number,
+            pullRequestURL: pullRequest.url,
+            pullRequestTitle: "Task",
+          }
+        },
+      },
+      reconcileTaskPR: async (id) => {
+        await delivery.reconcileTaskPR(id)
+      },
+    })
+    return { delivery, publisher }
+  }
+  let services = createServices()
+  expect(await services.publisher.tick()).toBe(1)
+  expect(published[0]).toEqual({
+    reviewedCommit: pendingHead,
+    expectedRemoteHead: rewrittenHead,
+    boundPullRequest: pullRequest,
+  })
+  expect(services.publisher.store.read("/project", target1)).toMatchObject({
+    state: "published",
+    reviewedCommit: pendingHead,
+  })
+  expect(
+    publicationRewriteParent(
+      new PrDeliveryStore(repo).read("/project", target1)!,
+      currentObservation,
+      oldHead,
+    ),
+  ).toEqual({ number: 10, branch: parentBranch, commit: parentMerge })
+  await services.delivery.stop()
+  await services.publisher.stop()
+
+  repo.atomic((db) => {
+    db.query(
+      `UPDATE runner_publications SET state='queued',published_commit=?,base_branch='main',
+           attempts=0,next_attempt_at=100,last_error=NULL,lease_owner=NULL,lease_expires_at=NULL
+         WHERE project_directory=? AND target_id=?`,
+    ).run(oldHead, "/project", target1)
+    db.query(
+      "UPDATE code_review_integration_targets SET observed_head=? WHERE project_directory=? AND target_id=?",
+    ).run(pendingHead, "/project", target1)
+  })
+  deliveryStore.bind({
+    projectDirectory: "/project",
+    taskID: task1,
+    targetID: target1,
+    remote: "github",
+    repository: targetInput.repository,
+    pullRequestID: pullRequest.id,
+    pullRequestNumber: pullRequest.number,
+    pullRequestURL: pullRequest.url,
+    branch: targetInput.headBranch,
+    baseBranch: "main",
+    baseRevision,
+    reviewedHead: pendingHead,
+  })
+  expect(new PrDeliveryStore(repo).read("/project", target1)).toMatchObject({
+    reviewedHead: pendingHead,
+  })
+  expect(
+    repo.read((db) =>
+      db
+        .query<{ observed_head: string }, [string, string]>(
+          "SELECT observed_head FROM code_review_integration_targets WHERE project_directory=? AND target_id=?",
+        )
+        .get("/project", target1),
+    ),
+  ).toEqual({ observed_head: pendingHead })
+  repo.close()
+  repositories.splice(repositories.indexOf(repo), 1)
+  repo = new TaskRepository(path, "/project")
+  repositories.push(repo)
+  installPublication(repo)
+  installPrDelivery(repo)
+
+  services = createServices()
+  expect(await services.publisher.tick()).toBe(1)
+  expect(verified).toEqual([
+    { reviewedHead: oldHead, parent: parentMerge },
+    { reviewedHead: oldHead, parent: parentMerge },
+  ])
+  expect(published).toEqual([
+    {
+      reviewedCommit: pendingHead,
+      expectedRemoteHead: rewrittenHead,
+      boundPullRequest: pullRequest,
+    },
+    {
+      reviewedCommit: pendingHead,
+      expectedRemoteHead: rewrittenHead,
+      boundPullRequest: pullRequest,
+    },
+  ])
+  expect(services.publisher.store.read("/project", target1)).toMatchObject({
+    state: "published",
+    reviewedCommit: pendingHead,
+  })
+  expect(new PrDeliveryStore(repo).read("/project", target1)).toMatchObject({
+    pullRequestID: pullRequest.id,
+    pullRequestNumber: pullRequest.number,
+    pullRequestURL: pullRequest.url,
+    reviewedHead: pendingHead,
+    currentHead: pendingHead,
+  })
+  await services.delivery.stop()
+  await services.publisher.stop()
 })
 
 test("idle publication scheduling wakes at startup and at the next durable due time", async () => {

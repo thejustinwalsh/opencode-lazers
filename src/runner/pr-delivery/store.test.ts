@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { TaskRepository } from "../../storage.ts"
+import { installPublication, PublicationStore } from "../publication/store.ts"
 import {
   installPrDelivery,
   installPrDeliverySchema,
@@ -37,11 +38,9 @@ function repository() {
     CREATE TABLE IF NOT EXISTS code_review_integration_target_tasks (
       project_directory TEXT NOT NULL,target_id TEXT NOT NULL,task_id TEXT NOT NULL,ordinal INTEGER NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS runner_publications (
-      project_directory TEXT NOT NULL,target_id TEXT NOT NULL,base_branch TEXT NOT NULL,state TEXT NOT NULL,updated_at INTEGER NOT NULL
-    );
   `),
   )
+  installPublication(repo)
   installPrDelivery(repo)
   return repo
 }
@@ -429,6 +428,48 @@ test("a prefix rewrite updates the target and survivor together only after verif
   const repo = repository()
   const bound = input({ baseBranch: "feature/base" })
   target(repo, bound)
+  const publications = new PublicationStore(repo)
+  const originalPublication = publications.enqueue(
+    {
+      projectDirectory,
+      taskID,
+      targetID,
+      reviewedCommit: bound.reviewedHead,
+      remote: bound.remote,
+      repository: bound.repository,
+      headBranch: bound.branch,
+      baseBranch: bound.baseBranch,
+    },
+    1,
+  )
+  const claim = publications.claimDue("publisher", 1, 10_000, 1)[0]!
+  expect(
+    publications.markPublished(
+      claim.leaseOwner!,
+      claim.id,
+      {
+        pullRequestID: bound.pullRequestID,
+        pullRequestNumber: bound.pullRequestNumber,
+        pullRequestURL: bound.pullRequestURL,
+        pullRequestTitle: "Task PR",
+      },
+      2,
+    ),
+  ).toBe(true)
+  const pendingPublication = publications.enqueue(
+    {
+      projectDirectory,
+      taskID,
+      targetID,
+      reviewedCommit: commit("f"),
+      remote: bound.remote,
+      repository: bound.repository,
+      headBranch: bound.branch,
+      baseBranch: bound.baseBranch,
+    },
+    3,
+  )
+  expect(pendingPublication.id).toBe(originalPublication.id)
   const store = new PrDeliveryStore(repo)
   store.bind(bound)
   const parent = {
@@ -470,6 +511,15 @@ test("a prefix rewrite updates the target and survivor together only after verif
     reason: "Architect review required. lint failed",
   })
   expect(
+    repo.read((db) =>
+      db
+        .query<{ published_commit: string }, [string]>(
+          "SELECT published_commit FROM runner_publications WHERE target_id=?",
+        )
+        .get(targetID),
+    ),
+  ).toEqual({ published_commit: child.head })
+  expect(
     store.observe(projectDirectory, targetID, { ...rewritten, base: "release" }, undefined, true)
       .state,
   ).toBe("reconcile")
@@ -489,4 +539,26 @@ test("a prefix rewrite updates the target and survivor together only after verif
         .get(targetID),
     ),
   ).toEqual({ observed_head: commit("c"), base_branch: "main" })
+  expect(
+    repo.read((db) =>
+      db
+        .query<
+          {
+            reviewed_commit: string
+            published_commit: string
+            base_branch: string
+            state: string
+          },
+          [string]
+        >(
+          "SELECT reviewed_commit,published_commit,base_branch,state FROM runner_publications WHERE target_id=?",
+        )
+        .get(targetID),
+    ),
+  ).toEqual({
+    reviewed_commit: commit("f"),
+    published_commit: commit("c"),
+    base_branch: "main",
+    state: "queued",
+  })
 })

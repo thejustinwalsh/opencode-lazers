@@ -18,10 +18,12 @@ import type { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import {
   PrDeliveryStore,
+  publicationRewriteParent,
   restackedParent,
   type PrDeliveryInput,
   type PrDeliveryObservation,
   type PrDeliveryRow,
+  type PublicationAnchorAdvance,
 } from "./store.ts"
 import type { PrDeliveryHost } from "./host.ts"
 import {
@@ -63,6 +65,12 @@ export type PrDeliveryServiceOptions = {
   ) => Promise<void>
   owner?: string
   onObserved?: (before: PrDeliveryRow, after: PrDeliveryRow) => void
+}
+
+type RewriteVerification = {
+  observation: PrDeliveryObservation
+  verifiedRewrite: boolean
+  publicationAnchorAdvance?: PublicationAnchorAdvance
 }
 
 function waitForSignal<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -122,18 +130,19 @@ export class PrDeliveryService {
     signal?.throwIfAborted()
     const active = this.inFlightTargets.get(targetID)
     if (active) return waitForSignal(active, signal)
-    const operation = this.reconcileTaskPROnce(targetID, signal)
-    this.inFlightTargets.set(targetID, operation)
-    const clear = () => {
-      if (this.inFlightTargets.get(targetID) === operation) this.inFlightTargets.delete(targetID)
-    }
-    operation.then(clear, clear)
-    return waitForSignal(operation, signal)
+    const anchor = this.publicationAnchor(targetID)
+    return waitForSignal(
+      this.startReconciliation(targetID, () =>
+        this.reconcileTaskPROnce(targetID, signal, anchor ?? undefined),
+      )!,
+      signal,
+    )
   }
 
   private async reconcileTaskPROnce(
     targetID: string,
     signal?: AbortSignal,
+    publicationAnchor?: PublicationAnchorAdvance,
   ): Promise<PrDeliveryRow> {
     const input = this.inputForTarget(targetID)
     if (!input) throw new Error("The integration target has no bound GitHub pull request")
@@ -141,7 +150,255 @@ export class PrDeliveryService {
     const ticket = this.owner + "/" + randomUUID()
     if (!claimPrDelivery(this.options.repository, targetID, this.now(), this.leaseMs, ticket))
       throw new Error("The PR reconciliation was claimed by another runtime")
-    return this.observe(targetID, ticket, true, signal)
+    return this.observe(targetID, ticket, true, signal, publicationAnchor)
+  }
+
+  private startReconciliation(
+    targetID: string,
+    start: () => Promise<PrDeliveryRow>,
+  ): Promise<PrDeliveryRow> | undefined {
+    if (this.inFlightTargets.has(targetID)) return
+    const operation = start()
+    this.inFlightTargets.set(targetID, operation)
+    const clear = () => {
+      if (this.inFlightTargets.get(targetID) === operation) this.inFlightTargets.delete(targetID)
+    }
+    operation.then(clear, clear)
+    return operation
+  }
+
+  private publicationAnchor(targetID: string): PublicationAnchorAdvance | undefined {
+    return this.options.repository.read((db) => {
+      if (
+        !db
+          .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_publications'")
+          .get()
+      )
+        return undefined
+      const row = db
+        .query<PublicationAnchorAdvance, [string, string]>(
+          `SELECT id AS publicationID,
+                  published_commit AS expectedPublishedCommit,
+                  reviewed_commit AS reviewedCommit
+           FROM runner_publications
+           WHERE project_directory=? AND target_id=? AND state IN ('queued','publishing')
+             AND published_commit IS NOT NULL LIMIT 1`,
+        )
+        .get(this.options.repository.projectDirectory, targetID)
+      return row ?? undefined
+    })
+  }
+
+  private async verifyRewriteCandidate(
+    row: PrDeliveryRow,
+    targetID: string,
+    ticket: string,
+    controller: AbortController,
+    candidate: PrDeliveryObservation,
+    parent: string,
+    signal: AbortSignal,
+    read: () => Promise<PrDeliveryObservation>,
+    stillCurrent: (current: PrDeliveryObservation) => boolean,
+  ): Promise<{ current: PrDeliveryObservation; failure?: string }> {
+    const renewal = setInterval(
+      () => {
+        const held = this.options.repository.atomic(
+          (db) =>
+            db
+              .query(
+                "UPDATE runner_pr_deliveries SET lease_expires_at=? WHERE project_directory=? AND target_id=? AND version=? AND lease_owner=?",
+              )
+              .run(this.now() + this.leaseMs, row.projectDirectory, targetID, row.version, ticket)
+              .changes,
+        )
+        if (!held) controller.abort()
+      },
+      Math.max(1, Math.floor(this.leaseMs / 3)),
+    )
+    try {
+      let failure: string | undefined
+      try {
+        await this.options.verifyRewrite!(row, candidate, parent, signal)
+      } catch (error) {
+        failure =
+          "Architect review required. " + (error instanceof Error ? error.message : String(error))
+      }
+      signal.throwIfAborted()
+      const current = await read()
+      signal.throwIfAborted()
+      if (!stillCurrent(current))
+        throw new Error("The stack changed during verification. Re-read its current comparison.")
+      return { current, failure }
+    } finally {
+      clearInterval(renewal)
+    }
+  }
+
+  private async verifyRestackedRewrite(
+    row: PrDeliveryRow,
+    observation: PrDeliveryObservation,
+    parent: string,
+    targetID: string,
+    ticket: string,
+    controller: AbortController,
+    explicit: boolean,
+    signal: AbortSignal,
+    read: () => Promise<PrDeliveryObservation>,
+  ): Promise<RewriteVerification> {
+    const previous = row.observation
+    if (
+      !explicit &&
+      previous?.rewriteFailure?.reason &&
+      previous.head === observation.head &&
+      previous.base === observation.base &&
+      previous.baseRevision === observation.baseRevision
+    )
+      return {
+        observation: { ...observation, rewriteFailure: previous.rewriteFailure },
+        verifiedRewrite: false,
+      }
+
+    const result = await this.verifyRewriteCandidate(
+      row,
+      targetID,
+      ticket,
+      controller,
+      observation,
+      parent,
+      signal,
+      read,
+      (current) =>
+        current.head === observation.head &&
+        current.base === observation.base &&
+        current.baseRevision === observation.baseRevision &&
+        restackedParent(row, current) === parent,
+    )
+    return {
+      observation: {
+        ...result.current,
+        ...(result.failure && { rewriteFailure: { reason: result.failure } }),
+      },
+      verifiedRewrite: !result.failure,
+    }
+  }
+
+  private async verifyPublicationRewrite(
+    row: PrDeliveryRow,
+    observation: PrDeliveryObservation,
+    publicationAnchor: PublicationAnchorAdvance,
+    parent: { number: number; branch: string; commit: string },
+    targetID: string,
+    ticket: string,
+    controller: AbortController,
+    signal: AbortSignal,
+    read: () => Promise<PrDeliveryObservation>,
+  ): Promise<RewriteVerification> {
+    const currentAnchor = this.publicationAnchor(targetID)
+    if (
+      currentAnchor?.publicationID !== publicationAnchor.publicationID ||
+      currentAnchor.expectedPublishedCommit !== publicationAnchor.expectedPublishedCommit ||
+      currentAnchor.reviewedCommit !== publicationAnchor.reviewedCommit
+    )
+      return { observation, verifiedRewrite: false }
+    const pullRequest = this.targets.target(targetID)?.target.pullRequest
+    if (
+      pullRequest?.id !== row.pullRequestID ||
+      pullRequest.number !== row.pullRequestNumber ||
+      pullRequest.url !== row.pullRequestURL
+    )
+      return { observation, verifiedRewrite: false }
+
+    const verificationRow: PrDeliveryRow = {
+      ...row,
+      reviewedHead: publicationAnchor.expectedPublishedCommit,
+      expectedBaseBranch: parent.branch,
+      currentBelowPullRequest: parent.number,
+      lastBelowPullRequest: parent.number,
+    }
+    const result = await this.verifyRewriteCandidate(
+      verificationRow,
+      targetID,
+      ticket,
+      controller,
+      observation,
+      parent.commit,
+      signal,
+      read,
+      (current) => {
+        const currentParent = publicationRewriteParent(
+          row,
+          current,
+          publicationAnchor.expectedPublishedCommit,
+        )
+        return (
+          current.head === observation.head &&
+          current.base === observation.base &&
+          current.baseRevision === observation.baseRevision &&
+          currentParent?.number === parent.number &&
+          currentParent.branch === parent.branch &&
+          currentParent.commit === parent.commit
+        )
+      },
+    )
+    const verifiedRewrite = !result.failure
+    return {
+      observation: {
+        ...result.current,
+        ...(result.failure && { rewriteFailure: { reason: result.failure } }),
+      },
+      verifiedRewrite,
+      ...(verifiedRewrite && { publicationAnchorAdvance: publicationAnchor }),
+    }
+  }
+
+  private async verifyObservationRewrite(
+    row: PrDeliveryRow,
+    observation: PrDeliveryObservation,
+    publicationAnchor: PublicationAnchorAdvance | undefined,
+    targetID: string,
+    ticket: string,
+    controller: AbortController,
+    explicit: boolean,
+    signal: AbortSignal,
+    read: () => Promise<PrDeliveryObservation>,
+  ): Promise<RewriteVerification> {
+    const parent = restackedParent(row, observation)
+    if (parent && this.options.verifyRewrite)
+      return this.verifyRestackedRewrite(
+        row,
+        observation,
+        parent,
+        targetID,
+        ticket,
+        controller,
+        explicit,
+        signal,
+        read,
+      )
+    if (
+      publicationAnchor &&
+      observation.head !== publicationAnchor.reviewedCommit &&
+      this.options.verifyRewrite
+    ) {
+      const recoveryParent = publicationRewriteParent(
+        row,
+        observation,
+        publicationAnchor.expectedPublishedCommit,
+      )
+      if (recoveryParent)
+        return this.verifyPublicationRewrite(
+          row,
+          observation,
+          publicationAnchor,
+          recoveryParent,
+          targetID,
+          ticket,
+          controller,
+          signal,
+          read,
+        )
+    }
+    return { observation, verifiedRewrite: false }
   }
 
   async replanTaskPR(input: ReplanTaskPRInput): Promise<PrDeliveryRow> {
@@ -280,12 +537,12 @@ export class PrDeliveryService {
     ticket: string,
     explicit = false,
     signal?: AbortSignal,
+    publicationAnchor?: PublicationAnchorAdvance,
   ): Promise<PrDeliveryRow> {
     const row = this.store.read(this.options.repository.projectDirectory, targetID)
     if (!row) throw new Error("The PR delivery target is not bound")
     const controller = new AbortController()
     const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
-    let renew: ReturnType<typeof setInterval> | undefined
     const previousParent = row.currentBelowPullRequest ?? row.lastBelowPullRequest
     const targetPolicy = this.targets.target(targetID)?.target.reviewPolicy
     const repoRules = this.options.repository.read((db) =>
@@ -325,63 +582,18 @@ export class PrDeliveryService {
       )
     const tracked = read()
       .then(async (observation) => {
-        const parent = restackedParent(row, observation)
-        let verifiedRewrite = false
-        if (parent && this.options.verifyRewrite) {
-          const previous = row.observation
-          if (
-            !explicit &&
-            previous?.rewriteFailure?.reason &&
-            previous.head === observation.head &&
-            previous.base === observation.base &&
-            previous.baseRevision === observation.baseRevision
-          ) {
-            observation = { ...observation, rewriteFailure: previous.rewriteFailure }
-          } else {
-            renew = setInterval(
-              () => {
-                const held = this.options.repository.atomic(
-                  (db) =>
-                    db
-                      .query(
-                        "UPDATE runner_pr_deliveries SET lease_expires_at=? WHERE project_directory=? AND target_id=? AND version=? AND lease_owner=?",
-                      )
-                      .run(
-                        this.now() + this.leaseMs,
-                        row.projectDirectory,
-                        targetID,
-                        row.version,
-                        ticket,
-                      ).changes,
-                )
-                if (!held) controller.abort()
-              },
-              Math.max(1, Math.floor(this.leaseMs / 3)),
-            )
-            let failure: string | undefined
-            try {
-              await this.options.verifyRewrite(row, observation, parent, requestSignal)
-            } catch (error) {
-              failure =
-                "Architect review required. " +
-                (error instanceof Error ? error.message : String(error))
-            }
-            requestSignal.throwIfAborted()
-            const current = await read()
-            requestSignal.throwIfAborted()
-            if (
-              current.head !== observation.head ||
-              current.base !== observation.base ||
-              current.baseRevision !== observation.baseRevision ||
-              restackedParent(row, current) !== parent
-            )
-              throw new Error(
-                "The stack changed during verification. Re-read its current comparison.",
-              )
-            observation = { ...current, ...(failure && { rewriteFailure: { reason: failure } }) }
-            verifiedRewrite = !failure
-          }
-        }
+        const rewrite = await this.verifyObservationRewrite(
+          row,
+          observation,
+          publicationAnchor,
+          targetID,
+          ticket,
+          controller,
+          explicit,
+          requestSignal,
+          read,
+        )
+        observation = rewrite.observation
         requestSignal.throwIfAborted()
         const observed = this.options.repository.atomic((db) => {
           const timing = globalSettingsIn(db)
@@ -403,7 +615,8 @@ export class PrDeliveryService {
             targetID,
             next,
             row.version,
-            verifiedRewrite,
+            rewrite.verifiedRewrite,
+            rewrite.publicationAnchorAdvance,
           )
           const reviewChanged = observeReviewWatchIn(
             db,
@@ -492,7 +705,6 @@ export class PrDeliveryService {
         throw error
       })
       .finally(() => {
-        clearInterval(renew)
         releasePrDelivery(this.options.repository, targetID, ticket)
         this.scheduleNext()
       })
