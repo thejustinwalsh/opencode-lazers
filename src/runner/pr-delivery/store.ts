@@ -1,3 +1,5 @@
+import { sameObservedPullRequest } from "../../code-review/integrations/pr-identity.ts"
+import { deliveryPullRequest, matchesPullRequestObservation } from "./identity.ts"
 import { reviewDDL } from "./review-watch.ts"
 import type { GithubReviewFacts } from "./github-review.ts"
 import { randomUUID } from "node:crypto"
@@ -281,13 +283,19 @@ function assertIdentity(row: PrDeliveryRow, input: PrDeliveryInput): void {
   ]
   const changed = pairs.find(([, actual, expected]) => actual !== expected)
   if (changed) throw new Error(`PR delivery target is already bound to a different ${changed[0]}`)
-  if (row.pullRequestID !== input.pullRequestID || row.pullRequestURL !== input.pullRequestURL)
+  if (
+    !sameObservedPullRequest(deliveryPullRequest(row), deliveryPullRequest(input), row.repository)
+  )
     throw new Error("PR delivery target has a different pull request identity")
   if (row.expectedBaseBranch !== input.baseBranch)
     throw new Error("PR delivery target has a different authorized destination")
 }
 
-function samePullRequestIdentity(value: string | null, row: PrDeliveryRow): boolean {
+function samePullRequestIdentity(
+  value: string | null,
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+): boolean {
   if (!value) return false
   try {
     const pullRequest = JSON.parse(value) as {
@@ -295,10 +303,16 @@ function samePullRequestIdentity(value: string | null, row: PrDeliveryRow): bool
       number?: unknown
       url?: unknown
     }
+    const { id, number, url } = pullRequest
+    if (typeof id !== "string" || typeof number !== "number" || typeof url !== "string")
+      return false
+    const target = { id, number, url }
     return (
-      pullRequest.id === row.pullRequestID &&
-      pullRequest.number === row.pullRequestNumber &&
-      pullRequest.url === row.pullRequestURL
+      sameObservedPullRequest(deliveryPullRequest(row), target, row.repository) &&
+      matchesPullRequestObservation(target, {
+        ...observation,
+        pullRequestURL: observation.pullRequestURL ?? row.pullRequestURL,
+      })
     )
   } catch {
     return false
@@ -320,6 +334,7 @@ function matchesDeliveryTarget(
   target: DeliveryTargetIdentity | null | undefined,
   row: PrDeliveryRow,
   expectedHead: string,
+  observation: PrDeliveryObservation,
 ): target is DeliveryTargetIdentity {
   return (
     !!target &&
@@ -328,7 +343,7 @@ function matchesDeliveryTarget(
     target.branch === row.branch &&
     target.landing_task_id === row.taskID &&
     target.observed_head === expectedHead &&
-    samePullRequestIdentity(target.pull_request_json, row)
+    samePullRequestIdentity(target.pull_request_json, row, observation)
   )
 }
 
@@ -337,9 +352,7 @@ function advancePublicationAnchorIn(
   row: PrDeliveryRow,
   advance: PublicationAnchorAdvance,
   expectedTargetHead: string,
-  rewrittenHead: string,
-  baseBranch: string,
-  baseRevision: string | undefined,
+  observation: PrDeliveryObservation,
   now: number,
 ): boolean {
   if (
@@ -353,10 +366,10 @@ function advancePublicationAnchorIn(
     )
     .get(row.projectDirectory, row.targetID)
   if (
-    !matchesDeliveryTarget(target, row, expectedTargetHead) ||
-    target.base_branch !== baseBranch ||
-    !baseRevision ||
-    target.base_revision !== baseRevision
+    !matchesDeliveryTarget(target, row, expectedTargetHead, observation) ||
+    target.base_branch !== observation.base ||
+    !observation.baseRevision ||
+    target.base_revision !== observation.baseRevision
   )
     return false
   return (
@@ -369,8 +382,8 @@ function advancePublicationAnchorIn(
            AND state IN ('queued','publishing','published')`,
       )
       .run(
-        rewrittenHead,
-        baseBranch,
+        observation.head,
+        observation.base,
         now,
         row.projectDirectory,
         row.targetID,
@@ -404,9 +417,7 @@ function advanceVerifiedPublicationAnchorIn(
       row,
       publicationAnchorAdvance,
       reviewedHead,
-      observation.head,
-      observation.base,
-      observation.baseRevision,
+      observation,
       now,
     )
   }
@@ -432,9 +443,7 @@ function advanceVerifiedPublicationAnchorIn(
       reviewedCommit: publication.reviewed_commit,
     },
     reviewedHead,
-    observation.head,
-    observation.base,
-    observation.baseRevision,
+    observation,
     now,
   )
 }
@@ -551,11 +560,10 @@ export function restackedParent(
   if (
     !observation.authoritative ||
     observation.repository !== row.repository ||
-    observation.pullRequestNumber !== row.pullRequestNumber ||
     observation.branch !== row.branch ||
     observation.head === row.reviewedHead ||
     !observation.baseRevision ||
-    observation.pullRequestURL !== row.pullRequestURL ||
+    !matchesPullRequestObservation(deliveryPullRequest(row), observation) ||
     observation.base !== observation.defaultBranch
   )
     return
@@ -586,8 +594,7 @@ function isPublicationRewriteIdentity(
     /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(publicationAnchor) &&
     observation.authoritative === true &&
     observation.repository === row.repository &&
-    observation.pullRequestNumber === row.pullRequestNumber &&
-    observation.pullRequestURL === row.pullRequestURL &&
+    matchesPullRequestObservation(deliveryPullRequest(row), observation) &&
     observation.branch === row.branch &&
     observation.head !== publicationAnchor &&
     observation.state === "OPEN" &&
@@ -741,8 +748,22 @@ export class PrDeliveryStore {
           existing.reviewedHead === input.reviewedHead &&
           existing.expectedBaseBranch === input.baseBranch &&
           existing.expectedBaseRevision === input.baseRevision
-        )
-          return existing
+        ) {
+          if (
+            existing.pullRequestID === input.pullRequestID &&
+            existing.pullRequestURL === input.pullRequestURL
+          )
+            return existing
+          return updateRow(
+            db,
+            existing,
+            {
+              pull_request_id: input.pullRequestID,
+              pull_request_url: input.pullRequestURL,
+            },
+            now,
+          )
+        }
         const nextState =
           existing.reviewedHead === input.reviewedHead
             ? existing.state
@@ -877,7 +898,10 @@ export class PrDeliveryStore {
       const identityError =
         observation.repository !== row.repository
           ? "Remote observation belongs to a different repository"
-          : observation.pullRequestNumber !== row.pullRequestNumber
+          : !matchesPullRequestObservation(deliveryPullRequest(row), {
+                ...observation,
+                pullRequestURL: observation.pullRequestURL ?? row.pullRequestURL,
+              })
             ? "Remote observation belongs to a different pull request"
             : observation.branch !== row.branch
               ? "Remote observation belongs to a different branch"
@@ -970,7 +994,7 @@ export class PrDeliveryStore {
                FROM code_review_integration_targets WHERE project_directory=? AND target_id=? LIMIT 1`,
             )
             .get(projectDirectory, targetID)
-          if (!matchesDeliveryTarget(target, row, row.reviewedHead)) {
+          if (!matchesDeliveryTarget(target, row, row.reviewedHead, observation)) {
             syncBase = false
             actionable ??=
               "The integration target or pull request identity changed; re-inspect and replan its destination"

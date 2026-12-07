@@ -10,6 +10,12 @@ import {
   type PrReviewActionLease,
   type ReviewPolicy,
 } from "./review-watch.ts"
+import { sameObservedPullRequest } from "../../code-review/integrations/pr-identity.ts"
+import {
+  deliveryPullRequest,
+  matchesPullRequestObservation,
+  sameObservedDeliveryPullRequest,
+} from "./identity.ts"
 import type { CommentJudge } from "./comment-triage.ts"
 import { globalSettingsIn, repositoryReviewIn } from "../../projects/settings.ts"
 import { readPublicationIn } from "../publication/store.ts"
@@ -215,7 +221,7 @@ export class PrDeliveryService {
       signal.throwIfAborted()
       const current = await read()
       signal.throwIfAborted()
-      if (!stillCurrent(current))
+      if (!stillCurrent(current) || !sameObservedDeliveryPullRequest(candidate, current))
         throw new Error("The stack changed during verification. Re-read its current comparison.")
       return { current, failure }
     } finally {
@@ -291,9 +297,9 @@ export class PrDeliveryService {
       return { observation, verifiedRewrite: false }
     const pullRequest = this.targets.target(targetID)?.target.pullRequest
     if (
-      pullRequest?.id !== row.pullRequestID ||
-      pullRequest.number !== row.pullRequestNumber ||
-      pullRequest.url !== row.pullRequestURL
+      !pullRequest ||
+      !sameObservedPullRequest(deliveryPullRequest(row), pullRequest, row.repository) ||
+      !matchesPullRequestObservation(pullRequest, observation)
     )
       return { observation, verifiedRewrite: false }
 

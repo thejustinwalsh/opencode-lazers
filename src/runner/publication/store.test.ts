@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { TaskRepository } from "../../storage.ts"
+import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import {
   installPrDelivery,
   PrDeliveryStore,
@@ -346,7 +347,11 @@ test("publication rechecks its lease after PR reconciliation before invoking the
   ).toEqual({ state: "publishing", lease_owner: "replacement" })
 })
 
-test("publication holds if the bound pull request changes during reconciliation", async () => {
+test.each([
+  { id: "PR_2", number: 2, url: "https://github.com/acme/project/pull/2" },
+  { id: "PR_2", number: 1, url: "https://github.com/acme/project/pull/1" },
+  { id: "github:acme/project#1", number: 1, url: "https://github.com/acme/project/pull/1" },
+])("publication holds on replacement $id", async (replacement) => {
   const repo = repository()
   installPublication(repo)
   new PublicationStore(repo)
@@ -373,9 +378,7 @@ test("publication holds if the bound pull request changes during reconciliation"
           )
           .run(
             JSON.stringify({
-              id: "PR_2",
-              number: 2,
-              url: "https://github.com/acme/project/pull/2",
+              ...replacement,
               title: "Replacement",
             }),
             "/project",
@@ -477,7 +480,7 @@ test("publication reads a prebound pull request from the target at publish time"
   })
 })
 
-test("publisher advances verified prefix rewrites and re-verifies legacy stale anchors after reopen", async () => {
+test.each(["scheduled", "explicit"] as const)("%s legacy PR rewrite and recovery", async (mode) => {
   let repo = repository()
   installPublication(repo)
   installPrDelivery(repo)
@@ -494,9 +497,23 @@ test("publisher advances verified prefix rewrites and re-verifies legacy stale a
     number: 1,
     url: "https://github.com/acme/project/pull/1",
   }
+  const legacy = {
+    ...pullRequest,
+    id: "github:acme/project#1",
+    url: "https://github.com/Acme/Project/pull/1",
+  }
+  const upgrade = () =>
+    repo.atomic((db) =>
+      new CodeReviewIntegrationTargetStore(repo).bindPullRequestIn(
+        db,
+        target1,
+        { ...pullRequest, title: "Task" },
+        100,
+      ),
+    )
   const targetInput = input({ reviewedCommit: oldHead, baseBranch: parentBranch })
   new PublicationStore(repo)
-  ensureTarget(repo, targetInput, pullRequest)
+  ensureTarget(repo, targetInput, legacy)
   repo.atomic((db) =>
     db
       .query(
@@ -506,6 +523,7 @@ test("publisher advances verified prefix rewrites and re-verifies legacy stale a
   )
   const originalObservation: PrDeliveryObservation = {
     repository: targetInput.repository,
+    pullRequestID: pullRequest.id,
     pullRequestNumber: pullRequest.number,
     pullRequestURL: pullRequest.url,
     branch: targetInput.headBranch,
@@ -543,6 +561,7 @@ test("publisher advances verified prefix rewrites and re-verifies legacy stale a
   }
   let currentObservation: PrDeliveryObservation = {
     repository: targetInput.repository,
+    pullRequestID: pullRequest.id,
     pullRequestNumber: pullRequest.number,
     pullRequestURL: pullRequest.url,
     branch: targetInput.headBranch,
@@ -586,15 +605,15 @@ test("publisher advances verified prefix rewrites and re-verifies legacy stale a
     targetID: target1,
     remote: "github",
     repository: targetInput.repository,
-    pullRequestID: pullRequest.id,
-    pullRequestNumber: pullRequest.number,
-    pullRequestURL: pullRequest.url,
+    pullRequestID: legacy.id,
+    pullRequestNumber: legacy.number,
+    pullRequestURL: legacy.url,
     branch: targetInput.headBranch,
     baseBranch: parentBranch,
     baseRevision: parentHead,
     reviewedHead: oldHead,
   })
-  deliveryStore.observe("/project", target1, originalObservation)
+  deliveryStore.observe("/project", target1, { ...originalObservation, now: 50, nextWakeAt: 100 })
   const publicationStore = new PublicationStore(repo)
   const original = publicationStore.enqueue(
     {
@@ -687,12 +706,33 @@ test("publisher advances verified prefix rewrites and re-verifies legacy stale a
         },
       },
       reconcileTaskPR: async (id) => {
+        if (mode === "explicit" && published.length === 0) upgrade()
         await delivery.reconcileTaskPR(id)
       },
     })
     return { delivery, publisher }
   }
   let services = createServices()
+  if (mode === "scheduled") {
+    upgrade()
+    const differentPR = deliveryStore.observe(
+      "/project",
+      target1,
+      { ...currentObservation, pullRequestID: "PR_replacement", now: 99, nextWakeAt: 100 },
+      undefined,
+      true,
+    )
+    expect(differentPR).toMatchObject({
+      state: "reconcile",
+      reviewedHead: oldHead,
+      expectedBaseBranch: parentBranch,
+    })
+    expect(await services.delivery.tick()).toBe(1)
+    expect(deliveryStore.read("/project", target1)).toMatchObject({
+      state: "stacked",
+      reviewedHead: rewrittenHead,
+    })
+  }
   expect(await services.publisher.tick()).toBe(1)
   expect(published[0]).toEqual({
     reviewedCommit: pendingHead,
@@ -702,6 +742,10 @@ test("publisher advances verified prefix rewrites and re-verifies legacy stale a
   expect(services.publisher.store.read("/project", target1)).toMatchObject({
     state: "published",
     reviewedCommit: pendingHead,
+  })
+  expect(deliveryStore.read("/project", target1)).toMatchObject({
+    pullRequestID: pullRequest.id,
+    pullRequestURL: pullRequest.url,
   })
   expect(
     publicationRewriteParent(

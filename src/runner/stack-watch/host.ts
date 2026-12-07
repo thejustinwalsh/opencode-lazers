@@ -84,6 +84,7 @@ export type StackMergeInput = StackWatchInput & {
 
 export type PullRequestSnapshot = {
   repository: string
+  nodeID?: string
   number: number
   url: string
   state: "OPEN" | "MERGED" | "CLOSED"
@@ -129,6 +130,7 @@ const remoteStackReference = z.object({
 })
 const remotePullRequest = z.object({
   number: positive,
+  node_id: z.string().min(1).optional(),
   html_url: z.url().optional(),
   state: z.enum(["open", "closed"]),
   draft: z.boolean(),
@@ -445,6 +447,7 @@ export async function observePullRequest(
   return {
     repository,
     number: parsed.data.number,
+    ...(parsed.data.node_id && { nodeID: parsed.data.node_id }),
     url: parsed.data.html_url ?? `https://${repository}/pull/${parsed.data.number}`,
     state: parsed.data.merged_at
       ? "MERGED"

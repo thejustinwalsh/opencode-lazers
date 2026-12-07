@@ -188,9 +188,9 @@ test("publishes a descendant from the verified rewritten tip without replacing i
       reviewedCommit: descendant,
       expectedRemoteHead: rewrittenHead,
       boundPullRequest: {
-        id: "PR_kwDO123",
+        id: "github:acme/widget#12",
         number: 12,
-        url: "https://github.com/acme/widget/pull/12",
+        url: "https://github.com/Acme/Widget/pull/12",
       },
     },
     fake.command,

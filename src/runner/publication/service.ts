@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { sameObservedPullRequest } from "../../code-review/integrations/pr-identity.ts"
 import type { TaskRepository } from "../../storage.ts"
 import {
   CodeReviewIntegrationTargetStore,
@@ -51,8 +52,9 @@ type PullRequestIdentity = { id: string; number: number; url: string }
 function sameBoundPullRequest(
   before: PullRequestIdentity | undefined,
   after: PullRequestIdentity | undefined,
+  repository: string,
 ): boolean {
-  return before?.id === after?.id && before?.number === after?.number && before?.url === after?.url
+  return before && after ? sameObservedPullRequest(before, after, repository) : before === after
 }
 
 function publicationTargetMatches(
@@ -163,7 +165,7 @@ export class PublicationService {
       )
       if (!current) throw new Error("Publication lease was lost before publishing")
       const boundPullRequest = this.boundPullRequest(current)
-      if (!sameBoundPullRequest(initialBoundPullRequest, boundPullRequest))
+      if (!sameBoundPullRequest(initialBoundPullRequest, boundPullRequest, current.repository))
         throw new Error("The bound pull request changed during publication reconciliation")
       const result = await this.options.host.publish(
         {
