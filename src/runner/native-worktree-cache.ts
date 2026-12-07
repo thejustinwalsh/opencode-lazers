@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path"
 import { sameCanonicalProjectDirectory } from "./cleanup/canonical-ownership.ts"
 import type { TaskRepository } from "../storage.ts"
 import { seedNativeWorktreeCaches } from "./worktree-caches.ts"
-import { checkoutHookAbsent } from "./worktree-cow.ts"
+import { checkoutWritersAbsent } from "./worktree-checkout-writers.ts"
 
 type NativeProjectRevision = {
   projectID: string
@@ -146,6 +146,7 @@ export async function nativeNoStartRevisionUnchanged(
 export async function prepareNativeNoStartCachePlan<Client>(input: {
   sourceDirectory: string
   directory: string
+  branch?: string
   repository: Pick<TaskRepository, "projectDirectory" | "read">
   pluginOption: unknown
   getClient(): Promise<Client>
@@ -159,7 +160,8 @@ export async function prepareNativeNoStartCachePlan<Client>(input: {
     return
   try {
     const option = await nativeWorktreeCacheOption(input.repository, input.pluginOption)
-    if (option === undefined || !(await checkoutHookAbsent(input.sourceDirectory))) return
+    if (option === undefined || !(await checkoutWritersAbsent(input.sourceDirectory, input.branch)))
+      return
     const client = await input.getClient()
     const revision = await prepareNativeNoStartRevision(() => input.readRevision(client))
     if (revision) return { client, revision }

@@ -116,6 +116,39 @@ test("the native Git strategy preserves its ref and forces tracked-file clones w
   }
 })
 
+test("an external checkout filter in the requested ref keeps the ordinary checkout", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "lazers-native-worktree-filter-")))
+  try {
+    await $`git -C ${root} init --quiet --initial-branch=main`.quiet()
+    await writeFile(join(root, ".gitattributes"), "tracked.txt filter=fixture\n")
+    await writeFile(join(root, "tracked.txt"), "unchanged bytes\n")
+    await $`git -C ${root} add .gitattributes tracked.txt`.quiet()
+    await $`git -C ${root} commit -qm "fixture: filtered revision"`.quiet()
+    const requestedRef = (await $`git -C ${root} rev-parse HEAD`.text()).trim()
+    await $`git -C ${root} rm -q .gitattributes`.quiet()
+    await $`git -C ${root} commit -qm "fixture: remove filter attribute from source"`.quiet()
+    await $`git -C ${root} config filter.fixture.smudge ${"printf ran > filter-ran; cat"}`.quiet()
+    let cloneAttempts = 0
+    const strategy = nativeCopyOnWriteGitStrategy({
+      projectDirectory: root,
+      copyOnWriteOption: true,
+      cloneFile: async () => {
+        cloneAttempts++
+        throw new Error("unexpected clone attempt")
+      },
+    })
+    const directory = join(root, "linked")
+    await Effect.runPromise(
+      strategy.create({ sourceDirectory: root, directory, branch: requestedRef }),
+    )
+    expect(await readFile(join(directory, "filter-ran"), "utf8")).toBe("ran")
+    expect(await readFile(join(directory, "tracked.txt"), "utf8")).toBe("unchanged bytes\n")
+    expect(cloneAttempts).toBe(0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("unsupported forced clones leave an ordinary native Git worktree", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "lazers-native-worktree-fallback-")))
   try {

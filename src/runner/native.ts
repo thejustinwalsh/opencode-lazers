@@ -1183,6 +1183,7 @@ export function nativeHost(
         await prepareNativeNoStartCachePlan({
           sourceDirectory: create.from,
           directory: create.directory,
+          branch: create.branch,
           repository,
           pluginOption: ctx.options?.worktreeCopyOnWrite,
           getClient: connectedClient,

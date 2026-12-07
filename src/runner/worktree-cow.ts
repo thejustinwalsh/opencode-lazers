@@ -3,6 +3,7 @@ import { chmod, copyFile, lstat, mkdtemp, open, realpath, rename, rm, stat } fro
 import { dirname, join } from "node:path"
 import { gitAsync as git } from "./artifacts.ts"
 import { worktreeCopyOnWriteOption } from "../projects/setting-schemas.ts"
+import { checkoutWritersAbsent } from "./worktree-checkout-writers.ts"
 
 export async function cloneNativeWorktreeFile(
   source: string,
@@ -74,31 +75,13 @@ async function shareCheckout(
   }
 }
 
-/** A checkout hook may leave a writer running even if it removes itself during checkout. */
-export async function checkoutHookAbsent(source: string) {
-  try {
-    const hook = await git(source, [
-      "rev-parse",
-      "--path-format=absolute",
-      "--git-path",
-      "hooks/post-checkout",
-    ])
-    return await lstat(hook).then(
-      () => false,
-      (error: NodeJS.ErrnoException) => error.code === "ENOENT",
-    )
-  } catch {
-    return false
-  }
-}
-
 export async function shareableNativeWorktreeAdmin(source: string, directory: string) {
   const sparse = await git(source, ["config", "--type=bool", "--get", "core.sparseCheckout"]).catch(
     () => "",
   )
   if (
     sparse.trim() === "true" ||
-    !(await checkoutHookAbsent(source)) ||
+    !(await checkoutWritersAbsent(directory)) ||
     (await git(directory, ["ls-tree", "HEAD", "--", ".gitmodules"])).trim()
   )
     return

@@ -363,31 +363,34 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
         projectID: project.id,
         commands: { start: startCommand },
       })
-      const hook = (
-        await $`git -C ${root} rev-parse --path-format=absolute --git-path hooks/post-checkout`.text()
-      ).trim()
-      await mkdir(dirname(hook), { recursive: true })
-      const installSelfRemovingHook = async () => {
+      const installSelfRemovingHook = async (name: string) => {
+        const hook = (
+          await $`git -C ${root} rev-parse --path-format=absolute --git-path ${`hooks/${name}`}`.text()
+        ).trim()
+        await mkdir(dirname(hook), { recursive: true })
         await writeFile(
           hook,
           `#!/bin/sh\nset -eu\nprintf hook > "$PWD/checkout-hook-ran"\nrm -- ${shellQuote(hook)}\n`,
         )
         await chmod(hook, 0o755)
+        return hook
       }
-      await installSelfRemovingHook()
-      const unsafe = await nativeCreate("unsafe")
-      expect(await readFile(join(unsafe.directory, "checkout-hook-ran"), "utf8")).toBe("hook")
-      await verifyStartedTree(unsafe.directory, false)
-      await releaseWriter(unsafe.directory)
-      await client.worktree.remove({
-        projectID: project.id,
-        directory: unsafe.directory,
-        force: true,
-      })
-      expect(await Bun.file(hook).exists()).toBe(false)
+      for (const name of ["post-checkout", "post-index-change"]) {
+        const hook = await installSelfRemovingHook(name)
+        const unsafe = await nativeCreate(`unsafe-${name}`)
+        expect(await readFile(join(unsafe.directory, "checkout-hook-ran"), "utf8")).toBe("hook")
+        await verifyStartedTree(unsafe.directory, false)
+        await releaseWriter(unsafe.directory)
+        await client.worktree.remove({
+          projectID: project.id,
+          directory: unsafe.directory,
+          force: true,
+        })
+        expect(await Bun.file(hook).exists()).toBe(false)
+      }
 
       await client.project.update({ projectID: project.id, commands: { start: "" } })
-      await installSelfRemovingHook()
+      await installSelfRemovingHook("post-index-change")
       const unsafeTask = await host.worktree({
         directory: join(worktreeRoot, "unsafe-task"),
         base: requestedRef,
