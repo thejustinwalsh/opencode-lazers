@@ -327,9 +327,6 @@ export function buildScopeReport(input: {
 
 // ---- Text ----------------------------------------------------------------------------------
 
-const PATH_LIMIT = 20
-const REASON_PATH_LIMIT = 6
-
 function divergenceLine(item: ScopeReport["divergences"][number]): string {
   const counts = item.added !== undefined ? ` +${item.added} -${item.removed ?? 0}` : ""
   const owner = item.scopedBy.length
@@ -344,11 +341,11 @@ function warningLine(item: ScopeReport["warnings"][number]): string {
     : `${item.path} is ${item.lines} lines and grew by ${item.added}`
 }
 
-/** The worker's final message, quoted and bounded; the Architect judges from its own words. */
+/** The worker's final message, quoted verbatim; the Architect judges from its own words. */
 function workerReason(message: string | undefined): string {
   const text = message?.replace(/\s+/g, " ").trim()
   if (!text) return "no reason given"
-  return `"${text.length > 400 ? `${text.slice(0, 400)}…` : text}" (final message)`
+  return `"${text}" (final message)`
 }
 
 /** How the hold reason of a divergence begins; the notice that carries it adds the runbook. */
@@ -356,9 +353,8 @@ export const DIVERGENCE_REASON_PREFIX = "Scope divergence needs a decision"
 
 /** The one-line hold reason for a divergence nobody decided. */
 export function divergenceReason(report: ScopeReport, workerMessage?: string): string {
-  const shown = report.divergences.slice(0, REASON_PATH_LIMIT).map(divergenceLine)
-  const more = report.divergences.length - shown.length
-  return `${DIVERGENCE_REASON_PREFIX}: ${report.divergences.length} change(s) outside the task's scope: ${shown.join("; ")}${more > 0 ? `; and ${more} more` : ""}. Worker's reason: ${workerReason(workerMessage)}. Accept with amend-scope and a reason, return it with request-changes, or cancel.`
+  const shown = report.divergences.map(divergenceLine)
+  return `${DIVERGENCE_REASON_PREFIX}: ${report.divergences.length} change(s) outside the task's scope: ${shown.join("; ")}. Worker's reason: ${workerReason(workerMessage)}. Accept with amend-scope and a reason, return it with request-changes, or cancel.`
 }
 
 /** What the one repair tells the worker about scope and size. Empty when nothing applies. */
@@ -367,7 +363,6 @@ export function scopeRepairText(report: ScopeReport): string {
   if (report.divergences.length)
     parts.push(
       `These changes are outside the task's scope: move/remove them or say why they are needed.\n${report.divergences
-        .slice(0, PATH_LIMIT)
         .map((item) => `- ${divergenceLine(item)}`)
         .join("\n")}`,
     )
@@ -387,7 +382,6 @@ export function scopeNotice(report: ScopeReport | undefined): string {
   if (report.created.length)
     lines.push(
       `New files (no decision needed):\n${report.created
-        .slice(0, PATH_LIMIT)
         .map(
           (item) =>
             `- ${item.path} (${item.class === "expected-new" ? `expected${item.purpose ? `: ${item.purpose}` : ""}` : "beside scoped files"}${item.scopedBy?.length ? `; also in the scope of task ${item.scopedBy.join(", ")} (overlap risk)` : ""})`,
@@ -401,7 +395,6 @@ export function scopeNotice(report: ScopeReport | undefined): string {
   if (report.accepted.length)
     lines.push(
       `Divergences accepted by scope amendment (${report.accepted[0]!.reason}):\n${report.accepted
-        .slice(0, PATH_LIMIT)
         .map((item) => `- ${item.path}`)
         .join("\n")}`,
     )

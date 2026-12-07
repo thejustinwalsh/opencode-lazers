@@ -689,7 +689,7 @@ export class PrDeliveryService {
                 targetID,
                 observed.reviewedHead,
                 retry,
-                String(error).slice(0, 1200),
+                String(error),
               )
               observeReviewWatchIn(db, current, observation.review, policy, this.now())
               this.options.repository.changed()
@@ -808,8 +808,7 @@ export class PrDeliveryService {
     } catch (error) {
       signal.throwIfAborted()
       problem =
-        "GitHub review setup failed: " +
-        (error instanceof Error ? error.message : String(error)).slice(0, 1200)
+        "GitHub review setup failed: " + (error instanceof Error ? error.message : String(error))
     }
     if (requested.length || watch?.enrollment?.failure !== problem) {
       this.options.repository.atomic((db) => {

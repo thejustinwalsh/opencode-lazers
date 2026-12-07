@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-const observation = z.string().trim().min(1).max(2000)
+const observation = z.string().trim().min(1)
 
 export const SelfEvaluationPacket = z.strictObject({
   worked: observation.describe("The outcome you observed."),

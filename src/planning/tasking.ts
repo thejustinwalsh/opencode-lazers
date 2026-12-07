@@ -142,9 +142,7 @@ export class PlanTasker {
         return {
           status: "invalid",
           drafts: {
-            [draft.draftID]: receipt.errors ?? [
-              { path: "", message: JSON.stringify(receipt).slice(0, 500) },
-            ],
+            [draft.draftID]: receipt.errors ?? [{ path: "", message: JSON.stringify(receipt) }],
           },
           plan: [],
         }
@@ -191,8 +189,7 @@ export class PlanTasker {
           now: (this.deps.now ?? Date.now)(),
         }),
     )) as { planID?: string }
-    if (typeof planReceipt?.planID !== "string")
-      return bad("plan", JSON.stringify(planReceipt).slice(0, 500))
+    if (typeof planReceipt?.planID !== "string") return bad("plan", JSON.stringify(planReceipt))
     return {
       status: "tasked",
       planID: planReceipt.planID,

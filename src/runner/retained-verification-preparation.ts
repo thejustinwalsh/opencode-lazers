@@ -356,9 +356,7 @@ export class RetainedVerificationPreparation {
       .filter(Boolean)
     const violations = protectedPaths(changed, this.store.effectiveScope(task.id))
     if (violations.length)
-      throw new Error(
-        `Retained candidate changes protected paths: ${violations.slice(0, 20).join(", ")}`,
-      )
+      throw new Error(`Retained candidate changes protected paths: ${violations.join(", ")}`)
 
     const environmentIdentity = retainedVerificationEnvironmentIdentity()
     const seed = {

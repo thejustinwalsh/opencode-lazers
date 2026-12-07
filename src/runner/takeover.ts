@@ -56,7 +56,7 @@ const OPEN_TAKEOVER_STATES: readonly TakeoverState[] = ["notifying", "awaiting-h
 
 export const TakeoverInput = z.strictObject({
   attemptID: z.uuid().describe("The worker attempt to take over (its latest attempt)."),
-  reason: z.string().trim().min(1).max(2000).describe("Why the Architect takes the task over."),
+  reason: z.string().trim().min(1).describe("Why the Architect takes the task over."),
   requestID: z
     .string()
     .trim()
@@ -520,7 +520,7 @@ export class TakeoverExecution {
       })
     } catch (error) {
       // Delivery is unknown; the notice is never resent. The window still bounds the wait.
-      noticeError = String(error).slice(0, 500)
+      noticeError = String(error)
     }
     this.move(
       this.row(row.id)!,

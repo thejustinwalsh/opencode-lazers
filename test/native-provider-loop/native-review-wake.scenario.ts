@@ -38,7 +38,11 @@ const selfEvaluationPacket = {
 }
 
 test("only the owning Architect wakes for a settled review across a native restart", async () => {
-  await withNativeServer(async (client, fixture, lifecycle) => {
+  const exerciseRestart: Parameters<typeof withNativeServer>[0] = async (
+    client,
+    fixture,
+    lifecycle,
+  ) => {
     const location = { directory: fixture.root }
     const architect = () =>
       client.session.create({ location, agent: "architect", model: NATIVE_MODEL })
@@ -451,5 +455,6 @@ test("only the owning Architect wakes for a settled review across a native resta
       Date.now = realNow
       database.close()
     }
-  })
+  }
+  await withNativeServer(exerciseRestart, undefined, "sample")
 })

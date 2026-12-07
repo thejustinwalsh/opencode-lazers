@@ -119,12 +119,7 @@ export async function verifyRestackedChild(
           throw new Error(
             check.id +
               " failed: " +
-              (
-                result.stderr ||
-                result.stdout ||
-                result.stopCause ||
-                "exit " + result.exitCode
-              ).slice(-1500),
+              (result.stderr || result.stdout || result.stopCause || "exit " + result.exitCode),
           )
       }
       await assertCandidate()

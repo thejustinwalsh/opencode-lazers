@@ -15,7 +15,7 @@ import { HandoffStore } from "./handoff/store.ts"
 import {
   HandoffDispositionInput,
   HandoffDraftSubmissionInput,
-  HandoffEvidence,
+  RecoveryCheckpointResponseInput,
   HandoffFinalizeInput,
   RecoveryCheckpointInput,
   RecoveryConcernInput,
@@ -28,7 +28,7 @@ import type { RecoveryCheckpointRecord } from "./handoff/schema.ts"
 type RecoveryContext = Pick<Plugin.Context, "tool" | "permission" | "location" | "session" | "rpc">
 const limit = z.int().positive().max(100).default(20)
 const concernLimit = z.int().positive().max(50).default(20)
-const evidence = z.array(HandoffEvidence).max(100).default([])
+const evidence = RecoveryCheckpointResponseInput.shape.evidence.default([])
 const HandoffVerifyInput = z.union([
   z.strictObject({
     ...HandoffDraftSubmissionInput.shape,
@@ -251,14 +251,7 @@ export function registerRecoveryTools(
       name: "lz-respond-recovery-checkpoint",
       description:
         "Record the assigned worker's concise checkpoint response. The native context must contain the exact persisted synthetic request before this tool call; consumption and response are saved separately and neither proves completion or writer release.",
-      input: z.strictObject({
-        requestID: z.string().min(1).max(200),
-        completed: z.string().min(1).max(8_000),
-        attempted: z.array(z.string().min(1).max(8_000)).max(20),
-        currentBlockers: z.array(z.string().min(1).max(8_000)).max(20),
-        nextApproach: z.string().min(1).max(8_000),
-        evidence,
-      }),
+      input: RecoveryCheckpointResponseInput.omit({ responseID: true }).extend({ evidence }),
       output: z.unknown(),
       options: { codemode: true, permission: "lz-respond-recovery-checkpoint" },
       execute: (input, call) =>

@@ -8,13 +8,12 @@ import type { SystemOneInput, SystemOneOutput } from "./system-one.ts"
 import { REVIEW_VERSION, reviewChecks, reviewQuestions } from "./review-questions.ts"
 import type { ReviewCheck } from "./review-questions.ts"
 
-const text = z.string().min(1).max(6_000)
+const text = z.string().min(1)
 export const TaskReviewInput = z.strictObject({
   task: TaskProposalSchema,
   request: text.describe("The original user request, retained verbatim across this review."),
   evidence: z
     .array(text)
-    .max(20)
     .default([])
     .describe(
       "Recorded clarifications, relevant repository facts, and concrete test procedures or sources.",
@@ -243,7 +242,7 @@ export class TaskReviewer {
             return {
               status: "invalid",
               error:
-                "Task/evidence exceeds the System One serialized transport envelope. Supply a smaller task; no text was truncated.",
+                "Task review request is invalid. Correct the request fields and retry; no text was truncated.",
             }
           batches.push(single.data)
         }

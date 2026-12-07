@@ -28,47 +28,28 @@ export const ModelPolicy = z.strictObject({
   variant: z.string().optional().describe("Optional native variant or reasoning-effort ID."),
 })
 export type ModelPolicy = z.infer<typeof ModelPolicy>
-export const ArchitectContinuityInput = z
-  .strictObject({
-    decisions: z
-      .array(
-        z
-          .string()
-          .min(1)
-          .max(1000)
-          .refine((value) => value.trim().length > 0),
-      )
-      .max(10)
-      .describe(
-        "Settled product decisions that cannot be retrieved from task/runtime records. Do not copy status, pauses, routes, ownership or temporary coordination holds into user policy; replace superseded decisions.",
-      ),
-    unresolvedQuestions: z
-      .array(
-        z
-          .string()
-          .min(1)
-          .max(1000)
-          .refine((value) => value.trim().length > 0),
-      )
-      .max(10)
-      .describe(
-        "Still-open product questions requiring user input, not routine integration or scheduling steps.",
-      ),
-  })
-  .superRefine((input, context) => {
-    if (
-      new TextEncoder().encode(
-        JSON.stringify({
-          decisions: input.decisions,
-          unresolvedQuestions: input.unresolvedQuestions,
-        }),
-      ).byteLength > 12_000
+export const ArchitectContinuityInput = z.strictObject({
+  decisions: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine((value) => value.trim().length > 0),
     )
-      context.addIssue({
-        code: "custom",
-        message: "Architect continuity checkpoint must fit 12 KB",
-      })
-  })
+    .describe(
+      "Settled product decisions that cannot be retrieved from task/runtime records. Do not copy status, pauses, routes, ownership or temporary coordination holds into user policy; replace superseded decisions.",
+    ),
+  unresolvedQuestions: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine((value) => value.trim().length > 0),
+    )
+    .describe(
+      "Still-open product questions requiring user input, not routine integration or scheduling steps.",
+    ),
+})
 type ArchitectContinuityInput = z.infer<typeof ArchitectContinuityInput>
 /** 1 is the top priority; 0 is none; larger integers are lower, up to the maximum integer. */
 const PlanPriority = z.int().min(NO_PRIORITY).max(MAX_PRIORITY)
@@ -84,7 +65,7 @@ const StrictPlanInput = z
       .describe(
         "Optional concise Architect-authored label; preserve verbatim and do not derive from objective.",
       ),
-    objective: z.string().trim().min(1).max(8000),
+    objective: z.string().trim().min(1),
     draft: z
       .boolean()
       .optional()
@@ -155,7 +136,7 @@ const StrictPlanInput = z
           taskID: z.uuid(),
           otherTaskID: z.uuid(),
           relation: z.enum(["distinct", "supplements", "duplicate"]),
-          rationale: z.string().trim().min(1).max(2000),
+          rationale: z.string().trim().min(1),
         }),
       )
       .max(500)
@@ -488,7 +469,6 @@ export const CommandInput = z
     reason: z
       .string()
       .min(1)
-      .max(2000)
       .describe("Brief user-facing explanation; keep detailed evidence in linked notes.")
       .optional(),
     model: ModelPolicy.optional().describe(

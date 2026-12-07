@@ -152,7 +152,7 @@ export function registerRunnerTools(
       {
         name: "lz-record-architect-continuity",
         description:
-          "Replace the active Architect owner session's durable continuity checkpoint with exact, still-relevant decisions and unresolved questions from the conversation (maximum 12 KB). This is authored structured state, not a transcript summary. Call after material decisions or changes to open questions; use empty arrays to explicitly record that none remain.",
+          "Replace the active Architect owner session's durable continuity checkpoint with exact, still-relevant decisions and unresolved questions from the conversation. This is authored structured state, not a transcript summary. Call after material decisions or changes to open questions; use empty arrays to explicitly record that none remain.",
         schema: ArchitectContinuityInput,
         run: (input: unknown, sessionID: string) =>
           runtime.recordArchitectContinuity(sessionID, input),
