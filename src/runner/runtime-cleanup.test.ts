@@ -516,23 +516,62 @@ test("externally occupied candidate remains recoverable while dirty source is re
   )
 })
 
-test("native candidate shell activity blocks candidate cleanup", async () => {
-  const { f, plan, attempt, integrate } = await acceptedMergedFixture()
-  const artifact = plan.artifact!
-  const candidate = canonicalProjectWorktreePath(f.root, "commit-bound-check-native-busy")
-  await f.host.worktree({ directory: candidate, base: artifact })
-  recordCleanupCandidate(f, attempt, artifact, candidate)
-  f.host.observeWorktreeActivity = async (workspace) =>
-    workspace === candidate
-      ? { state: "unsettled", reason: "native shell is still running" }
-      : { state: "settled" }
+test.each(["cancelled", "cleanup-blocked"] as const)(
+  "%s retries its last verification checkout after restart and shell exit",
+  async (state) => {
+    const clock = { offset: 0 }
+    const { f, plan, attempt, integrate } = await acceptedMergedFixture({ clock })
+    const candidate = canonicalProjectWorktreePath(f.root, "commit-bound-check-native-busy")
+    await f.host.worktree({ directory: candidate, base: plan.artifact! })
+    recordCleanupCandidate(f, attempt, plan.artifact!, candidate, { finalCommit: null })
+    let shellRunning = true
+    let probes = 0
+    f.host.observeWorktreeActivity = async (workspace) => {
+      if (workspace === candidate) {
+        probes++
+        if (shellRunning) return { state: "unsettled", reason: "native shell is still running" }
+      }
+      return { state: "settled" }
+    }
 
-  await integrate("integrate-native-busy-candidate")
-  await f.runtime.tick()
-
-  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
-  expect(await f.host.worktrees()).toContain(candidate)
-})
+    if (state === "cancelled")
+      await f.runtime.command(
+        { requestID: "cancel-for-cleanup", planID: plan.id, action: "cancel" },
+        "owner",
+      )
+    else await integrate("integrate-native-busy-candidate")
+    await drive(f.runtime, 3)
+    expect(f.store.plan(plan.id)?.state).toBe(state)
+    expect(await f.host.worktrees()).toContain(candidate)
+    expect(await f.host.worktrees()).not.toContain(attempt.workspace)
+    expect(probes).toBeGreaterThan(0)
+    await f.runtime.stop()
+    if (state === "cancelled")
+      f.store.atomic((db) => {
+        db.query(
+          "UPDATE runner_effects SET receipt=NULL WHERE plan_id=? AND kind='worktree-remove' AND json_extract(payload,'$.workspace')=?",
+        ).run(plan.id, candidate)
+        for (const event of ["INSERT", "UPDATE", "DELETE"])
+          db.exec(`DROP TRIGGER IF EXISTS cleanup_revision_runner_commit_handoffs_${event}`)
+      })
+    const { runtime } = reopenRuntime(f)
+    const beforeRestartProbe = probes
+    await runtime.tick()
+    if (state === "cancelled") expect(probes).toBeGreaterThan(beforeRestartProbe)
+    else expect(probes).toBe(beforeRestartProbe)
+    const heldProbes = probes
+    await runtime.tick()
+    expect(probes).toBe(heldProbes)
+    shellRunning = false
+    clock.offset += 61_000
+    await runtime.tick()
+    expect(await f.host.worktrees()).not.toContain(candidate)
+    expect(f.store.plan(plan.id)?.state).toBe(state === "cancelled" ? "cancelled" : "integrated")
+    const retiredProbes = probes
+    await runtime.tick()
+    expect(probes).toBe(retiredProbes)
+  },
+)
 
 test("retired collision-adjusted candidate paths are cleaned with the current candidate", async () => {
   const { f, plan, attempt, integrate } = await acceptedMergedFixture()

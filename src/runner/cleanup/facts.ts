@@ -6,6 +6,7 @@ import { fingerprint } from "../../identity.ts"
 import { cleanupRevisionStamp } from "../../observability/cleanup-revision.ts"
 import { sameProject } from "../../project-key.ts"
 import { TaskSpecSchema } from "../../task.ts"
+import { WORKTREE_CLEANUP_FALLBACK_MS, WORKTREE_CLEANUP_LIVE_RETRY_MS } from "../runtime-helpers.ts"
 import type { AttemptRow, EffectRow } from "../store.ts"
 import { WORKTREE_CREATION_KINDS } from "./worktree-kinds.ts"
 
@@ -40,6 +41,7 @@ export type CleanupGraphCheckActivityRef = {
 
 export type CleanupFacts = {
   plan: Pick<CleanupPlanFacts, "state"> | undefined
+  verificationRetryAt?: number
   pending: boolean
   retries: CleanupRetryFact[]
 }
@@ -171,7 +173,41 @@ function readCleanupFacts(
       liveBlocker: prior?.liveBlocker === true,
     }
   })
-  return { plan: { state: plan.state }, pending, retries }
+  const verificationRetryAt =
+    plan.state === "cancelled" || plan.state === "cleanup-blocked"
+      ? terminalVerificationRetryAt(db, planID)
+      : null
+  return {
+    plan: { state: plan.state },
+    pending,
+    retries,
+    ...(verificationRetryAt != null ? { verificationRetryAt } : {}),
+  }
+}
+
+function terminalVerificationRetryAt(db: Database, planID: string) {
+  return db
+    .query<{ due: number | null }, [string, number, number]>(
+      `WITH handoffs AS (
+       SELECT h.checked_workspace,h.retired_workspaces FROM runner_attempts a
+       JOIN runner_commit_handoffs h ON h.attempt_id=a.id
+       WHERE a.plan_id=?1 AND json_valid(h.retired_workspaces)
+     ), paths(workspace) AS (
+       SELECT checked_workspace FROM handoffs WHERE checked_workspace IS NOT NULL
+       UNION SELECT j.value FROM handoffs h,json_each(h.retired_workspaces) j WHERE j.type='text'
+     ), removals AS (
+       SELECT state,CASE WHEN json_valid(receipt) THEN receipt END AS receipt,
+              json_extract(payload,'$.workspace') workspace FROM runner_effects
+       WHERE plan_id=?1 AND kind='worktree-remove' AND state<>'failed'
+     )
+     SELECT min(coalesce(json_extract(r.receipt,'$.retryCheckedAt') +
+       CASE WHEN json_extract(r.receipt,'$.liveBlocker') THEN ?2 ELSE ?3 END,0)) AS due
+     FROM paths LEFT JOIN removals r USING(workspace)
+     WHERE paths.workspace<>'' AND NOT EXISTS (
+       SELECT 1 FROM removals done WHERE done.workspace=paths.workspace AND done.state='completed'
+     )`,
+    )
+    .get(planID, WORKTREE_CLEANUP_LIVE_RETRY_MS, WORKTREE_CLEANUP_FALLBACK_MS)?.due
 }
 
 function graphCheckActivityRefs(
