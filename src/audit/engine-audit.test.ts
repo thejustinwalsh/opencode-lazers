@@ -69,8 +69,23 @@ test("the repair text separates errors, warnings and context; the Architect noti
   )
   expect(repair).toContain("Context, not introduced by this task")
   expect(repair).toContain("`// fallow-ignore-next-line complexity -- <reason>`")
-  expect(repair.length).toBeLessThanOrEqual(4000)
   expect(renderRepair(pkg)).toBe(repair)
+
+  const expanded = {
+    ...pkg,
+    findings: [
+      ...pkg.findings,
+      ...Array.from({ length: 40 }, (_, index) => ({
+        ...pkg.findings[0]!,
+        id: `expanded-${index}`,
+        file: `expanded-${index}.ts`,
+      })),
+    ],
+    summary: { ...pkg.summary, warnings: pkg.summary.warnings + 40 },
+  }
+  const expandedRepair = renderRepair(expanded)
+  expect(expandedRepair).toContain("expanded-39.ts")
+  expect(expandedRepair).not.toContain("more errors; run lz-fallow-audit")
 
   const after = buildPackage(parseEngineAudit(clone(fixtureOne)), context)
   const dispositions = dispositionsAfterRepair(pkg, after)

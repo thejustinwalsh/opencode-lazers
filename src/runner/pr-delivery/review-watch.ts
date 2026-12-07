@@ -171,7 +171,7 @@ export function markReviewEnrollmentFailureIn(
   watch.enrollment = { head, attempted, failure: reason }
   writeWatch(db, project, targetID, watch)
 }
-type Item = { id: string; version: string; text: string; clipped?: boolean }
+type Item = { id: string; version: string; text: string }
 type ReviewDecision = {
   retryJob?: ActionsJob
   nextReadAt?: number
@@ -264,18 +264,6 @@ export function settleTestRetryIn(
   else retry.error = message
   writeWatch(db, project, target, watch)
 }
-function feedbackPreview(body: string, limit: number, url: string) {
-  if (body.length <= limit) return body + " " + url
-  const half = Math.floor(limit / 2)
-  return (
-    body.slice(0, half) +
-    "\n[…]\n" +
-    body.slice(-half) +
-    "\nRead the full item before responding: " +
-    url
-  )
-}
-
 function decision(
   facts: GithubReviewFacts,
   pullRequestURL: string,
@@ -324,9 +312,8 @@ function decision(
       continue
     items.push({
       id: "review/" + review.id,
-      clipped: review.body.length > 1800,
       version: reviewVersion(review),
-      text: `Review #${review.id} from ${review.author} (${review.state}): ${feedbackPreview(review.body, 1800, pullRequestURL + "#pullrequestreview-" + review.id)}`,
+      text: `Review #${review.id} from ${review.author} (${review.state}): ${review.body} ${pullRequestURL}#pullrequestreview-${review.id}`,
     })
   }
   for (const thread of facts.threads) {
@@ -334,9 +321,8 @@ function decision(
       if (!external(c.author)) continue
       items.push({
         id: "inline/" + c.id,
-        clipped: c.body.length > 1200,
         version: c.updatedAt ?? c.createdAt,
-        text: `${c.author} on ${c.path ?? "the PR"}: ${feedbackPreview(c.body, 1200, c.url ?? pullRequestURL + "#discussion_r" + c.id)}`,
+        text: `${c.author} on ${c.path ?? "the PR"}: ${c.body} ${c.url ?? pullRequestURL + "#discussion_r" + c.id}`,
       })
     }
   }
@@ -346,9 +332,8 @@ function decision(
   ))
     items.push({
       id: "comment/" + c.id,
-      clipped: c.body.length > 1200,
       version: c.updatedAt ?? c.createdAt,
-      text: `${c.author}: ${feedbackPreview(c.body, 1200, c.url ?? pullRequestURL + "#issuecomment-" + c.id)}`,
+      text: `${c.author}: ${c.body} ${c.url ?? pullRequestURL + "#issuecomment-" + c.id}`,
     })
   Object.assign(watch.acknowledged, acknowledgedItems(items))
   const visible = new Map(items.map((i) => [i.id, i.version]))
@@ -373,12 +358,11 @@ function decision(
         brief: "Waiting for the review comment quiet period to end.",
       }
     delete watch.feedbackWindow.changedAt
-    const batch = fresh.slice(0, 12)
     return {
       state: "feedback",
-      key: JSON.stringify(batch.map((i) => [i.id, i.version])),
-      items: batch,
-      brief: batch.map((i) => i.id + " · " + i.text).join("\n"),
+      key: JSON.stringify(fresh.map((i) => [i.id, i.version])),
+      items: fresh,
+      brief: fresh.map((i) => i.id + " · " + i.text).join("\n"),
     }
   }
   delete watch.feedbackWindow
@@ -539,6 +523,68 @@ function writeWatch(db: Database, project: string, targetID: string, watch: PrRe
   db.query(
     "INSERT INTO runner_pr_review_watches(project_directory,target_id,snapshot) VALUES(?,?,?) ON CONFLICT(project_directory,target_id) DO UPDATE SET snapshot=excluded.snapshot",
   ).run(project, targetID, JSON.stringify(watch))
+}
+
+function feedbackClassifierInput(
+  items: Item[],
+  facts: GithubReviewFacts,
+): Pick<PrReviewAction, "commentBatch" | "bypassReason"> {
+  const ids = new Set(items.map((item) => item.id))
+  if (
+    facts.decision === "CHANGES_REQUESTED" ||
+    facts.reviews.some((r) => r.state === "CHANGES_REQUESTED" && ids.has("review/" + r.id))
+  )
+    return { bypassReason: "changes-requested" }
+  if (facts.threads.some((t) => !t.resolved)) return { bypassReason: "unresolved-thread" }
+  const oldest = facts.comments.reduce(
+    (time, comment) =>
+      ids.has("comment/" + comment.id) ? Math.min(time, Date.parse(comment.createdAt)) : time,
+    Infinity,
+  )
+  return {
+    commentBatch: {
+      comments: items.map((i) => i.text),
+      context: Number.isFinite(oldest)
+        ? facts.comments
+            .filter(
+              (c) => !sameAccount(c.author, facts.authorLogin) && Date.parse(c.createdAt) < oldest,
+            )
+            .map((c) => c.author + ": " + c.body)
+        : [],
+    },
+  }
+}
+
+function refreshFeedbackActionIn(
+  db: Database,
+  id: string,
+  brief: string,
+  input: ReturnType<typeof feedbackClassifierInput>,
+) {
+  const updated = db
+    .query(
+      `UPDATE runner_pr_review_actions SET action_json=json_patch(action_json,?2)
+       WHERE id=?1 AND action_json<>json_patch(action_json,?2)`,
+    )
+    .run(
+      id,
+      JSON.stringify({
+        brief,
+        commentBatch: input.commentBatch ?? null,
+        bypassReason: input.bypassReason ?? null,
+      }),
+    )
+  if (!updated.changes) return
+  // Revoke unfinished claims without changing the action ID or due time. A judge
+  // already awaiting a score then fails its lease check instead of saving stale scores.
+  db.query(
+    `UPDATE runner_pr_review_actions SET lease_owner=NULL,lease_until=NULL
+     WHERE id=? AND due_at IS NOT NULL AND lease_owner IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM runner_pr_comment_decisions d WHERE d.action_id=runner_pr_review_actions.id
+           AND NOT (d.decision='wake' AND d.reason='interrupted')
+       )`,
+  ).run(id)
 }
 
 export function observeReviewWatchIn(
@@ -711,6 +757,8 @@ export function observeReviewWatchIn(
   const key = actionable
     ? JSON.stringify([watch.head, watch.baseRevision, watch.state, "key" in next ? next.key : null])
     : null
+  const classifierInput =
+    next.items && facts ? feedbackClassifierInput(next.items, facts) : undefined
   if (!continuing || previous.actionKey !== key) {
     db.query("DELETE FROM runner_pr_review_actions WHERE project_directory=? AND target_id=?").run(
       project,
@@ -730,37 +778,7 @@ export function observeReviewWatchIn(
         pullRequestURL: row.pullRequestURL,
         kind: watch.state as PrReviewAction["kind"],
         brief: watch.brief,
-      }
-      if (next.items && facts) {
-        const ids = new Set(next.items.map((item) => item.id))
-        const formal =
-          facts.decision === "CHANGES_REQUESTED" ||
-          facts.reviews.some((r) => r.state === "CHANGES_REQUESTED" && ids.has("review/" + r.id))
-        if (formal) action.bypassReason = "changes-requested"
-        else if (facts.threads.some((t) => !t.resolved)) action.bypassReason = "unresolved-thread"
-        else if (next.items.some((item) => item.clipped)) action.bypassReason = "truncated-comment"
-        else {
-          const oldest = Math.min(
-            ...facts.comments
-              .filter((c) => ids.has("comment/" + c.id))
-              .map((c) => Date.parse(c.createdAt)),
-          )
-          const preceding = facts.comments
-            .filter(
-              (c) =>
-                !sameAccount(c.author, facts.authorLogin) &&
-                !ids.has("comment/" + c.id) &&
-                Date.parse(c.createdAt) < oldest,
-            )
-            .slice(-3)
-          action.commentBatch = {
-            comments: next.items.map((i) => i.text),
-            context:
-              Number.isFinite(oldest) && preceding.every((c) => c.body.length <= 1200)
-                ? preceding.map((c) => c.author + ": " + c.body)
-                : [],
-          }
-        }
+        ...classifierInput,
       }
       if (action.kind === "checkFailed")
         db.query(
@@ -775,6 +793,8 @@ export function observeReviewWatchIn(
         "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,due_at) VALUES(?,?,?,?,?)",
       ).run(action.id, project, target, JSON.stringify(action), now)
     }
+  } else if (classifierInput && watch.actionID) {
+    refreshFeedbackActionIn(db, watch.actionID, watch.brief, classifierInput)
   }
   writeWatch(db, project, target, watch)
   return (
@@ -966,11 +986,15 @@ function resumeInterruptedDecisionIn(
     )
     .get(action.id)
   if (decision?.decision !== "wake" || decision.reason !== "interrupted") return false
-  if (reason === "interrupted" && cutoff !== null && decision.cutoff === cutoff) return true
+  const resume = reason === "interrupted" && cutoff !== null && decision.cutoff === cutoff
   db.query(
-    "UPDATE runner_pr_comment_decisions SET decision='wake',reason=? WHERE action_id=? AND decision='wake' AND reason='interrupted'",
-  ).run(reason === "interrupted" ? "policy-or-review-changed" : reason, action.id)
-  return false
+    "UPDATE runner_pr_comment_decisions SET brief=?2,reason=?3 WHERE action_id=?1 AND decision='wake' AND reason='interrupted' AND (brief<>?2 OR reason<>?3)",
+  ).run(
+    action.id,
+    action.brief,
+    !resume && reason === "interrupted" ? "policy-or-review-changed" : reason,
+  )
+  return resume
 }
 
 function prepareFeedbackDecisionIn(
@@ -1145,7 +1169,7 @@ async function prepareMergeAction(
     shutdown.throwIfAborted()
     lease.signal.throwIfAborted()
     preparation = "retry"
-    action.brief = "Automatic merge could not be confirmed. " + String(error).slice(0, 400)
+    action.brief = "Automatic merge could not be confirmed. " + String(error)
   }
   if (preparation === "retry" && claim.attempts >= 2) {
     preparation = "manual"

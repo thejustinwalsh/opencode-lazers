@@ -157,7 +157,7 @@ export function configuredCompletionJev(decisions: ConfiguredDecisions): Complet
     )
     const { answers } = await client.systemOne(
       {
-        state: { packet, evidence: (JSON.stringify(evidence) ?? "").slice(0, 12000) },
+        state: { packet, evidence: JSON.stringify(evidence) ?? "" },
         questions: { ...questions, grounded: predicate(drill.question) },
       },
       { signal },

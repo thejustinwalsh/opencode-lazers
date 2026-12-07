@@ -48,7 +48,7 @@ export async function prepareExternalRetainedCandidate(
   if (violations.length)
     throw new Error(
       `External retained candidate changes protected or out-of-scope paths: ${violations
-        .slice(0, 20)
+
         .map((change) => change.path)
         .join(", ")}`,
     )

@@ -1119,7 +1119,7 @@ export class AttemptAdvance {
         return
       }
       // The host or the continuation checks refused: say so, with the reason, on the hold.
-      const text = errorText(error).slice(0, 500) || "Resume was refused without a reason"
+      const text = errorText(error) || "Resume was refused without a reason"
       this.store.record(planID, attempt.task_id, "WORKER_AUTO_RESUME_REFUSED", {
         ...tried,
         stoppedAt: this.latestStopAt(planID, attempt),

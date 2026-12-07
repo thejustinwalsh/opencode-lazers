@@ -302,9 +302,7 @@ export class AdoptionExecution {
       adoption.target_branch,
     )
     if (violations.length)
-      throw new Error(
-        `Candidate contains out-of-scope changes: ${violations.slice(0, 20).join(", ")}`,
-      )
+      throw new Error(`Candidate contains out-of-scope changes: ${violations.join(", ")}`)
     const branches = remainingIntegrationOrder(
       input.integrationOrder,
       planWorkNodes(this.runtime.store, plan.id),

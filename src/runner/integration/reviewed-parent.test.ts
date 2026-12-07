@@ -8,7 +8,7 @@ import {
   runPlan,
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
-import { backfillReviewedParentRefs } from "../store.ts"
+import { RunnerStore } from "../store.ts"
 import { taskHandoff } from "../task-handoff.ts"
 import { git } from "../artifacts.ts"
 
@@ -306,8 +306,28 @@ test("an explicitly reviewed parent starts its child before remote integration a
   const childTarget = await f.runtime.command(bindChild, "owner")
   f.repository.atomic((db) => {
     db.query("DELETE FROM runner_reviewed_parent_refs WHERE child_plan_id=?").run(planID)
-    backfillReviewedParentRefs(db)
+    db.exec("UPDATE schema_modules SET generation=33 WHERE module='runner'")
   })
+  await new RunnerStore(f.repository).transitionIndexes
+  f.repository.atomic((db) => {
+    db.exec(`
+      CREATE TEMP TRIGGER detect_repeated_backfill BEFORE INSERT ON runner_reviewed_parent_refs
+      BEGIN SELECT RAISE(ABORT, 'generation 34 stack relationships already indexed'); END;
+      DROP INDEX runner_evidence_attempt_kind;
+      UPDATE schema_modules SET generation=34 WHERE module='runner';
+    `)
+  })
+  await new RunnerStore(f.repository).transitionIndexes
+  expect(
+    f.repository.read((db) =>
+      db
+        .query(
+          "SELECT name FROM sqlite_master WHERE type='index' AND name='runner_evidence_attempt_kind'",
+        )
+        .get(),
+    ),
+  ).toBeTruthy()
+  f.repository.atomic((db) => db.exec("DROP TRIGGER detect_repeated_backfill"))
   const plannedRelations = (taskID: string) =>
     f.repository.read(
       (db) => taskHandoff(db, { projectDirectory: f.root, planID, taskID })?.stackRelations,

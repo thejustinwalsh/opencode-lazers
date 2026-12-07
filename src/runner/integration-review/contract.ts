@@ -126,7 +126,7 @@ export const IntegrationReviewCompletionSchema = z.object({
   score: z.number().min(0).max(1).optional(),
   failureCount: z.int().nonnegative(),
   failureLimit: z.int().positive(),
-  feedback: z.string().trim().min(1).max(2_000).optional(),
+  feedback: z.string().trim().min(1).optional(),
   packet: SelfEvaluationPacket.optional(),
   assistantID: z.string().min(1).optional(),
   callID: z.string().min(1).optional(),

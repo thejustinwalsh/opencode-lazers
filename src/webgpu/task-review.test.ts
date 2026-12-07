@@ -3,7 +3,7 @@ import { validProposal } from "../../test/proposal.ts"
 import { TaskReviewer } from "./task-review.ts"
 import type { ReviewInput, ReviewStore } from "./task-review.ts"
 import { reviewChecks, reviewQuestions } from "./review-questions.ts"
-import { SYSTEM_ONE_TRANSPORT_MAX_CHARS, SystemOneRequest } from "./system-one.ts"
+import { SystemOneRequest } from "./system-one.ts"
 import type { SystemOneInput, SystemOneOutput } from "./system-one.ts"
 
 const draft = (): ReviewInput => ({
@@ -24,7 +24,7 @@ test("self-review questions cover unnecessary requirements and repetition as wel
   expect(verification.guidance).toContain("observe in the live product")
 })
 
-test("System One separates its transport envelope from measured token capacity", () => {
+test("System One preserves long decision requests for the provider to handle", () => {
   const makeRequest = (instructions: string) => ({
     model: "d1-omni-2b" as const,
     state: "",
@@ -32,24 +32,12 @@ test("System One separates its transport envelope from measured token capacity",
     timeoutMs: 60_000,
   })
   const empty = makeRequest("")
-  const exact = makeRequest(
-    "x".repeat(SYSTEM_ONE_TRANSPORT_MAX_CHARS - JSON.stringify(empty).length),
-  )
-  expect(JSON.stringify(exact)).toHaveLength(SYSTEM_ONE_TRANSPORT_MAX_CHARS)
-  expect(SystemOneRequest.parse(exact)).toMatchObject({
-    state: exact.state,
-    questions: exact.questions,
+  const long = makeRequest("x".repeat(128_000))
+  expect(JSON.stringify(long).length).toBeGreaterThan(64_000)
+  expect(SystemOneRequest.parse(long)).toMatchObject({
+    state: empty.state,
+    questions: long.questions,
   })
-
-  const oversized = makeRequest(
-    "x".repeat(SYSTEM_ONE_TRANSPORT_MAX_CHARS - JSON.stringify(empty).length + 1),
-  )
-  const rejected = SystemOneRequest.safeParse(oversized)
-  expect(rejected.success).toBe(false)
-  if (!rejected.success)
-    expect(rejected.error.issues.map((issue) => issue.message).join(" ")).toContain(
-      "serialized transport envelope",
-    )
 })
 const memory = () => {
   const data = new Map<string, unknown>()
@@ -82,7 +70,7 @@ function reply(input: SystemOneInput, score: (id: string) => number = () => 0.95
   }
 }
 
-test("structural errors and oversized tasks never invoke the model or save a review", async () => {
+test("structural errors are rejected while long tasks reach the model", async () => {
   const store = memory()
   let calls = 0
   const reviewer = new TaskReviewer(store, {
@@ -101,9 +89,11 @@ test("structural errors and oversized tasks never invoke the model or save a rev
     reference: "a".repeat(8_000),
     revision: null,
   }))
-  expect((await reviewer.verify(large, "owner", AbortSignal.timeout(1000))).status).toBe("invalid")
-  expect(calls).toBe(0)
-  expect(store.data.size).toBe(0)
+  expect((await reviewer.verify(large, "owner", AbortSignal.timeout(1000))).status).toBe(
+    "completed",
+  )
+  expect(calls).toBeGreaterThan(0)
+  expect(store.data.size).toBeGreaterThan(0)
 })
 
 test("task adapter preserves its storage key, record/history shape, and result fields", async () => {
@@ -356,7 +346,6 @@ test("one review round splits a larger question collection into bounded complete
     systemOne: async (request) => {
       calls++
       expect(Object.keys(request.questions).length).toBeLessThanOrEqual(16)
-      expect(JSON.stringify(request).length).toBeLessThanOrEqual(SYSTEM_ONE_TRANSPORT_MAX_CHARS)
       expect(request.state).toEqual(expectedState)
       for (const [name, question] of Object.entries(request.questions)) {
         expect(Object.hasOwn(seenQuestions, name)).toBe(false)
@@ -416,7 +405,6 @@ test("a 7,026-character shared state and 14 checks stay intact in one transport 
   const request = calls[0]!
   if (!("findings" in result)) throw Error("Expected findings")
   expect(JSON.stringify(request).length).toBeGreaterThan(8_000)
-  expect(JSON.stringify(request).length).toBeLessThanOrEqual(SYSTEM_ONE_TRANSPORT_MAX_CHARS)
   expect(request.state).toEqual(expectedState)
   expect(request.questions).toEqual(reviewQuestions(reviewChecks(input.task)))
   expect(Object.keys(request.questions)).toHaveLength(14)
@@ -621,17 +609,15 @@ test("a changed checklist cannot reuse an earlier review; a new review preserves
   ).toBe(true)
 })
 
-test("an input over a review limit says to split the item, not to shorten it", async () => {
+test("long evidence is passed through without a runtime split instruction", async () => {
   const reviewer = new TaskReviewer(memory(), {} as never)
   const result = (await reviewer.verify(
     { ...draft(), evidence: Array.from({ length: 21 }, () => "a recorded fact") },
     "owner",
     new AbortController().signal,
   )) as { status: string; errors: { path: string; message: string }[] }
-  expect(result.status).toBe("invalid")
-  expect(result.errors[0]).toEqual({
-    path: "evidence",
-    message:
-      "This item is too large for one task: split it into tasks in the plan (limit: 20 entries).",
-  })
+  expect(result.status).toBe("unavailable")
+  expect(result.errors ?? []).not.toContainEqual(
+    expect.objectContaining({ message: expect.stringContaining("split") }),
+  )
 })

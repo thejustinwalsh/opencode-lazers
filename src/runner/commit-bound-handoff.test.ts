@@ -162,6 +162,11 @@ test("a committed handoff keeps its approved SHA while later workspace edits sta
   await drive(f.runtime, 2)
   const attempt = f.store.attempts(f.receipt.planID)[0]!
   const taskID = f.tasks[0]!.id
+  const authoredSummary = "accepted result detail ".repeat(400)
+  const authoredEvidence = Array.from(
+    { length: 24 },
+    (_, index) => `evidence-${index}: ${authoredSummary}`,
+  )
   await Bun.write(`${f.root}/a.txt`, "approved\n")
   const selected = await snapshotSelectedCommit({
     directory: f.root,
@@ -180,6 +185,35 @@ test("a committed handoff keeps its approved SHA while later workspace edits sta
       selected.commit,
       attempt.id,
     )
+    db.query(
+      `INSERT INTO runner_task_results(attempt_id,assignment_id,input_id,state,result,assistant_id)
+       VALUES(?,?,?,?,?,?)`,
+    ).run(
+      attempt.id,
+      attempt.message_id,
+      attempt.message_id,
+      "accepted",
+      JSON.stringify({
+        summary: authoredSummary,
+        evidence: authoredEvidence,
+        observations: authoredEvidence,
+      }),
+      "assistant",
+    )
+    const evidence = db.query(
+      `INSERT INTO runner_evidence(id,plan_id,task_id,attempt_id,assertion_id,kind,artifact,body,created_at)
+       VALUES(?,?,?,?,NULL,'verification',?,?,?)`,
+    )
+    for (let index = 0; index < 140; index++)
+      evidence.run(
+        `handoff-evidence-${index}`,
+        f.receipt.planID,
+        taskID,
+        attempt.id,
+        selected.commit,
+        JSON.stringify({ id: `check-${index}`, exitCode: 0, phasesComplete: true }),
+        index,
+      )
   })
   await Bun.write(`${f.root}/b.txt`, "unapproved follow-up\n")
   // The source index is allowed to contain the selected bytes. Drift compares the live tree to
@@ -209,6 +243,14 @@ test("a committed handoff keeps its approved SHA while later workspace edits sta
     dirtyPaths: ["b.txt"],
   })
   expect(handoff?.acceptedResult?.artifact).toBe(selected.commit)
+  expect(handoff?.acceptedResult?.result?.summary).toBe(authoredSummary)
+  expect(handoff?.acceptedResult?.result?.evidence).toEqual(authoredEvidence)
+  expect(handoff?.acceptedResult?.result?.observations).toEqual(authoredEvidence)
+  expect(
+    handoff?.checkEvidence
+      .filter((check) => check.id.startsWith("handoff-evidence-"))
+      .map((check) => check.id),
+  ).toEqual(Array.from({ length: 140 }, (_, index) => `handoff-evidence-${index}`).reverse())
 })
 
 test("a lost candidate-worktree acknowledgement is reconciled without double creation", async () => {

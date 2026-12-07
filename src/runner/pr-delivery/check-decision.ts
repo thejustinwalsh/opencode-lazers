@@ -15,7 +15,7 @@ export const PrCheckDecision = z.strictObject({
   actionID: z.uuid(),
   taskID: z.uuid(),
   commit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
-  summary: z.string().trim().min(1).max(2000),
+  summary: z.string().trim().min(1),
   outcome: z.enum(["fixed", "request-audit", "request-verification"]),
 })
 
@@ -137,7 +137,7 @@ export async function completePrCheck(
       assumptions: [],
       exclusions: [],
       writeScope: [],
-      guidance: action.brief.slice(0, 2000),
+      guidance: action.brief,
       context: [{ reference: pr.pullRequestURL, revision: input.commit }],
       acceptance: [
         {

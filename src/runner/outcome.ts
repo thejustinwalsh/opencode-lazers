@@ -1,5 +1,5 @@
 import { FallowAcceptance } from "../audit/contract.ts"
-import { findingLine, renderNotice } from "../audit/fallow-render.ts"
+import { renderNotice } from "../audit/fallow-render.ts"
 import { ScopeReport, scopeNotice } from "./scope.ts"
 import {
   HEALTH_CHECK_STATUS,
@@ -199,10 +199,9 @@ function taskReference(item: { taskID?: unknown; taskIDs?: unknown }): string {
 function planFallowNotice(fallow: unknown): string {
   const parsed = FallowAcceptance.safeParse(fallow)
   if (!parsed.success) return ""
-  const live = parsed.data.package.findings.filter((f) => f.attribution !== "inherited")
-  if (!live.length) return ""
-  const lines = live
-    .slice(0, 10)
-    .map((item) => `- ${item.severity} ${findingLine(item)}${taskReference(item)}`)
-  return `\nFallow audit of the combined plan, verdict ${parsed.data.package.verdict} (${live.length} findings):\n${lines.join("\n")}\nThe plan is accepted. Send a finding back to the named task, submit a cleanup task, or accept it.`
+  const { package: pkg, dispositions } = parsed.data
+  if (!pkg.findings.length && !pkg.config.classesNotChecked.length && !dispositions?.length)
+    return ""
+  const report = renderNotice(pkg, dispositions, taskReference)
+  return `\nFallow audit of the combined plan, verdict ${pkg.verdict} (${pkg.findings.length} findings):\n${report}\nThe plan is accepted.${pkg.findings.some((item) => item.attribution !== "inherited") ? " Send a finding back to the named task, submit a cleanup task, or accept it." : ""}`
 }

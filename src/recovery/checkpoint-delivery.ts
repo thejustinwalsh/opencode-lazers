@@ -70,7 +70,7 @@ export async function deliverCheckpoint(
       confirm: () => store.assertCheckpointTarget(command.requestID, caller),
     })
   } catch (error) {
-    return finish(false, `Native admission outcome is unknown: ${String(error).slice(0, 400)}`)
+    return finish(false, `Native admission outcome is unknown: ${String(error)}`)
   }
   return finish(true)
 }

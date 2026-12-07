@@ -3,7 +3,7 @@ import { TaskClassification } from "./task-classification.ts"
 import { TaskPersonaSchema } from "./personas/schema.ts"
 import { REFERENCE_EXACT } from "./projects/code.ts"
 
-const text = z.string().min(1).max(8_000).regex(/\S/, "Must contain non-whitespace text")
+const text = z.string().min(1).regex(/\S/, "Must contain non-whitespace text")
 /** Reserved for the runtime's own `fallow audit` receipt; authored checks cannot use it. */
 export const FALLOW_CHECK_ID = "fallow-audit"
 /** The name before the rename. Still reserved, and still recognised on history recorded under it. */

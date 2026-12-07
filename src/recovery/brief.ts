@@ -85,10 +85,9 @@ export type RecoveryBrief = {
   adviceRevisions: number
 }
 
-const OUTPUT_TAIL = 600
 const iso = (at: number) => new Date(at).toISOString()
 
-/** Checks the runtime ran for the task whose latest result failed; only the tail of their output. */
+/** Checks the runtime ran for the task whose latest result failed. */
 function readFailingChecks(db: Database, taskID: string): FailingCheck[] {
   const latest = new Map<string, FailingCheck>()
   let cursor = 0
@@ -103,16 +102,16 @@ function readFailingChecks(db: Database, taskID: string): FailingCheck[] {
           err: string | null
           out: string | null
         },
-        [number, number, string, number]
+        [string, number]
       >(
         `SELECT rowid AS row,json_extract(body,'$.id') AS id,json_extract(body,'$.command') AS command,
-                json_extract(body,'$.exitCode') AS exit,substr(json_extract(body,'$.stderr'),?) AS err,
-                substr(json_extract(body,'$.stdout'),?) AS out
+                json_extract(body,'$.exitCode') AS exit,json_extract(body,'$.stderr') AS err,
+                json_extract(body,'$.stdout') AS out
            FROM runner_evidence
           WHERE attempt_id IN (SELECT id FROM runner_attempts WHERE task_id=?)
             AND kind='verification' AND rowid>? ORDER BY rowid LIMIT 64`,
       )
-      .all(-OUTPUT_TAIL, -OUTPUT_TAIL, taskID, cursor)
+      .all(taskID, cursor)
     for (const row of rows)
       if (row.exit === 0) latest.delete(row.id)
       else
@@ -120,7 +119,7 @@ function readFailingChecks(db: Database, taskID: string): FailingCheck[] {
           id: row.id,
           command: row.command,
           exitCode: row.exit,
-          output: `${row.err ?? ""}\n${row.out ?? ""}`.trim().slice(-OUTPUT_TAIL),
+          output: `${row.err ?? ""}\n${row.out ?? ""}`.trim(),
         })
     if (rows.length < 64) break
     cursor = rows.at(-1)!.row
@@ -141,7 +140,7 @@ function failingCommand(episode: CheckEpisode): FailingCommand {
     firstFailedAt: episode.firstFailure ? iso(episode.firstFailure.observedAt) : null,
     lastFailedAt: iso(last.observedAt),
     lastPassedAt: episode.lastPass ? iso(episode.lastPass.observedAt) : null,
-    output: last.output.trim().slice(-OUTPUT_TAIL),
+    output: last.output.trim(),
     evidence: { attemptID: last.attemptID, sequence: last.sequence },
   }
 }
@@ -304,49 +303,47 @@ const CAUSE: Record<CheckEpisode["trend"], string> = {
   unknown: "trend unknown",
 }
 
-const indent = (text: string) => text.split("\n").map((line) => `       ${line}`)
+function appendIndented(lines: string[], text: string) {
+  for (const line of text.split("\n")) lines.push(`       ${line}`)
+}
 
 /** The brief as a notice carries it, in order of what decides. Absent facts are left out. */
 export function renderRecoveryBrief(brief: RecoveryBrief): string[] {
   const lines: string[] = []
   const { workerTime, usage, account } = brief
   for (const check of brief.failingCommands) {
-    const tests = check.failingTests.length
-      ? `; failing: ${check.failingTests.slice(0, 6).join(" | ")}${check.failingTests.length > 6 ? ` and ${check.failingTests.length - 6} more` : ""}`
-      : ""
+    const tests = check.failingTests.length ? `; failing: ${check.failingTests.join(" | ")}` : ""
     lines.push(
       `Failing: \`${check.command}\` in ${check.workdir}, ${check.failedRuns} run(s) with no pass${check.lastPassedAt ? ` since ${check.lastPassedAt}` : " recorded"}, exit ${check.exitCode}, ${CAUSE[check.trend]}${tests}; progress ${check.evidence.sequence} of attempt ${check.evidence.attemptID}`,
     )
     const output = check.output
-    if (output) lines.push(...indent(output))
+    if (output) appendIndented(lines, output)
   }
   if (brief.failedOnce) lines.push(`${brief.failedOnce} other command(s) failed once.`)
-  for (const check of brief.failingChecks)
-    lines.push(
-      `Declared check ${check.id} failed, exit ${check.exitCode}: \`${check.command}\``,
-      ...(check.output ? indent(check.output) : []),
-    )
-  for (const correction of brief.corrections)
+  for (const check of brief.failingChecks) {
+    lines.push(`Declared check ${check.id} failed, exit ${check.exitCode}: \`${check.command}\``)
+    if (check.output) appendIndented(lines, check.output)
+  }
+  for (const correction of brief.corrections) {
     lines.push(
       `Correction ${correction.requestID} (${correction.requestedAt}, ${correction.delivery}${correction.answered ? ", answered" : ", not answered"}): ${RESULT[correction.result]}${correction.check ? `; check \`${correction.check}\`` : ""}`,
-      ...(correction.guidance ? indent(correction.guidance) : []),
     )
+    if (correction.guidance) appendIndented(lines, correction.guidance)
+  }
   if (brief.unclassified)
     lines.push(
       `${brief.unclassified} earlier checkpoint(s) recorded no intent and are not counted as corrections.`,
     )
-  if (account)
-    lines.push(
-      `Worker's account (${account.at}; its own words, compare with the runs above):`,
-      ...indent(`Done: ${account.completed}`),
-      ...account.attempted.flatMap((item) => indent(`Tried: ${item}`)),
-      ...account.currentBlockers.flatMap((item) => indent(`Blocked: ${item}`)),
-      ...indent(`Next: ${account.nextApproach}`),
-    )
-  else if (brief.statusRequests) lines.push("Worker's account: asked for, not given yet.")
+  if (account) {
+    lines.push(`Worker's account (${account.at}; its own words, compare with the runs above):`)
+    appendIndented(lines, `Done: ${account.completed}`)
+    for (const item of account.attempted) appendIndented(lines, `Tried: ${item}`)
+    for (const item of account.currentBlockers) appendIndented(lines, `Blocked: ${item}`)
+    appendIndented(lines, `Next: ${account.nextApproach}`)
+  } else if (brief.statusRequests) lines.push("Worker's account: asked for, not given yet.")
   if (brief.edited.length)
     lines.push(
-      `Observed edits${brief.corrections.some((c) => c.seenAt) ? " since the last correction was seen" : ""}: ${brief.edited.slice(0, 6).join(", ")}${brief.edited.length > 6 ? ` and ${brief.edited.length - 6} more` : ""} (edit/patch tools; attempts, not progress)`,
+      `Observed edits${brief.corrections.some((c) => c.seenAt) ? " since the last correction was seen" : ""}: ${brief.edited.join(", ")} (edit/patch tools; attempts, not progress)`,
     )
   lines.push(
     [

@@ -958,7 +958,7 @@ function writeReviewedParentRefs(db: Database, project: string, planID: string, 
 }
 
 /** Rebuild the indexed stack edges once when an older runner schema is upgraded. */
-export function backfillReviewedParentRefs(db: Database) {
+function backfillReviewedParentRefs(db: Database) {
   db.exec(`
     INSERT OR IGNORE INTO runner_reviewed_parent_refs
       (project_directory,parent_task_id,child_task_id,child_plan_id,created_at)
@@ -1006,7 +1006,7 @@ export class RunnerStore {
       "runner",
       schemaModules.runner.generation,
       schemaModules.runner.tables,
-      (db) => {
+      (db, previousGeneration) => {
         retireConflictScans(db)
         retireUnusedIndexes(db)
         installIdentityKeys(db)
@@ -1144,12 +1144,16 @@ export class RunnerStore {
         id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES runner_plans(id), task_id TEXT, attempt_id TEXT REFERENCES runner_attempts(id),
         assertion_id TEXT, kind TEXT NOT NULL, artifact TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS runner_evidence_attempt_kind ON runner_evidence(attempt_id,kind);
       CREATE TABLE IF NOT EXISTS runner_outbox (
         id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES runner_plans(id), session_id TEXT NOT NULL,
         message_id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL, state TEXT NOT NULL, resume INTEGER NOT NULL,
         metadata TEXT, receipt TEXT,
         receipt_count INTEGER NOT NULL DEFAULT 0, receipt_last_kind TEXT
       );
+      CREATE INDEX IF NOT EXISTS runner_outbox_accepted_attempt
+        ON runner_outbox(json_extract(payload,'$.attemptID'))
+        WHERE json_valid(payload) AND json_extract(payload,'$.status')='task-accepted';
       CREATE TABLE IF NOT EXISTS runner_outbox_receipts (
         outbox_id TEXT NOT NULL REFERENCES runner_outbox(id) ON DELETE CASCADE,
         seq INTEGER NOT NULL, kind TEXT, body TEXT NOT NULL,
@@ -1515,7 +1519,7 @@ export class RunnerStore {
         // Generation 12: retained verification is one call; its generations and bindings are gone.
         retireRetainedVerificationGates(db)
         installTaskPhases(db)
-        backfillReviewedParentRefs(db)
+        if (previousGeneration < 34) backfillReviewedParentRefs(db)
       },
     )
     installPrioritySchema(repository)
