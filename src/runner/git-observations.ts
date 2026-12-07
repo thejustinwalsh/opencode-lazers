@@ -1,4 +1,5 @@
 import { commitIsAncestor, gitAsync } from "./artifacts.ts"
+import { isObjectID } from "./integration/git.ts"
 
 type Outcome = { ok: true; value: unknown } | { ok: false; error: unknown }
 
@@ -41,7 +42,7 @@ export class GitObservations {
     const matches = output.split(/\r?\n/).flatMap((line) => {
       const [objectID, observedRef, extra] = line.split("\t")
       if (observedRef !== ref) return []
-      if (extra !== undefined || !/^[0-9a-f]{40,64}$/.test(objectID ?? ""))
+      if (extra !== undefined || !isObjectID(objectID))
         throw new Error(`Git returned an invalid remote branch ${remote}/${branch}`)
       return [objectID]
     })

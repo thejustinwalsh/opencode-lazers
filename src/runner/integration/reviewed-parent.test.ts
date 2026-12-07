@@ -255,7 +255,10 @@ test("an explicitly reviewed parent starts its child before remote integration a
   const targetBranch = "feature/reviewed-parent"
   const childBranch = "feature/reviewed-child"
   git(f.root, ["remote", "add", "github", "https://github.com/example/lazers.git"])
-  serveTestGitHubRemote(f.root)
+  const bareRemote = `${f.root}/.git/github.git`
+  git(f.root, ["init", "--bare", bareRemote])
+  git(f.root, ["push", bareRemote, "refs/heads/main:refs/heads/main"])
+  serveTestGitHubRemote(f.root, bareRemote)
   git(f.root, ["branch", targetBranch, parentArtifact])
   const integrationCandidate = git(f.root, [
     "commit-tree",

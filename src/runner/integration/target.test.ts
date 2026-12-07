@@ -493,8 +493,13 @@ test("GitHub target enrollment uses the current remote base while local targets 
     "test: advance remote main",
   )
   const bareRemote = `${f.root}/.git/github.git`
-  git(f.root, ["init", "--bare", bareRemote])
-  git(f.root, ["push", bareRemote, `${remoteTip}:refs/heads/main`])
+  git(f.root, ["init", "--bare", "--initial-branch=unused", bareRemote])
+  git(f.root, [
+    "push",
+    bareRemote,
+    `${remoteTip}:refs/heads/main`,
+    `${f.base}:refs/heads/archive/refs/heads/main`,
+  ])
   serveTestGitHubRemote(f.root, bareRemote)
   git(f.root, ["remote", "add", "github", "git@github.com:example/repository.git"])
   git(f.root, ["branch", "feature/remote-base", remoteTip])
@@ -514,7 +519,7 @@ test("GitHub target enrollment uses the current remote base while local targets 
   await f.runtime.command(target, "owner")
   expect(
     new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(target.targetBranch),
-  ).toMatchObject({ target: { baseRevision: remoteTip, remote: "github" } })
+  ).toMatchObject({ target: { baseRevision: remoteTip, remote: "github", mergePolicy: "manual" } })
   expect(git(f.root, ["rev-parse", "refs/heads/main"])).toBe(f.base)
 
   const staleBranch = "feature/stale-remote-base"
@@ -533,6 +538,29 @@ test("GitHub target enrollment uses the current remote base while local targets 
   expect(new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(staleBranch)).toBe(
     undefined,
   )
+
+  git(f.root, ["push", bareRemote, ":refs/heads/main"])
+  await expect(
+    f.runtime.command(
+      {
+        ...target,
+        requestID: "reject-missing-remote-base",
+        targetBranch: staleBranch,
+        targetBaseRevision: f.base,
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("Could not read exactly one remote branch github/main")
+  expect(new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(staleBranch)).toBe(
+    undefined,
+  )
+
+  expect(
+    await f.runtime.command(
+      { ...target, requestID: "keep-enrolled-target-without-remote-base" },
+      "owner",
+    ),
+  ).toMatchObject({ status: "integration-target-updated", target: { baseRevision: remoteTip } })
 
   const localBranch = "feature/local-base"
   git(f.root, ["branch", localBranch, f.base])

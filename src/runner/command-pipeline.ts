@@ -37,7 +37,7 @@ import {
 } from "../code-review/integrations/target-store.ts"
 import type { HostSession } from "./host.ts"
 import { CommandInput, PlanInput, type ModelPolicy } from "./schema.ts"
-import { githubRepositoryFromRemote } from "../projects/github-remote.ts"
+import { enrollmentBaseHead, enrollmentRepository } from "./integration/target-enrollment.ts"
 import type { CommandInput as PlanCommand } from "./schema.ts"
 import {
   PlanMovedDuringCommand,
@@ -688,29 +688,8 @@ export class CommandPipeline {
     obs.git(directory, ["check-ref-format", "--branch", baseBranch])
     const targetStore = new CodeReviewIntegrationTargetStore(this.store.repository)
     const existing = targetStore.targetByBranch(targetBranch)
-    const remote = command.targetRemote ?? existing?.target.remote
-    let repository: string | undefined
-    if (remote) {
-      const remoteNames = obs
-        .git(directory, ["remote"])
-        .split(/\r?\n/)
-        .map((remote) => remote.trim())
-        .filter(Boolean)
-      if (!remoteNames.includes(remote)) throw new Error("Selected Git remote is unavailable")
-      const remoteURL = obs.git(directory, ["remote", "get-url", "--", remote])
-      const pushURLs = obs
-        .git(directory, ["remote", "get-url", "--push", "--all", "--", remote])
-        .split(/\r?\n/)
-        .map((url) => url.trim())
-        .filter(Boolean)
-      repository = githubRepositoryFromRemote(remoteURL)
-      if (
-        !repository ||
-        pushURLs.length !== 1 ||
-        githubRepositoryFromRemote(pushURLs[0]!) !== repository
-      )
-        throw new Error("Choose a Git remote with a single push URL for the intended PR repository")
-    }
+    const remote = command.targetRemote ?? existing?.target.remote ?? undefined
+    const repository = remote ? enrollmentRepository(obs, directory, remote) : undefined
     const pr =
       repository && remote && command.targetPullRequest
         ? enrolledPullRequest(command.targetPullRequest, repository)
@@ -748,9 +727,17 @@ export class CommandPipeline {
       obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(targetBranch)}^{commit}`])
     const baseBranchHead =
       published?.baseHead ??
-      (remote && repository && !existing
-        ? obs.remoteBranch(directory, remote, baseBranch)
-        : obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(baseBranch)}^{commit}`]))
+      enrollmentBaseHead({
+        obs,
+        directory,
+        branch: baseBranch,
+        remote,
+        repository,
+        existing: !!existing,
+        targets: targetStore,
+        planBody: plan.body,
+        command,
+      })
     const resolvedBaseRevision =
       published?.baseHead ??
       obs.git(directory, ["rev-parse", "--verify", `${baseRevision}^{commit}`])
