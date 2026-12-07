@@ -153,7 +153,6 @@ export class DecisionViews {
     })
     void this.build(view.id)
     if (now - this.lastSweep > SWEEP_INTERVAL_MS) {
-      this.lastSweep = now
       try {
         // A held view is being read, however long ago it was opened.
         const held = [...this.active].filter(([, item]) => item.held > 0).map(([id]) => id)
@@ -161,6 +160,7 @@ export class DecisionViews {
           "UPDATE model_decision_views SET last_read_at=? WHERE id IN (SELECT value FROM json_each(?))",
         ).run(now, JSON.stringify(held))
         dropIdleDecisionViews(db, { now, idleMs: PROJECTION_IDLE_DROP_MS })
+        this.lastSweep = now
       } catch (error) {
         this.lastError = error instanceof Error ? error : new Error(String(error))
       }

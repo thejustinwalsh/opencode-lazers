@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { Database } from "bun:sqlite"
+import { Database, SQLiteError } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -13,7 +13,12 @@ import {
   sharedConnectionCount,
 } from "./storage.ts"
 import { ModelEvidenceStore } from "./models/source-store.ts"
-import { decisionViewKey, ensureDecisionViewSchema } from "./models/decision-store.ts"
+import {
+  decisionViewKey,
+  ensureDecisionViewSchema,
+  openDecisionView,
+  storedView,
+} from "./models/decision-store.ts"
 import type { DecisionViewCall } from "./models/decision-view-build.ts"
 import { StoredDecisionViewRequestSchema } from "./models/decision-view-build.ts"
 import { registerDecisionViewOpener } from "./models/decision-view-registry.ts"
@@ -201,7 +206,12 @@ const contentionOperatorScope: OperatorScope = {
   directories: [CONTENTION_PROJECT],
 }
 
-function modelContentionFixture(admissionDeadlineMs?: number) {
+function modelContentionFixture(
+  options: {
+    admissionDeadlineMs?: number
+    onRoute?: () => void
+  } = {},
+) {
   const directory = mkdtempSync(join(tmpdir(), "lazers-model-contention-"))
   directories.push(directory)
   const path = join(directory, "tasks.sqlite")
@@ -219,17 +229,23 @@ function modelContentionFixture(admissionDeadlineMs?: number) {
         return { unchanged: true, identity: call.known ?? "unchanged" }
       },
     },
-    async () => [],
+    async () => {
+      options.onRoute?.()
+      return []
+    },
   )
-  const attempted = Promise.withResolvers<void>()
+  const busyAttempt = Promise.withResolvers<void>()
   const unregister = registerDecisionViewOpener(CONTENTION_PROJECT, {
     datastoreID: CONTENTION_DATASTORE,
-    ...(admissionDeadlineMs === undefined ? {} : { admissionDeadlineMs }),
+    ...(options.admissionDeadlineMs === undefined
+      ? {}
+      : { admissionDeadlineMs: options.admissionDeadlineMs }),
     open(request) {
       try {
         return views.open(CONTENTION_PROJECT, StoredDecisionViewRequestSchema.parse(request))
-      } finally {
-        attempted.resolve()
+      } catch (error) {
+        if (error instanceof SQLiteError && error.code === "SQLITE_BUSY") busyAttempt.resolve()
+        throw error
       }
     },
     release: (viewID) => views.release(viewID),
@@ -255,7 +271,7 @@ function modelContentionFixture(admissionDeadlineMs?: number) {
     shared.release()
   })
   return {
-    attempted: attempted.promise,
+    busyAttempt: busyAttempt.promise,
     builds,
     path,
     repository,
@@ -319,7 +335,7 @@ function beginContentionLock(path: string) {
 test.each(["ordinary", "pooled"] as const)(
   "%s Models stream admission retries a temporary external writer lock",
   async (kind) => {
-    const { attempted, builds, path, repository, service, views } = modelContentionFixture()
+    const { busyAttempt, builds, path, repository, service, views } = modelContentionFixture()
     const lock = beginContentionLock(path)
     let settled = false
     const opening = openModelView(service, kind).finally(() => {
@@ -327,7 +343,7 @@ test.each(["ordinary", "pooled"] as const)(
     })
     void opening.catch(() => {})
     try {
-      await Promise.race([attempted, opening])
+      expect(await Promise.race([busyAttempt, opening])).toBeUndefined()
       expect(settled).toBe(false)
       expect(service.size).toBe(0)
 
@@ -373,7 +389,9 @@ test.each(["ordinary", "pooled"] as const)(
 )
 
 test("exhausted Models view admission leaves no row, holder, stream, or build", async () => {
-  const { builds, path, repository, service, views } = modelContentionFixture(100)
+  const { builds, path, repository, service, views } = modelContentionFixture({
+    admissionDeadlineMs: 100,
+  })
   beginContentionLock(path)
   let ticks = 0
   const timer = setInterval(() => ticks++, 5)
@@ -389,6 +407,33 @@ test("exhausted Models view admission leaves no row, holder, stream, or build", 
   expect(builds).toHaveLength(0)
 })
 
+test("an idle DecisionViews sweep interrupted by an external writer retries on the next open", () => {
+  let lock: ReturnType<typeof beginContentionLock> | undefined
+  const { path, repository, views } = modelContentionFixture({
+    // The route read starts after admission commits, but before the maintenance writes.
+    onRoute: () => {
+      lock ??= beginContentionLock(path)
+    },
+  })
+  const idleID = repository.atomic(
+    (db) => openDecisionView(db, "/idle-project", CONTENTION_REQUEST, 0).id,
+  )
+  const idleView = () => repository.read((db) => storedView(db, idleID))
+  try {
+    const id = views.open(CONTENTION_PROJECT, CONTENTION_REQUEST)
+    expect(views.lastError).toBeInstanceOf(SQLiteError)
+    expect(views.lastError).toMatchObject({ code: "SQLITE_BUSY" })
+    expect(idleView()?.id).toBe(idleID)
+    lock!.unlock()
+
+    expect(views.open(CONTENTION_PROJECT, CONTENTION_REQUEST)).toBe(id)
+    expect(idleView()).toBeUndefined()
+    expect(views.holders(id)).toBe(2)
+  } finally {
+    lock?.unlock()
+  }
+})
+
 test.each([
   "opener unregistered",
   "opener replaced",
@@ -400,7 +445,7 @@ test.each([
   const opening = openModelView(fixture.service, "pooled")
   let unregisterReplacement: (() => void) | undefined
   try {
-    await Promise.race([fixture.attempted, opening])
+    expect(await Promise.race([fixture.busyAttempt, opening])).toBeUndefined()
     if (reason === "opener unregistered") fixture.unregister()
     else if (reason === "opener replaced")
       unregisterReplacement = registerDecisionViewOpener(CONTENTION_PROJECT, {
