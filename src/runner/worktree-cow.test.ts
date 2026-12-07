@@ -149,7 +149,7 @@ test("an external checkout filter in the requested ref keeps the ordinary checko
   }
 })
 
-test("unsupported forced clones leave an ordinary native Git worktree", async () => {
+test("unsupported clones and unproven worktree config keep ordinary native Git", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "lazers-native-worktree-fallback-")))
   try {
     await writeFile(join(root, "tracked.txt"), "ordinary checkout\n")
@@ -180,6 +180,12 @@ test("unsupported forced clones leave an ordinary native Git worktree", async ()
     ).resolves.toEqual({ directory: destination })
     expect(cloneAttempts).toBe(1)
     expect(await readFile(join(destination, "tracked.txt"), "utf8")).toBe("ordinary checkout\n")
+    await Effect.runPromise(strategy.remove({ directory: destination, force: false }))
+
+    // A new linked checkout may load a different config.worktree than the source.
+    await $`git -C ${root} config extensions.worktreeConfig true`.quiet()
+    await Effect.runPromise(strategy.create({ sourceDirectory: root, directory: destination }))
+    expect(cloneAttempts).toBe(1)
     await Effect.runPromise(strategy.remove({ directory: destination, force: false }))
   } finally {
     await rm(root, { recursive: true, force: true })

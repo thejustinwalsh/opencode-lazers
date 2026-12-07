@@ -11,6 +11,7 @@ import { TaskRepository } from "../../src/storage.ts"
 import { probeNativeWorktreeStorage } from "./native-worktree-capabilities.ts"
 import { withNativeServer } from "./native-server.fixture.ts"
 import { waitFor } from "./native-scheduler-support.ts"
+import { linkedCheckoutWriter } from "./linked-checkout-writer.fixture.ts"
 
 const started = "started\n"
 const initialTracked = "project edit\n"
@@ -90,6 +91,9 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
       const projectKey = (await projectKeyFor(root)).key
       const worktreeRoot = root + ".worktrees"
       const requestedRef = (await $`git -C ${root} rev-parse HEAD`.text()).trim()
+      // An unrelated, anchored Git policy must not disable either positive CoW path.
+      const unrelated = "includeIf.gitdir:~/unrelated-project/.path"
+      await $`git -C ${root} config ${unrelated} ${join(fixture.state, "not-included.gitconfig")}`.quiet()
       await mkdir(worktreeRoot, { recursive: true })
       const storageCapabilities = await probeNativeWorktreeStorage(source, fixture.state)
       const supportsClone = storageCapabilities.forcedClone
@@ -403,6 +407,16 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
         directory: unsafeTask,
         force: false,
       })
+
+      await linkedCheckoutWriter(
+        root,
+        () =>
+          host.worktree({
+            directory: join(worktreeRoot, "linked-checkout-writer"),
+            base: requestedRef,
+          }),
+        (directory) => client.worktree.remove({ projectID: project.id, directory, force: true }),
+      )
 
       const desktopWithoutStart = await nativeCreate("desktop-without-start")
       expect(await Bun.file(join(desktopWithoutStart.directory, "build/deps/value")).exists()).toBe(
