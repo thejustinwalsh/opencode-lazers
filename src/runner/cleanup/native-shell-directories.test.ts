@@ -51,3 +51,22 @@ test("daemon inventory refuses transport errors and invalid JSON", async () => {
   await expect(unavailable()).rejects.toThrow("inventory is unavailable")
   await expect(malformed()).rejects.toThrow("inventory is malformed")
 })
+
+test("only a missing host route delegates to the stock inventory and its errors hold cleanup", async () => {
+  let status = 404
+  let probes = 0
+  const cwd = resolve("detached")
+  const read = nativeShellWorkingDirectories(
+    service,
+    async () => new Response(null, { status }),
+    async () => {
+      if (++probes === 1) return [cwd]
+      throw new Error("daemon unreachable")
+    },
+  )
+  expect(await read()).toEqual([cwd])
+  await expect(read()).rejects.toThrow("daemon unreachable")
+  status = 403
+  await expect(read()).rejects.toThrow("HTTP 403")
+  expect(probes).toBe(2)
+})
