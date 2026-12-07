@@ -69,6 +69,23 @@ function noReplaceOperation(): RenameNoReplace | undefined {
   }
 }
 
+function availableNoReplaceOperation() {
+  try {
+    return noReplaceOperation()
+  } catch (error) {
+    // The libc or its rename symbol can be absent. Other probe errors must fail the test.
+    const symbol = process.platform === "darwin" ? "renamex_np" : "renameat2"
+    if (errorCode(error) === "ERR_DLOPEN_FAILED") return
+    if (
+      errorCode(error) === "ERR_INVALID_ARG_TYPE" &&
+      error instanceof Error &&
+      error.message.startsWith(`Symbol "${symbol}" not found`)
+    )
+      return
+    throw error
+  }
+}
+
 function knownNoReplaceUnavailable(errno: number) {
   return process.platform === "linux"
     ? [22, 38, 95].includes(errno)
@@ -97,7 +114,7 @@ export async function probeNativeWorktreeStorage(
       if (!unsupportedCloneCodes.has(errorCode(error) ?? "")) throw error
     }
 
-    const operation = noReplaceOperation()
+    const operation = availableNoReplaceOperation()
     if (!operation) return { forcedClone, atomicNoReplace: false }
     try {
       const staged = join(scratch, "staged")
