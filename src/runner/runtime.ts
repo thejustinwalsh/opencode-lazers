@@ -2101,8 +2101,13 @@ export class TaskRuntime {
           const facts = this.worktreeCleanup.cleanupFacts(planID)
           const state = facts.plan?.state
           if (!state || !["cleanup-blocked", "cancelled"].includes(state)) return
-          if (!this.worktreeCleanup.pendingOwnedWorktreeCleanup(facts)) return
-          if (!(await this.worktreeCleanup.worktreeCleanupFactsChanged(facts))) return
+          const verificationDue = facts.verificationRetryAt
+          if (verificationDue !== undefined && verificationDue > this.now())
+            this.wakeScheduler?.(Math.max(0, verificationDue - this.now()))
+          if (verificationDue === undefined || verificationDue > this.now()) {
+            if (!this.worktreeCleanup.pendingOwnedWorktreeCleanup(facts)) return
+            if (!(await this.worktreeCleanup.worktreeCleanupFactsChanged(facts))) return
+          }
           const plan = this.store.plan(planID)
           if (!plan || !["cleanup-blocked", "cancelled"].includes(plan.state)) return
           await this.worktreeCleanup.cleanupWorktrees(
@@ -2111,9 +2116,15 @@ export class TaskRuntime {
             plan.state === "cancelled" ? "cancellation" : "integration",
             facts,
           )
+          const next = this.worktreeCleanup.cleanupFacts(planID).verificationRetryAt
+          if (next !== undefined) this.wakeScheduler?.(Math.max(0, next - this.now()))
         })
         if (heartbeatFailed) throw heartbeatError
       }
+      const checkoutCleanupDelay = await sectionAsync("tick:retireFinishedCheckout", () =>
+        this.worktreeCleanup.retireFinishedCheckout(fence),
+      )
+      if (checkoutCleanupDelay !== undefined) this.wakeScheduler?.(checkoutCleanupDelay)
       // Stale failed or held work is handed to an Architect as one bundle, then delivered below.
       await sectionAsync("tick:recoveryBundle", async () => {
         // Each step stands alone: one that fails is recorded and the rest still run.

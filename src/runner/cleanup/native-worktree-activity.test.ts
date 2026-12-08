@@ -100,6 +100,7 @@ const quietWorker = async () => ({
   locationPendingForms: 0,
   runningShells: 0,
   pendingJobs: 0,
+  shellOutputAt: undefined,
 })
 
 test("native worktree observation settles only after a stable quiet inventory", async () => {

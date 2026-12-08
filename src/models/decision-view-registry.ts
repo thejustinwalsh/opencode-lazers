@@ -1,3 +1,5 @@
+import { waitForWriteLock } from "../storage.ts"
+
 /**
  * How a stream's `authorize` reaches the decision views of its project without importing the
  * Models server: `registerModelsServer` registers an opener per project directory, and the Models
@@ -7,6 +9,8 @@
 type Opener = {
   /** A pooled operator lease can only be opened by a producer of this datastore. */
   datastoreID?: string
+  /** An opener's admission retry budget; tests can keep contention checks short. */
+  admissionDeadlineMs?: number
   open(request: unknown): number
   release(viewID: number): void
   /** Read the agents' host routes again and store what changed (asynchronous, never awaited). */
@@ -14,6 +18,7 @@ type Opener = {
   refreshPricePolicy?(): Promise<void>
 }
 const key = Symbol.for("lazers.models.decisionViewOpeners.v1")
+const ADMISSION_DEADLINE_MS = 5_000
 const host = globalThis as typeof globalThis & { [key]?: Map<string, Opener[]> }
 const openers = (): Map<string, Opener[]> => (host[key] ??= new Map())
 
@@ -44,19 +49,20 @@ export function openDecisionViewFor(
   projectDirectory: string,
   request: unknown,
   datastoreID?: string,
-): number {
+  assertOpenCurrent?: () => void,
+): Promise<{ viewID: number; release(): void }> {
   const opener = findOpener(projectDirectory, datastoreID)
   if (!opener) throw new Error("Models scope is unavailable")
-  return opener.open(request)
-}
-
-/** A stream that `openDecisionViewFor` admitted no longer holds the view. */
-export function releaseDecisionViewFor(
-  projectDirectory: string,
-  viewID: number,
-  datastoreID?: string,
-) {
-  findOpener(projectDirectory, datastoreID)?.release(viewID)
+  return waitForWriteLock(
+    () => {
+      assertOpenCurrent?.()
+      if (findOpener(projectDirectory, datastoreID) !== opener)
+        throw new Error("Models scope is unavailable; reopen the stream")
+      const viewID = opener.open(request)
+      return { viewID, release: () => opener.release(viewID) }
+    },
+    { deadlineMs: opener.admissionDeadlineMs ?? ADMISSION_DEADLINE_MS },
+  )
 }
 
 /**

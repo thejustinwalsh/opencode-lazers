@@ -26,6 +26,7 @@ export type NativeServerLifecycle = {
 }
 
 type NativeServerOptions = {
+  worktreeCopyOnWrite?: boolean | { caches: string[] }
   decisionProbability?: (name: string) => number
   setup?: (root: string, configDirectory: string) => Promise<void>
   remoteURL?: string
@@ -183,7 +184,11 @@ export async function withNativeServer<A>(
           plugins: [
             {
               package: join(import.meta.dir, "entrypoints", "lazers"),
-              options: { dataDirectory, fallowReview: "off" },
+              options: {
+                dataDirectory,
+                fallowReview: "off",
+                worktreeCopyOnWrite: fixtureOptions.worktreeCopyOnWrite,
+              },
             },
             { package: join(import.meta.dir, "entrypoints", "scripted") },
           ],

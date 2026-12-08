@@ -68,3 +68,5 @@ Assignments.
 **Fallow.** Once the profile is set, if `audit` is `fallow` and no repository config exists, call `lz-fallow-config` to suggest, then dry-run, then `lz-fallow-config-set`.
 
 **No profile.** When the project has no runnable verify command, report that limitation and continue the requested work with applicable checks. The user can dismiss the setup notice; a missing profile does not block work.
+
+For repositories with costly worker checkouts, offer the optional LAZERS plugin setting `worktreeCopyOnWrite`. Enable it if the user wants shared tracked files and warm dependencies. Set `caches` to the project's ignored, relocatable dependency or build directories. An empty list shares tracked files alone. Keep ordinary Git worktrees available on hosts without reflink support.

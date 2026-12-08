@@ -409,7 +409,9 @@ function observationIdentity(input: {
       archived: session.time.archived !== undefined,
     })),
     active: activeSessions,
-    workers,
+    workers: workers.map((worker) =>
+      Object.fromEntries(Object.entries(worker).filter(([, value]) => value !== undefined)),
+    ),
     permissions: locationActivity.permissions.sort(),
     forms: locationActivity.forms.sort(),
     shells: locationActivity.shells,

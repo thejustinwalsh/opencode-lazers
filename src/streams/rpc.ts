@@ -99,6 +99,14 @@ export function createStreamsService(options: {
     renew(id, entry)
     return entry
   }
+  const scopeIsCurrent = (check: Entry["validate"]) => {
+    try {
+      return check?.() ?? true
+    } catch {
+      // An unavailable or changed registry revokes this stream rather than serving a stale scope.
+      return false
+    }
+  }
   const frame = (id: string, entry: Entry): StreamFrame => {
     const bytes = entry.stream.bytes
     if (!bytes) throw new StreamFailedError(id, "The stream has no frame yet")
@@ -109,13 +117,7 @@ export function createStreamsService(options: {
     }
   }
   const validate = (id: string, entry: Entry) => {
-    if (!entry.validate) return true
-    let current = false
-    try {
-      current = entry.validate()
-    } catch {
-      // An unavailable or changed registry revokes this stream rather than serving a stale scope.
-    }
+    const current = scopeIsCurrent(entry.validate)
     if (!current && streams.get(id) === entry) drop(id)
     return current
   }
@@ -419,8 +421,17 @@ export function createStreamsService(options: {
     const isCurrent = () => !disposed && opening.get(input.stream) === request
     const source = sourceFor(input, request)
     const access = operatorAccess(input, source, target, request)
+    const context = access.context && {
+      ...access.context,
+      assertOpenCurrent() {
+        signal?.throwIfAborted()
+        if (!isCurrent()) throw new Error("The stream open was replaced or disposed")
+        if (!scopeIsCurrent(access.validateScope))
+          throw new Error("The registered-project scope changed; reopen the stream")
+      },
+    }
     const admission = source.authorize
-      ? await admit(input, source, access.context, isCurrent, request)
+      ? await admit(input, source, context, isCurrent, request)
       : unguardedAdmission(input, isCurrent)
     let stream: Stream<Columns>
     try {

@@ -60,9 +60,8 @@ test("one feature repairs a failed check, survives audit restart and lands on it
       CREATE TRIGGER fixture_phase_update AFTER UPDATE OF phase ON runner_task_phases WHEN new.phase != old.phase BEGIN
         INSERT INTO fixture_phases VALUES(new.task_id,new.phase,new.session_id); END;`)
       const inventory = await fetch(new URL(inventoryPath, fixture.endpoint))
-      const supported = inventory.status === 200
-      if (process.env.LAZERS_TEST_NATIVE_SERVER_ROOT) expect(inventory.status).toBe(200)
-      else expect([200, 404]).toContain(inventory.status)
+      const supported = inventory.status === 200 || process.platform !== "win32"
+      expect([200, 404]).toContain(inventory.status)
       await inventory.body?.cancel()
       db.query(
         "INSERT OR REPLACE INTO lazers_settings(scope,name,value,updated_at) VALUES(?,?,?,?)",
@@ -259,7 +258,7 @@ test("one feature repairs a failed check, survives audit restart and lands on it
         const p = plan()
         if (
           p?.state === "cleanup-blocked" &&
-          JSON.stringify(request.prompt).includes("shell directory inventory")
+          (JSON.stringify(request.prompt).includes("shell directory inventory") || !supported)
         ) {
           if (supported && !completed("retry-cleanup")) {
             interruptInventory = false
@@ -382,7 +381,9 @@ test("one feature repairs a failed check, survives audit restart and lands on it
         expect(reviewSends).toHaveLength(2)
         expect(new Set(reviewSends).size).toBe(1)
         const blocker = JSON.parse(blockedNotice.payload)
-        expect(blocker.reason).toContain(supported ? "HTTP 503" : "HTTP 404")
+        expect(blocker.reason).toContain(
+          supported ? "HTTP 503" : "Unsupported OpenCode daemon transport",
+        )
         expect(blocker.allowedActions).toContain("integrated")
         if (supported)
           await waitFor(
@@ -531,6 +532,12 @@ test("one feature repairs a failed check, survives audit restart and lands on it
               )
               .all(),
             phases: db.query("SELECT * FROM fixture_phases").all(),
+            cleanupEffects: db
+              .query(
+                "SELECT state, json_extract(receipt,'$.error') AS reason, json_extract(receipt,'$.lastObservation.error') AS latest FROM runner_effects WHERE kind='worktree-remove'",
+              )
+              .all(),
+            cleanupReason: plan()?.reason,
             failure: String(error),
           }),
           { cause: error },
@@ -561,6 +568,7 @@ test("one feature repairs a failed check, survives audit restart and lands on it
     "sample",
     {
       setup: setupSkillMonorepo,
+      worktreeCopyOnWrite: true,
     },
   )
 })

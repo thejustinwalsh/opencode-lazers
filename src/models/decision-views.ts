@@ -109,17 +109,31 @@ export class DecisionViews {
   }
 
   private connection() {
-    if (!this.shared) {
-      this.shared = acquireSharedConnection(this.path)
-      ensureDecisionViewSchema(this.shared)
-    }
-    return this.shared
+    return (this.shared ??= acquireSharedConnection(this.path))
   }
 
   /** The view of `request`, created when missing; its build starts now. A point write. */
   open(projectDirectory: string, request: DecisionViewRequest): number {
     if (this.closed) throw new Error("Model decision views are closed")
-    const db = this.connection().db
+    const shared = this.connection()
+    const db = shared.db
+    // The caller retries contention asynchronously; don't spend the shared connection's
+    // synchronous SQLite wait on every attempt. Restore its policy before yielding.
+    const { timeout } = db.query<{ timeout: number }, []>("PRAGMA busy_timeout").get()!
+    db.exec("PRAGMA busy_timeout = 0")
+    try {
+      ensureDecisionViewSchema(shared)
+      return this.admit(db, projectDirectory, request)
+    } finally {
+      db.exec(`PRAGMA busy_timeout = ${timeout}`)
+    }
+  }
+
+  private admit(
+    db: SharedConnection["db"],
+    projectDirectory: string,
+    request: DecisionViewRequest,
+  ) {
     const now = this.now()
     const view = db
       .transaction(() => openDecisionView(db, projectDirectory, request, now))
@@ -139,7 +153,6 @@ export class DecisionViews {
     })
     void this.build(view.id)
     if (now - this.lastSweep > SWEEP_INTERVAL_MS) {
-      this.lastSweep = now
       try {
         // A held view is being read, however long ago it was opened.
         const held = [...this.active].filter(([, item]) => item.held > 0).map(([id]) => id)
@@ -147,6 +160,7 @@ export class DecisionViews {
           "UPDATE model_decision_views SET last_read_at=? WHERE id IN (SELECT value FROM json_each(?))",
         ).run(now, JSON.stringify(held))
         dropIdleDecisionViews(db, { now, idleMs: PROJECTION_IDLE_DROP_MS })
+        this.lastSweep = now
       } catch (error) {
         this.lastError = error instanceof Error ? error : new Error(String(error))
       }

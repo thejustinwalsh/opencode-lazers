@@ -108,13 +108,19 @@ surfaced in the plan reason.
 A worker is idle when the host says so at the time of the check. No hook report
 or stored evidence is read or waited for:
 
-| Fact                         | Source                                                           |
-| ---------------------------- | ---------------------------------------------------------------- |
-| session not busy             | `client.session.active()`                                        |
-| no pending input             | `client.session.inbox.list`                                      |
-| no pending permission/forms  | `client.permission.request.list`, `client.form.list`             |
-| no running shell in the tree | `client.shell.list`, status `running`, `cwd` inside the worktree |
-| no active child session      | active sessions whose `parentID` chain reaches the worker        |
+| Fact                         | Source                                                                             |
+| ---------------------------- | ---------------------------------------------------------------------------------- |
+| session not busy             | `client.session.active()`                                                          |
+| no pending input             | `client.session.inbox.list`                                                        |
+| no pending permission/forms  | `client.permission.request.list`, `client.form.list`                               |
+| no running shell in the tree | Loaded locations plus the host-wide inventory of running shell working directories |
+| no active child session      | active sessions whose `parentID` chain reaches the worker                          |
+
+On stock macOS and Linux hosts without the HTTP inventory, LAZERS reads the
+[OpenCode process daemon protocol](https://github.com/anomalyco/opencode/blob/fc31a485317970bcf6be7b431a9830aaef875731/packages/process-daemon/SPEC.md).
+It lists pipe processes on registered local daemons, including shells whose
+origin location has been evicted. An unreadable registration, incompatible
+protocol, or interrupted inventory holds cleanup for retry.
 
 `RunnerHost.session()` returns these as `busy`, `pendingInput`,
 `pendingPermissions`, `pendingForms`, `runningShells` and `activeChildren`.
