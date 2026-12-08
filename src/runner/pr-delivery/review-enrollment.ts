@@ -17,6 +17,7 @@ export type ReviewEnrollmentInput = {
   expectedHead: string
   expectedBaseBranch: string
   expectedBaseRevision: string
+  canPromoteDraft?: () => boolean
   policy: ReviewEnrollmentPolicy
 }
 
@@ -196,6 +197,16 @@ export async function enrollPullRequest(
     }
   }
   if (canPromote && facts.draft) {
+    if (input.canPromoteDraft && !input.canPromoteDraft())
+      return {
+        status: "pending",
+        promoted: false,
+        requestedReviewers: [],
+        missingChecks,
+        failedChecks,
+        pendingChecks,
+        reason: "The current publication or task work no longer authorizes draft promotion",
+      }
     try {
       const result = await command(
         input.directory,

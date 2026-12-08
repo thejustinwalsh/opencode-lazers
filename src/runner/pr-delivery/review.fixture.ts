@@ -58,6 +58,18 @@ export function observation(
     draft: false,
     mergedAt: state === "MERGED" ? "2026-12-05T01:00:00Z" : null,
     mergeCommit: state === "MERGED" ? head("e") : null,
+    ...(state === "MERGED" && {
+      containment: {
+        status: "checked" as const,
+        contained: true,
+        compareStatus: "ahead" as const,
+        aheadBy: 1,
+        behindBy: 0,
+        mergeCommit: head("e"),
+        defaultBranch: "main",
+        destinationBranch: "main",
+      },
+    }),
     stackStatus: "standalone",
     authoritative: true,
     review: reviewFacts,

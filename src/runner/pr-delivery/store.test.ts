@@ -286,6 +286,18 @@ test("delivery makes an uncontained merge actionable instead of treating it as d
   )
   expect(row.state).toBe("reconcile")
   expect(row.reason).toContain("unauthorized destination")
+  const unknown = store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      state: "MERGED",
+      mergedAt: "2026-12-05T12:00:00Z",
+      mergeCommit: commit("e"),
+      containment: { status: "not-required" },
+    }),
+  )
+  expect(unknown.state).toBe("reconcile")
+  expect(unknown.reason).toContain("verified containment")
 })
 
 test("delivery does not accept a merged PR in an unrelated base even when the commit is contained", () => {
@@ -342,23 +354,45 @@ test("delivery accepts a merged intermediate-base PR after its stack disappears 
       },
     }),
   )
+  const delayed = {
+    state: "MERGED" as const,
+    base: "feature/base",
+    mergedAt: "2026-12-05T12:00:00Z",
+    mergeCommit: commit("e"),
+    stackStatus: "gone" as const,
+  }
+  const first = store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      ...delayed,
+      containment: {
+        status: "checked",
+        contained: false,
+        compareStatus: "behind",
+        aheadBy: 0,
+        behindBy: 1,
+        mergeCommit: commit("e"),
+        defaultBranch: "main",
+        destinationBranch: "main",
+      },
+    }),
+  )
+  expect(first.state).toBe("reconcile")
   const row = store.observe(
     projectDirectory,
     targetID,
     observation({
-      state: "MERGED",
-      base: "feature/base",
-      mergedAt: "2026-12-05T12:00:00Z",
-      mergeCommit: commit("e"),
-      stackStatus: "gone",
+      ...delayed,
       containment: {
         status: "checked",
         contained: true,
         compareStatus: "ahead",
-        aheadBy: 0,
+        aheadBy: 1,
         behindBy: 0,
         mergeCommit: commit("e"),
         defaultBranch: "main",
+        destinationBranch: "main",
       },
     }),
   )

@@ -7,6 +7,7 @@ import type { Database } from "bun:sqlite"
 import { schemaModules } from "../../database-schema.ts"
 import type { TaskRepository } from "../../storage.ts"
 import { prDeliveryTransition, type PrDeliveryState } from "./machine.ts"
+import { readSelectedStackForTargetIn } from "../stack-watch/store.ts"
 
 const MAX_STACK_MEMBERS = 100
 
@@ -42,6 +43,7 @@ export type PrDeliveryContainment =
       behindBy: number
       mergeCommit: string
       defaultBranch: string
+      destinationBranch?: string
     }
 
 export type PrDeliveryInput = {
@@ -345,6 +347,71 @@ function matchesDeliveryTarget(
     target.observed_head === expectedHead &&
     samePullRequestIdentity(target.pull_request_json, row, observation)
   )
+}
+
+function authorizedMergedDestinationIn(
+  db: Database,
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+): string | undefined {
+  if (
+    observation.authoritative !== true ||
+    observation.state !== "MERGED" ||
+    !observation.mergedAt ||
+    !observation.mergeCommit ||
+    observation.head !== row.reviewedHead
+  )
+    return undefined
+  const selected = readSelectedStackForTargetIn(db, row.projectDirectory, row.targetID)
+  const target = db
+    .query<DeliveryTargetIdentity, [string, string]>(
+      `SELECT repository,remote_name,branch,landing_task_id,base_branch,base_revision,observed_head,pull_request_json
+       FROM code_review_integration_targets WHERE project_directory=? AND target_id=? LIMIT 1`,
+    )
+    .get(row.projectDirectory, row.targetID)
+  if (
+    !matchesDeliveryTarget(target, row, row.reviewedHead, observation) ||
+    target.base_branch !== row.expectedBaseBranch ||
+    target.base_revision !== row.expectedBaseRevision
+  )
+    return undefined
+  let destination: string | undefined
+  const selectedMember = selected?.members.find(
+    (entry) => entry.number === row.pullRequestNumber,
+  )
+  if (
+    selected &&
+    selected.taskID === row.taskID &&
+    selected.pullRequestNumber === row.pullRequestNumber &&
+    selected.remote === row.remote &&
+    selected.repository === row.repository &&
+    (!observation.stack || observation.stack.number === selected.stackNumber) &&
+    selectedMember?.branch === row.branch &&
+    selectedMember.head === row.reviewedHead &&
+    (selectedMember.base === undefined || selectedMember.base === row.expectedBaseBranch) &&
+    (observation.base === selected.trunk ||
+      (selectedMember.base === row.expectedBaseBranch &&
+        observation.base === selectedMember.base))
+  )
+    destination = selected.trunk
+  else if (
+    target.base_branch === row.expectedBaseBranch &&
+    (observation.base === row.expectedBaseBranch ||
+      ((row.currentStackNumber !== null &&
+        row.currentStackMembers?.includes(row.pullRequestNumber)) ||
+        (row.lastStackNumber !== null && row.lastStackMembers?.includes(row.pullRequestNumber))))
+  )
+    destination = row.expectedBaseBranch
+  if (!destination || (observation.stack && observation.stack.trunk !== destination)) return undefined
+  const containment = observation.containment
+  return containment?.status === "checked" &&
+    containment.contained &&
+    containment.behindBy === 0 &&
+    (containment.compareStatus === "ahead" || containment.compareStatus === "identical") &&
+    containment.mergeCommit === observation.mergeCommit &&
+    containment.destinationBranch === destination
+    ? destination
+    : undefined
 }
 
 function advancePublicationAnchorIn(
@@ -922,11 +989,12 @@ export class PrDeliveryStore {
       const sameReviewedHead = observation.head === reviewedHead
       const headMatchesDelivery = sameReviewedHead || publicationRecovery
       const canSyncBase = stackInfo.validBase && headMatchesDelivery && !identityError
-      const verifiedMergedContainment =
-        observation.state === "MERGED" &&
-        observation.containment?.status === "checked" &&
-        observation.containment.contained &&
-        (row.lastStackNumber ?? row.currentStackNumber) !== null
+      const mergedDestination = authorizedMergedDestinationIn(
+        db,
+        row,
+        observation,
+      )
+      const verifiedMergedContainment = mergedDestination !== undefined
       let actionable =
         identityError ??
         observation.rewriteFailure?.reason ??
@@ -946,25 +1014,14 @@ export class PrDeliveryStore {
       if (
         !actionable &&
         observation.state === "MERGED" &&
-        observation.base !== row.destinationBaseBranch &&
-        !stackInfo.stack &&
-        row.currentStackNumber === null &&
-        row.lastStackNumber === null
+        !mergedDestination
       )
-        actionable = "Merged pull request targets an unauthorized destination"
-      if (
-        !actionable &&
-        observation.state === "MERGED" &&
-        observation.base !== row.destinationBaseBranch &&
-        observation.containment?.status !== "checked"
-      )
-        actionable = "Merged pull request has no verified containment in the authorized destination"
-      if (
-        !actionable &&
-        observation.containment?.status === "checked" &&
-        !observation.containment.contained
-      )
-        actionable = "Merged pull request is not contained by the authorized destination"
+        actionable =
+          observation.containment?.status === "checked" && !observation.containment.contained
+            ? "Merged pull request is not contained by the authorized destination"
+            : observation.base !== row.destinationBaseBranch
+              ? "Merged pull request targets an unauthorized destination"
+              : "Merged pull request has no verified containment in the authorized destination"
       if (
         stackInfo.stack &&
         observation.defaultBranch &&

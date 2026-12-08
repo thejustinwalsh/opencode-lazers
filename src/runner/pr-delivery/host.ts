@@ -19,6 +19,25 @@ export type PrDeliveryHostInput = {
   repository: string
   pullRequestNumber: number
   expectedStackNumber?: number
+  selectedStack?: {
+    taskID: string
+    targetID: string
+    repository: string
+    stackNumber: number
+    trunk: string
+    pullRequestNumber: number
+    branch: string
+    head: string
+  }
+  mergeDestination?: {
+    taskID: string
+    targetID: string
+    repository: string
+    pullRequestNumber: number
+    branch: string
+    head: string
+    destinationBranch: string
+  }
   previousParent?: { number: number; branch: string }
   includeDraftReview?: boolean
   includeReview?: boolean
@@ -44,6 +63,7 @@ export type PrDeliveryHost = {
       expectedHead: string
       expectedBaseBranch: string
       expectedBaseRevision: string
+      canPromoteDraft?: () => boolean
       policy: ReviewEnrollmentPolicy
       reviewedReviewers?: readonly string[]
     },
@@ -165,10 +185,13 @@ async function containmentFor(
   state: PrDeliveryObservation["state"],
   base: string,
   mergeCommit: string | null,
+  selectedDestination?: string,
   signal?: AbortSignal,
 ): Promise<PrDeliveryContainment> {
-  if (state !== "MERGED" || base === defaultBranch) return { status: "not-required" }
+  if (state !== "MERGED" || (!selectedDestination && base === defaultBranch))
+    return { status: "not-required" }
   if (!mergeCommit) return { status: "not-checked", reason: "merged-pr-has-no-merge-commit" }
+  const destinationBranch = selectedDestination ?? defaultBranch
   const { host, path } = repositoryPath(repository)
   const value = await readJSON(
     command,
@@ -177,7 +200,7 @@ async function containmentFor(
       "api",
       "--hostname",
       host,
-      `repos/${path}/compare/${mergeCommit}...${encodeURIComponent(defaultBranch)}`,
+      `repos/${path}/compare/${mergeCommit}...${encodeURIComponent(destinationBranch)}`,
       "--jq",
       "{status,ahead_by,behind_by}",
     ],
@@ -192,6 +215,7 @@ async function containmentFor(
       (compare.compareStatus === "ahead" || compare.compareStatus === "identical"),
     mergeCommit,
     defaultBranch,
+    destinationBranch,
   }
 }
 
@@ -306,16 +330,27 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         signal,
       )
       const defaultBranch = parseRepository(repositoryValue, repository)
-      const containment = await containmentFor(
-        command,
-        input,
-        repository,
-        defaultBranch,
-        remote.state,
-        remote.base,
-        remote.mergeCommit ?? null,
-        signal,
+      const selectedStack = input.selectedStack
+      if (
+        remote.state === "MERGED" &&
+        selectedStack &&
+        (selectedStack.repository !== repository ||
+          selectedStack.pullRequestNumber !== remote.number ||
+          selectedStack.branch !== remote.branch ||
+          selectedStack.head !== remote.head)
       )
+        throw new Error("The current pull request no longer matches its selected stack authority")
+      const mergeDestination = input.mergeDestination
+      if (
+        remote.state === "MERGED" &&
+        mergeDestination &&
+        (mergeDestination.repository !== repository ||
+          mergeDestination.pullRequestNumber !== remote.number ||
+          mergeDestination.branch !== remote.branch ||
+          mergeDestination.head !== remote.head ||
+          (selectedStack && mergeDestination.destinationBranch !== selectedStack.trunk))
+      )
+        throw new Error("The current pull request no longer matches its authorized merge destination")
       const observedStack = await observeStack(
         {
           directory: input.directory,
@@ -337,10 +372,22 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
           member.base !== remote.base ||
           member.state !== remote.state ||
           member.draft !== remote.draft ||
-          member.mergedAt !== remote.mergedAt
+          member.mergedAt !== remote.mergedAt ||
+          (member.mergeCommit != null && member.mergeCommit !== remote.mergeCommit)
         )
           throw new Error("GitHub PR and stack observations disagree; re-read before delivery")
       }
+      const containment = await containmentFor(
+        command,
+        input,
+        repository,
+        defaultBranch,
+        remote.state,
+        remote.base,
+        remote.mergeCommit ?? null,
+        selectedStack?.trunk ?? mergeDestination?.destinationBranch,
+        signal,
+      )
       let landedParent: PrDeliveryObservation["landedParent"]
       const prior = input.previousParent
       if (
@@ -364,6 +411,7 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
             parent.state,
             parent.base,
             parent.mergeCommit ?? null,
+            undefined,
             signal,
           )
           if (parent.base === defaultBranch || (reached.status === "checked" && reached.contained))
