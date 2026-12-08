@@ -227,10 +227,7 @@ function parseGraphQL(value: unknown): Omit<GithubReviewFacts, "checks" | "head"
     }
   })
   const decision = pull.reviewDecision
-  const autoMergeRequest =
-    pull.autoMergeRequest === null || pull.autoMergeRequest === undefined
-      ? null
-      : object(pull.autoMergeRequest, "auto-merge request")
+  const autoMerge = parseAutoMergeRequest(pull.autoMergeRequest)
   if (
     decision !== null &&
     decision !== "APPROVED" &&
@@ -249,11 +246,8 @@ function parseGraphQL(value: unknown): Omit<GithubReviewFacts, "checks" | "head"
     mergeStateStatus: text(pull.mergeStateStatus, "merge state", true),
     autoMergeAllowed:
       typeof pull.viewerCanEnableAutoMerge === "boolean" ? pull.viewerCanEnableAutoMerge : null,
-    autoMergeEnabled: autoMergeRequest !== null,
-    autoMergeEnabledAt:
-      autoMergeRequest === null
-        ? null
-        : text(autoMergeRequest.enabledAt, "auto-merge enable time", true),
+    autoMergeEnabled: autoMerge.enabled,
+    autoMergeEnabledAt: autoMerge.enabledAt,
     requestedUsers: users.sort(),
     requestedTeams: teams.sort(),
     requestedBots: bots.sort(),
@@ -267,6 +261,15 @@ function parseGraphQL(value: unknown): Omit<GithubReviewFacts, "checks" | "head"
         throw new Error("GitHub returned invalid pull request comments")
       return page.nodes.map(parseComment)
     })(),
+  }
+}
+
+function parseAutoMergeRequest(value: unknown): { enabled: boolean; enabledAt: string | null } {
+  if (value === null || value === undefined) return { enabled: false, enabledAt: null }
+  const request = object(value, "auto-merge request")
+  return {
+    enabled: true,
+    enabledAt: text(request.enabledAt, "auto-merge enable time", true),
   }
 }
 

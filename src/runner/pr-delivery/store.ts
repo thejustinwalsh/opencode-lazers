@@ -479,6 +479,37 @@ function verifiedMergeIn(db: Database, row: PrDeliveryRow, observation: PrDelive
   )
 }
 
+function observeAutoMergeAttentionIn(
+  db: Database,
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+  verifiedMergedContainment: boolean,
+  now: number,
+): void {
+  if (
+    observation.state === "OPEN" &&
+    observation.review?.complete &&
+    observation.review.head === observation.head &&
+    observation.review.autoMergeEnabled === false
+  )
+    cancelAutoMergeSubmissionIn(db, row.projectDirectory, row.targetID, observation.head)
+  if (!verifiedMergedContainment) return
+  confirmAutoMergeIn(
+    db,
+    {
+      projectDirectory: row.projectDirectory,
+      targetID: row.targetID,
+      repository: observation.repository,
+      pullRequestNumber: observation.pullRequestNumber,
+      pullRequestURL: observation.pullRequestURL ?? row.pullRequestURL,
+      head: observation.head,
+      mergedAt: observation.mergedAt,
+      mergeCommit: observation.mergeCommit ?? null,
+    },
+    now,
+  )
+}
+
 function unverifiedMergeReason(row: PrDeliveryRow, observation: PrDeliveryObservation) {
   if (observation.containment?.status === "checked" && !observation.containment.contained)
     return "Merged pull request is not contained by the authorized destination"
@@ -1058,29 +1089,8 @@ export class PrDeliveryStore {
       const sameReviewedHead = observation.head === reviewedHead
       const headMatchesDelivery = sameReviewedHead || publicationRecovery
       const canSyncBase = stackInfo.validBase && headMatchesDelivery && !identityError
-      if (
-        observation.state === "OPEN" &&
-        observation.review?.complete &&
-        observation.review.head === observation.head &&
-        observation.review.autoMergeEnabled === false
-      )
-        cancelAutoMergeSubmissionIn(db, projectDirectory, targetID, observation.head)
       const verifiedMergedContainment = verifiedMergeIn(db, row, observation)
-      if (verifiedMergedContainment)
-        confirmAutoMergeIn(
-          db,
-          {
-            projectDirectory,
-            targetID,
-            repository: observation.repository,
-            pullRequestNumber: observation.pullRequestNumber,
-            pullRequestURL: observation.pullRequestURL ?? row.pullRequestURL,
-            head: observation.head,
-            mergedAt: observation.mergedAt,
-            mergeCommit: observation.mergeCommit ?? null,
-          },
-          now,
-        )
+      observeAutoMergeAttentionIn(db, row, observation, verifiedMergedContainment, now)
       let actionable =
         identityError ??
         observation.rewriteFailure?.reason ??

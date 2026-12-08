@@ -12,6 +12,7 @@ import {
 import {
   StackWatchStore,
   type StackMemberRow,
+  type StackMergeClaim,
   type StackWatchInput,
   type StackWatchRow,
 } from "./store.ts"
@@ -416,40 +417,7 @@ export class StackWatchService {
         }
       }
       if (result.status !== "observed") throw new Error(result.reason)
-      if (claim && claim.state !== "hold") {
-        const selected = claim.members.flatMap((saved) => {
-          const member = result.snapshot.members.find(
-            (actual) =>
-              actual.number === saved.number &&
-              actual.branch === saved.branch &&
-              actual.head === saved.head,
-          )
-          if (!member) return []
-          return [
-            {
-              repository: row.repository,
-              number: member.number,
-              url: member.url ?? `https://${row.repository}/pull/${member.number}`,
-              state: member.state,
-              draft: member.draft,
-              branch: member.branch,
-              base: member.base,
-              ...(member.baseHead ? { baseHead: member.baseHead } : {}),
-              head: member.head,
-              mergedAt: member.mergedAt,
-              ...(member.mergeCommit ? { mergeCommit: member.mergeCommit } : {}),
-            },
-          ]
-        })
-        if (selected.length === claim.members.length)
-          this.store.resolveSubmittedMerge(
-            row.projectDirectory,
-            claim.targetID,
-            selected,
-            this.now(),
-            row.id,
-          )
-      }
+      this.resolveClaimFromSnapshot(row, claim, result.snapshot)
       this.store.recordObserved(
         this.owner,
         row.id,
@@ -472,6 +440,46 @@ export class StackWatchService {
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  private resolveClaimFromSnapshot(
+    row: StackWatchRow,
+    claim: StackMergeClaim | undefined,
+    snapshot: StackSnapshot,
+  ): void {
+    if (!claim || claim.state === "hold") return
+    const selected = claim.members.flatMap((saved) => {
+      const member = snapshot.members.find(
+        (actual) =>
+          actual.number === saved.number &&
+          actual.branch === saved.branch &&
+          actual.head === saved.head,
+      )
+      if (!member) return []
+      return [
+        {
+          repository: row.repository,
+          number: member.number,
+          url: member.url ?? `https://${row.repository}/pull/${member.number}`,
+          state: member.state,
+          draft: member.draft,
+          branch: member.branch,
+          base: member.base,
+          ...(member.baseHead ? { baseHead: member.baseHead } : {}),
+          head: member.head,
+          mergedAt: member.mergedAt,
+          ...(member.mergeCommit ? { mergeCommit: member.mergeCommit } : {}),
+        },
+      ]
+    })
+    if (selected.length !== claim.members.length) return
+    this.store.resolveSubmittedMerge(
+      row.projectDirectory,
+      claim.targetID,
+      selected,
+      this.now(),
+      row.id,
+    )
   }
 
   async stop(): Promise<void> {

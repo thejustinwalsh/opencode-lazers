@@ -128,7 +128,7 @@ function targetMatchesSubmissionIn(
   )
 }
 
-export function recordAutoMergeAttemptIn(
+function recordAutoMergeAttemptIn(
   db: Database,
   projectDirectory: string,
   submission: AutoMergeSubmission,
@@ -196,7 +196,7 @@ export function recordAutoMergeAttempt(
   )
 }
 
-export function acceptAutoMergeSubmissionIn(
+function acceptAutoMergeSubmissionIn(
   db: Database,
   projectDirectory: string,
   submission: AutoMergeSubmission,
@@ -329,63 +329,91 @@ export function recordAutoMergeStackAttemptsIn(
 ): void {
   if (members.length > MAX_AUTO_MERGE_STACK_MEMBERS)
     throw new Error("The automatic stack merge exceeds the retained member limit")
-  const sources: AutoMergeSubmission[] = []
-  for (const member of members) {
-    const targets = db
-      .query<{ targetID: string; taskID: string | null }, [string, string, number, string, string]>(
-        `SELECT target_id AS targetID,landing_task_id AS taskID
-         FROM code_review_integration_targets
-         WHERE project_directory=? AND repository=?
-            AND json_extract(pull_request_json,'$.number')=? AND observed_head=? AND branch=?
-         ORDER BY updated_at DESC,target_id LIMIT 2`,
-      )
-      .all(projectDirectory, repository, member.number, member.head, member.branch)
-    if (targets.length !== 1)
-      throw new Error(`PR #${member.number} is not uniquely enrolled at this head`)
-    const target = targets[0]!
-    const watch = readReviewWatchIn(db, projectDirectory, target.targetID)
-    if (!watch || watch.state !== "mergeReady" || watch.head !== member.head || !watch.actionID)
-      throw new Error(`PR #${member.number} has no current PR Watch merge action`)
-    const actionRow = db
-      .query<{ action_json: string }, [string, string, string]>(
-        `SELECT action_json FROM runner_pr_review_actions
-         WHERE project_directory=? AND target_id=? AND id=? AND disposition IS NULL`,
-      )
-      .get(projectDirectory, target.targetID, watch.actionID)
-    if (!actionRow) throw new Error(`PR #${member.number} review action is no longer current`)
-    let action: Record<string, unknown>
-    try {
-      action = JSON.parse(actionRow.action_json) as Record<string, unknown>
-    } catch {
-      throw new Error(`PR #${member.number} review action is malformed`)
-    }
-    const taskID = typeof action.taskID === "string" ? action.taskID : target.taskID
-    const submission: AutoMergeSubmission = {
-      actionID: watch.actionID,
-      operationActionID,
-      taskID: taskID ?? "",
-      targetID: target.targetID,
-      repository,
-      pullRequestNumber: member.number,
-      head: member.head,
-    }
-    if (
-      action.id !== watch.actionID ||
-      action.targetID !== target.targetID ||
-      action.taskID !== taskID ||
-      action.kind !== "mergeReady" ||
-      action.head !== member.head ||
-      action.pullRequestNumber !== member.number ||
-      !submission.taskID ||
-      !recordAutoMergeAttemptIn(db, projectDirectory, submission, now)
-    )
-      throw new Error(
-        `PR #${member.number} could not be bound to its current automatic merge action`,
-      )
-    sources.push(submission)
-  }
+  const sources = members.map((member) =>
+    recordAutoMergeStackMemberIn(db, projectDirectory, repository, operationActionID, member, now),
+  )
   if (!sources.some((source) => source.actionID === operationActionID))
     throw new Error("The automatic stack operation is not owned by its PR Watch action")
+}
+
+function recordAutoMergeStackMemberIn(
+  db: Database,
+  projectDirectory: string,
+  repository: string,
+  operationActionID: string,
+  member: AutoMergeStackMember,
+  now: number,
+): AutoMergeSubmission {
+  const targets = db
+    .query<{ targetID: string; taskID: string | null }, [string, string, number, string, string]>(
+      `SELECT target_id AS targetID,landing_task_id AS taskID
+       FROM code_review_integration_targets
+       WHERE project_directory=? AND repository=?
+          AND json_extract(pull_request_json,'$.number')=? AND observed_head=? AND branch=?
+       ORDER BY updated_at DESC,target_id LIMIT 2`,
+    )
+    .all(projectDirectory, repository, member.number, member.head, member.branch)
+  if (targets.length !== 1)
+    throw new Error(`PR #${member.number} is not uniquely enrolled at this head`)
+  const target = targets[0]!
+  const watch = readReviewWatchIn(db, projectDirectory, target.targetID)
+  if (!watch || watch.state !== "mergeReady" || watch.head !== member.head || !watch.actionID)
+    throw new Error(`PR #${member.number} has no current PR Watch merge action`)
+  const action = stackMemberReviewActionIn(db, projectDirectory, target.targetID, watch.actionID)
+  const taskID = typeof action.taskID === "string" ? action.taskID : target.taskID
+  const submission: AutoMergeSubmission = {
+    actionID: watch.actionID,
+    operationActionID,
+    taskID: taskID ?? "",
+    targetID: target.targetID,
+    repository,
+    pullRequestNumber: member.number,
+    head: member.head,
+  }
+  if (
+    !matchesStackMemberReviewAction(action, watch.actionID, member, target.targetID, taskID) ||
+    !submission.taskID ||
+    !recordAutoMergeAttemptIn(db, projectDirectory, submission, now)
+  )
+    throw new Error(`PR #${member.number} could not be bound to its current automatic merge action`)
+  return submission
+}
+
+function stackMemberReviewActionIn(
+  db: Database,
+  projectDirectory: string,
+  targetID: string,
+  actionID: string,
+): Record<string, unknown> {
+  const row = db
+    .query<{ action_json: string }, [string, string, string]>(
+      `SELECT action_json FROM runner_pr_review_actions
+       WHERE project_directory=? AND target_id=? AND id=? AND disposition IS NULL`,
+    )
+    .get(projectDirectory, targetID, actionID)
+  if (!row) throw new Error("The current PR Watch review action was not found")
+  try {
+    return JSON.parse(row.action_json) as Record<string, unknown>
+  } catch {
+    throw new Error("The current PR Watch review action is malformed")
+  }
+}
+
+function matchesStackMemberReviewAction(
+  action: Record<string, unknown>,
+  actionID: string,
+  member: AutoMergeStackMember,
+  targetID: string,
+  taskID: string | null,
+): boolean {
+  return (
+    action.id === actionID &&
+    action.targetID === targetID &&
+    action.taskID === taskID &&
+    action.kind === "mergeReady" &&
+    action.head === member.head &&
+    action.pullRequestNumber === member.number
+  )
 }
 
 export function markAutoMergeStackSubmittedIn(
