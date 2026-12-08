@@ -218,12 +218,11 @@ test("observes current PR facts and ordered stack neighbors from the remote", as
     head: currentHead,
     mergedAt: "2026-12-05T00:00:00Z",
     mergeCommit: oid("9"),
+    containment: { status: "not-checked", reason: "merged-pr-head-not-reviewed" },
   })
-  expect(
-    mergedHost.calls.some(([, args]) =>
-      args.includes(`repos/acme/project/compare/${oid("9")}...release`),
-    ),
-  ).toBe(false)
+  expect(mergedHost.calls.some(([, args]) => args.some((arg) => arg.includes("/compare/")))).toBe(
+    false,
+  )
 
   for (const mismatch of [
     { repository: "github.com/acme/other" },

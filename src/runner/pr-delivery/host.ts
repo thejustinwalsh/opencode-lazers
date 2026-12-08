@@ -73,8 +73,8 @@ function mergeAuthorityFor(input: PrDeliveryHostInput, remote: RemotePullRequest
     authority.branch !== remote.branch
   )
     throw new Error("The current pull request no longer matches its authorized merge destination")
-  // Keep the merge facts for reconciliation, without borrowing authority from the reviewed head.
-  if (authority.head !== remote.head) return
+  // Null distinguishes a known unreviewed head from the absence of an authority descriptor.
+  if (authority.head !== remote.head) return null
   return authority
 }
 
@@ -418,17 +418,20 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
       )
       const stack = stackForObservation(observedStack, repository, input.pullRequestNumber)
       assertStackMember(stack, remote)
-      const containment = await containmentFor(
-        command,
-        input,
-        repository,
-        defaultBranch,
-        remote.state,
-        remote.base,
-        remote.mergeCommit ?? null,
-        authority?.destinationBranch,
-        signal,
-      )
+      const containment: PrDeliveryContainment =
+        authority === null
+          ? { status: "not-checked", reason: "merged-pr-head-not-reviewed" }
+          : await containmentFor(
+              command,
+              input,
+              repository,
+              defaultBranch,
+              remote.state,
+              remote.base,
+              remote.mergeCommit ?? null,
+              authority?.destinationBranch,
+              signal,
+            )
       const mergeParent = authority?.mergeParent
       const landedParent = await readLandedParent(
         command,

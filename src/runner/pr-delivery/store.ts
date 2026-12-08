@@ -34,7 +34,10 @@ export type PrDeliveryStack = {
 
 export type PrDeliveryContainment =
   | { status: "not-required" }
-  | { status: "not-checked"; reason: "merged-pr-has-no-merge-commit" }
+  | {
+      status: "not-checked"
+      reason: "merged-pr-has-no-merge-commit" | "merged-pr-head-not-reviewed"
+    }
   | {
       status: "checked"
       contained: boolean
