@@ -480,7 +480,8 @@ test("publication reads a prebound pull request from the target at publish time"
   })
 })
 
-test.each(["scheduled", "explicit"] as const)("%s legacy PR rewrite and recovery", async (mode) => {
+const rewriteRecoveryModes = ["scheduled", "explicit", "recovery before retarget"] as const
+test.each(rewriteRecoveryModes)("%s legacy PR rewrite and recovery", async (mode) => {
   let repo = repository()
   installPublication(repo)
   installPrDelivery(repo)
@@ -673,6 +674,8 @@ test.each(["scheduled", "explicit"] as const)("%s legacy PR rewrite and recovery
           ...(row.pendingCommit && { pendingCommit: row.pendingCommit }),
         })
         expect(observation.head).toBe(rewrittenHead)
+        if (row.reviewedHead === pendingHead)
+          throw new Error("The rewritten child has different files from the reviewed commit")
       },
     })
     const publisher = new PublicationService({
@@ -680,6 +683,9 @@ test.each(["scheduled", "explicit"] as const)("%s legacy PR rewrite and recovery
       now: () => 100,
       host: {
         publish: async (value) => {
+          expect(value.baseBranch).toBe("main")
+          if (value.expectedRemoteHead !== rewrittenHead)
+            throw new Error("The remote branch moved since its reviewed head")
           published.push({
             reviewedCommit: value.reviewedCommit,
             expectedRemoteHead: value.expectedRemoteHead,
@@ -706,7 +712,7 @@ test.each(["scheduled", "explicit"] as const)("%s legacy PR rewrite and recovery
         },
       },
       reconcileTaskPR: async (id) => {
-        if (mode === "explicit" && published.length === 0) upgrade()
+        if (mode !== "scheduled" && published.length === 0) upgrade()
         await delivery.reconcileTaskPR(id)
       },
     })
@@ -770,16 +776,27 @@ test.each(["scheduled", "explicit"] as const)("%s legacy PR rewrite and recovery
   await services.delivery.stop()
   await services.publisher.stop()
 
+  const recoveryBase = mode === "recovery before retarget" ? parentBranch : "main"
+  const recoveryRevision = mode === "recovery before retarget" ? parentHead : baseRevision
   repo.atomic((db) => {
     db.query(
-      `UPDATE runner_publications SET state='queued',published_commit=?,base_branch='main',
+      `UPDATE runner_publications SET state='queued',published_commit=?,base_branch=?,
            attempts=0,next_attempt_at=100,last_error=NULL,lease_owner=NULL,lease_expires_at=NULL
          WHERE project_directory=? AND target_id=?`,
-    ).run(oldHead, "/project", target1)
+    ).run(oldHead, recoveryBase, "/project", target1)
     db.query(
-      "UPDATE code_review_integration_targets SET observed_head=? WHERE project_directory=? AND target_id=?",
-    ).run(pendingHead, "/project", target1)
+      "UPDATE code_review_integration_targets SET observed_head=?,base_branch=?,base_revision=? WHERE project_directory=? AND target_id=?",
+    ).run(pendingHead, recoveryBase, recoveryRevision, "/project", target1)
   })
+  if (recoveryBase === parentBranch) {
+    repo.atomic((db) =>
+      db
+        .query(
+          "UPDATE runner_pr_deliveries SET expected_base_branch=?,expected_base_revision=? WHERE project_directory=? AND target_id=?",
+        )
+        .run(recoveryBase, recoveryRevision, "/project", target1),
+    )
+  }
   deliveryStore.bind({
     projectDirectory: "/project",
     taskID: task1,
@@ -790,8 +807,8 @@ test.each(["scheduled", "explicit"] as const)("%s legacy PR rewrite and recovery
     pullRequestNumber: pullRequest.number,
     pullRequestURL: pullRequest.url,
     branch: targetInput.headBranch,
-    baseBranch: "main",
-    baseRevision,
+    baseBranch: recoveryBase,
+    baseRevision: recoveryRevision,
     reviewedHead: pendingHead,
   })
   expect(new PrDeliveryStore(repo).read("/project", target1)).toMatchObject({
@@ -815,6 +832,10 @@ test.each(["scheduled", "explicit"] as const)("%s legacy PR rewrite and recovery
 
   services = createServices()
   expect(await services.publisher.tick()).toBe(1)
+  expect(services.publisher.store.read("/project", target1)).toMatchObject({
+    state: "published",
+    reviewedCommit: pendingHead,
+  })
   expect(verified).toEqual([
     { reviewedHead: oldHead, parent: parentMerge },
     { reviewedHead: oldHead, parent: parentMerge, pendingCommit: pendingHead },
@@ -831,10 +852,6 @@ test.each(["scheduled", "explicit"] as const)("%s legacy PR rewrite and recovery
       boundPullRequest: pullRequest,
     },
   ])
-  expect(services.publisher.store.read("/project", target1)).toMatchObject({
-    state: "published",
-    reviewedCommit: pendingHead,
-  })
   expect(new PrDeliveryStore(repo).read("/project", target1)).toMatchObject({
     pullRequestID: pullRequest.id,
     pullRequestNumber: pullRequest.number,

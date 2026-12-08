@@ -360,22 +360,11 @@ export class PrDeliveryService {
     signal: AbortSignal,
     read: () => Promise<PrDeliveryObservation>,
   ): Promise<RewriteVerification> {
-    const parent = restackedParent(row, observation)
-    if (parent && this.options.verifyRewrite)
-      return this.verifyRestackedRewrite(
-        row,
-        observation,
-        parent,
-        targetID,
-        ticket,
-        controller,
-        explicit,
-        signal,
-        read,
-      )
+    // A queued reviewed descendant is not the commit GitHub rewrote.
     if (
       publicationAnchor &&
-      observation.head !== publicationAnchor.reviewedCommit &&
+      row.reviewedHead === publicationAnchor.reviewedCommit &&
+      observation.head !== row.reviewedHead &&
       this.options.verifyRewrite
     ) {
       const recoveryParent = publicationRewriteParent(
@@ -396,6 +385,19 @@ export class PrDeliveryService {
           read,
         )
     }
+    const parent = restackedParent(row, observation)
+    if (parent && this.options.verifyRewrite)
+      return this.verifyRestackedRewrite(
+        row,
+        observation,
+        parent,
+        targetID,
+        ticket,
+        controller,
+        explicit,
+        signal,
+        read,
+      )
     return { observation, verifiedRewrite: false }
   }
 
