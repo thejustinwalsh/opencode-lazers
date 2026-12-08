@@ -14,12 +14,24 @@ import { landedParentCommitIn, validStackTargets } from "./reviewed-parent.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import { integrationTaskSources } from "./task-sources.ts"
 import { acceptedIntegrationSource, sameIntegrationSource } from "./accepted-source.ts"
+import type { IntegrationReviewRecord } from "../integration-review/contract.ts"
 import {
   landIntegrationReviewIn,
+  requireMergedCloseoutReviewIn,
   requireIntegrationReviewIn,
+  type MergedCloseoutReview,
+  type MergedCloseoutReviewInput,
   type LandedReview,
   type ReviewLanding,
 } from "../integration-review/gate.ts"
+import {
+  sameMergedDeliveryEvidence,
+  verifiedMergedPlanDeliveryIn,
+  verifiedMergedTaskDeliveryIn,
+  type MergedDeliveryEvidence,
+} from "./merged-delivery.ts"
+import { reviseReview } from "../integration-review/store.ts"
+import { readPrDeliveryIn } from "../pr-delivery/store.ts"
 
 type IntegrationInput = {
   store: RunnerStore
@@ -34,6 +46,8 @@ type IntegrationInput = {
   managed?: ManagedTargetIntegration
   projectID?: string
   review?: ReviewLanding
+  mergedDelivery?: MergedDeliveryEvidence
+  mergedCloseoutReview?: MergedCloseoutReview
 }
 
 function adoptionQualifications(landing: ReviewLanding | undefined) {
@@ -43,6 +57,21 @@ function adoptionQualifications(landing: ReviewLanding | undefined) {
       ? [{ taskID: source.taskID, ...source.adoptionQualification }]
       : [],
   )
+}
+
+function mergedCloseoutReviewInput(
+  input: IntegrationInput,
+  delivery: MergedDeliveryEvidence,
+): MergedCloseoutReviewInput {
+  if (!input.command.targetBranch)
+    throw new Error("Merged closeout requires its recorded target branch")
+  return {
+    store: input.store,
+    plan: input.plan,
+    command: input.command,
+    targetBranch: input.command.targetBranch,
+    delivery,
+  }
 }
 
 function enqueueTargetPublication(
@@ -173,7 +202,8 @@ function recordManagedIntegrationEvent(
     integration,
     record.comparison.comparison.identity.comparisonID,
   )
-  if (target.landingTaskID === record.taskID) {
+  if (target.landingTaskID === record.taskID && !input.mergedDelivery) {
+    if (!review) throw new Error("A task publication requires its landed Auditor review")
     enqueueTargetPublication(input, target, review.auditorFinalCommit)
   }
   input.store.record(record.source.planID, record.taskID, "TASK_INTEGRATION_RECORDED", {
@@ -193,6 +223,7 @@ function recordManagedIntegrationEvent(
     landedCommits: managed.landedCommits,
     batch: managed.batch,
     proofID: record.proofID,
+    ...(input.mergedDelivery ? { mergedDelivery: input.mergedDelivery } : {}),
     ...review,
   })
 }
@@ -299,6 +330,27 @@ function recordManagedTaskIntegration(
   integrationIDs: string[]
 } & LandedReview {
   assertManagedIntegrationRange(input, head, managed)
+  if (input.projectID && (managed.target.remote || managed.target.repository)) {
+    const taskLanding = {
+      projectID: input.projectID,
+      targetID: managed.target.id,
+      targetBranch: branch,
+      acceptedArtifacts: managed.records.map((record) => ({
+        planID: record.source.planID,
+        taskID: record.taskID,
+        artifact: record.artifact,
+      })),
+    }
+    const delivery = readPrDeliveryIn(
+      input.db,
+      input.store.repository.projectDirectory,
+      managed.target.id,
+    )
+    const currentMergedDelivery = verifiedMergedTaskDeliveryIn(input.db, input.store, taskLanding)
+    if (delivery?.state === "merged" || currentMergedDelivery) {
+      throw new Error("The verified merged PR delivery changed before integration was recorded")
+    }
+  }
   const target = advanceManagedTarget(input, branch, managed)
   persistManagedIntegrationRecords(input, target, managed, branch, reason, head, review)
   const planIDs = new Set(managed.records.map((record) => record.source.planID))
@@ -313,6 +365,92 @@ function recordManagedTaskIntegration(
     targetID: target.id,
     integrationIDs: managed.records.map((record) => record.id),
     ...review,
+  }
+}
+
+function recordMergedTaskCloseout(
+  input: IntegrationInput,
+  node: { task_id: string; artifact: string },
+  branch: string,
+  reason: string,
+): {
+  status: string
+  version: number
+  head: string
+  targetID: string
+} {
+  const { command, db, plan, store } = input
+  const head = requireIntegration(
+    input.proof,
+    node.artifact,
+    "The accepted artifact",
+    `branch ${branch}`,
+  )
+  const target = new CodeReviewIntegrationTargetStore(store.repository).targetByBranch(branch)
+  if (
+    !input.projectID ||
+    !target ||
+    target.target.projectID !== input.projectID ||
+    !target.target.taskIDs.includes(node.task_id) ||
+    !target.target.remote ||
+    !target.target.repository ||
+    !input.mergedDelivery ||
+    input.targetHead !== head ||
+    command.expectedTargetHead !== head
+  )
+    throw new Error("The verified merged PR target changed before integration was recorded")
+  const landing = {
+    projectID: input.projectID,
+    targetID: target.target.id,
+    targetBranch: branch,
+    acceptedArtifacts: [{ planID: plan.id, taskID: node.task_id, artifact: node.artifact }],
+  }
+  const currentDelivery = verifiedMergedTaskDeliveryIn(db, store, landing)
+  if (!currentDelivery || !sameMergedDeliveryEvidence(input.mergedDelivery, currentDelivery))
+    throw new Error("The verified merged PR delivery changed before integration was recorded")
+  const previous = store.latestTransition<Record<string, unknown>>(
+    plan.id,
+    node.task_id,
+    "TASK_INTEGRATION_RECORDED",
+  )
+  if (
+    previous &&
+    previous.artifact === node.artifact &&
+    previous.branch === branch &&
+    previous.targetID === target.target.id &&
+    previous.mergedDelivery
+  )
+    return {
+      status: "task-integration-recorded",
+      version: plan.version,
+      head,
+      targetID: target.target.id,
+    }
+  if (!input.mergedCloseoutReview)
+    throw new Error("Merged task closeout requires its completed Auditor review")
+  const closeoutReview = requireMergedCloseoutReviewIn(
+    db,
+    mergedCloseoutReviewInput(input, currentDelivery),
+    input.mergedCloseoutReview,
+  )
+  store.record(plan.id, node.task_id, "TASK_INTEGRATION_RECORDED", {
+    artifact: node.artifact,
+    branch,
+    head,
+    reason,
+    targetID: target.target.id,
+    mergedDelivery: currentDelivery,
+    mergedCloseoutReview: {
+      reviewID: closeoutReview.id,
+      finalCommit: closeoutReview.finalCommit,
+    },
+  })
+  db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(plan.id)
+  return {
+    status: "task-integration-recorded",
+    version: plan.version + 1,
+    head,
+    targetID: target.target.id,
   }
 }
 
@@ -356,6 +494,7 @@ function recordTaskIntegration(input: IntegrationInput) {
     input.plan,
     input.command,
   )
+  if (input.mergedDelivery) return recordMergedTaskCloseout(input, node, branch, reason)
   const { managed } = input
   const head = managed
     ? requireIntegration(input.proof, node.artifact, "The accepted artifact", `branch ${branch}`)
@@ -458,12 +597,97 @@ function assertPlanLandingOwnerReviewed(
     )
 }
 
+function recordedMergedPlanCloseout(
+  input: IntegrationInput,
+  delivery: MergedDeliveryEvidence,
+): Record<string, unknown> | undefined {
+  if (input.plan.state !== "cleanup-blocked") return undefined
+  const recorded = input.store.latestTransition<Record<string, unknown>>(
+    input.plan.id,
+    null,
+    "INTEGRATION_RECORDED",
+  )
+  return recorded?.artifact === input.plan.artifact &&
+    recorded.branch === input.command.targetBranch &&
+    recorded.targetID === delivery.targetID &&
+    recorded.mergedDelivery
+    ? recorded
+    : undefined
+}
+
+function recordMergedPlanCloseout(input: IntegrationInput) {
+  const { store, db, plan, command } = input
+  assertPlanIntegrable(input)
+  const { head, target } = planIntegrationHead(input, registeredTarget(input))
+  if (!target?.remote || !target.repository || !input.projectID || !input.mergedDelivery)
+    throw new Error("The verified merged PR target changed before integration was recorded")
+  const currentDelivery = verifiedMergedPlanDeliveryIn(db, store, {
+    planID: plan.id,
+    projectID: input.projectID,
+    artifact: plan.artifact!,
+    targetID: target.id,
+    targetBranch: target.branch,
+  })
+  if (!currentDelivery || !sameMergedDeliveryEvidence(input.mergedDelivery, currentDelivery))
+    throw new Error("The verified merged PR delivery changed before integration was recorded")
+  const recorded = recordedMergedPlanCloseout(input, currentDelivery)
+  let closeoutReview: IntegrationReviewRecord | undefined
+  if (!recorded) {
+    if (!input.mergedCloseoutReview)
+      throw new Error("Merged plan closeout requires its completed Auditor review")
+    closeoutReview = requireMergedCloseoutReviewIn(
+      db,
+      mergedCloseoutReviewInput(input, currentDelivery),
+      input.mergedCloseoutReview,
+    )
+    if (closeoutReview.state === "reported" && closeoutReview.scope === "plan")
+      reviseReview(
+        store,
+        closeoutReview.id,
+        { actor: input.caller, event: "landed", now: Date.now() },
+        () => ({
+          state: "landed",
+          detail: command.reason,
+        }),
+      )
+    const adoptionQualifications = closeoutReview.participants.flatMap((source) =>
+      source.adoptionQualification
+        ? [{ taskID: source.taskID, ...source.adoptionQualification }]
+        : [],
+    )
+    store.record(plan.id, null, "INTEGRATION_RECORDED", {
+      artifact: plan.artifact,
+      branch: command.targetBranch,
+      head,
+      reason: command.reason,
+      ...(adoptionQualifications.length ? { adoptionQualifications } : {}),
+      targetID: target.id,
+      mergedDelivery: currentDelivery,
+      mergedCloseoutReview: {
+        reviewID: closeoutReview.id,
+        finalCommit: closeoutReview.finalCommit,
+      },
+    })
+  }
+  db.query(
+    "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'cleaning'),reason=NULL,version=version+1 WHERE id=?",
+  ).run(plan.id)
+  return { status: "cleanup-requested", version: store.plan(plan.id)!.version }
+}
+
 function recordPlanIntegration(input: IntegrationInput) {
+  if (input.mergedDelivery) return recordMergedPlanCloseout(input)
   const { store, db, plan, command } = input
   const { head, target, review, reusedRecorded, adoptedSources } = planIntegrationFacts(input)
-  if (target && target.remote && target.repository && !reusedRecorded) {
-    assertPlanLandingOwnerReviewed(input, target)
-    enqueueTargetPublication(input, target, review.auditorFinalCommit)
+  if (target?.remote && target.repository) {
+    const delivery = readPrDeliveryIn(db, store.repository.projectDirectory, target.id)
+    if (delivery?.state === "merged") throw new Error("A merged PR requires a verified closeout")
+    if (!reusedRecorded) {
+      assertPlanLandingOwnerReviewed(input, target)
+      if (!review.auditorFinalCommit)
+        throw new Error("Cannot publish an integration without its completed Auditor review")
+      enqueueTargetPublication(input, target, review.auditorFinalCommit)
+    }
   }
   store.record(plan.id, null, "INTEGRATION_RECORDED", {
     artifact: plan.artifact,
@@ -494,6 +718,8 @@ export function recordIntegration(
   managed?: ManagedTargetIntegration,
   projectID?: string,
   review?: ReviewLanding,
+  mergedDelivery?: MergedDeliveryEvidence,
+  mergedCloseoutReview?: MergedCloseoutReview,
 ) {
   const input: IntegrationInput = {
     store,
@@ -508,6 +734,8 @@ export function recordIntegration(
     managed,
     projectID,
     ...(review ? { review } : {}),
+    ...(mergedDelivery ? { mergedDelivery } : {}),
+    ...(mergedCloseoutReview ? { mergedCloseoutReview } : {}),
   }
   return command.taskID ? recordTaskIntegration(input) : recordPlanIntegration(input)
 }
