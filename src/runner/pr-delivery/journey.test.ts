@@ -225,7 +225,7 @@ test("a task follows its PR across an external split, a closed window of polling
   }
 })
 
-test("a selected stack survivor settles on its trunk after restart when its historical base was the parent", async () => {
+test("a selected stack survivor requires a PR binding and settles on its trunk after restart", async () => {
   const directory = mkdtempSync(join(tmpdir(), "lz-delivery-selected-trunk-"))
   const path = join(directory, "tasks.sqlite")
   const targetID = crypto.randomUUID()
@@ -235,6 +235,13 @@ test("a selected stack survivor settles on its trunk after restart when its hist
   const parent = "feature/parent"
   const trunk = "main"
   const mergeCommit = "c".repeat(40)
+  const pullRequest = {
+    id: "PR_21",
+    number: 21,
+    url: `https://${repository}/pull/21`,
+    title: "Stack survivor",
+  }
+  const observedInputs: Array<Parameters<PrDeliveryHost["observePullRequest"]>[0]> = []
   let now = 100
   let remote: PrDeliveryObservation = {
     repository,
@@ -277,6 +284,7 @@ test("a selected stack survivor settles on its trunk after restart when its hist
   }
   const host: PrDeliveryHost = {
     async observePullRequest(input) {
+      observedInputs.push(input)
       const destination = input.mergeDestination?.destinationBranch
       return {
         ...remote,
@@ -320,12 +328,7 @@ test("a selected stack survivor settles on its trunk after restart when its hist
       taskID,
       "manual",
       "together",
-      JSON.stringify({
-        id: "PR_21",
-        number: 21,
-        url: `https://${repository}/pull/21`,
-        title: "Stack survivor",
-      }),
+      JSON.stringify(pullRequest),
       head,
       now,
       now,
@@ -371,6 +374,32 @@ test("a selected stack survivor settles on its trunk after restart when its hist
   try {
     expect(await service.tick()).toBe(1)
     expect(current()).toMatchObject({ state: "stacked", currentStackNumber: 7 })
+    expect(observedInputs.at(-1)).toMatchObject({
+      selectedStack: { stackNumber: 7, trunk },
+      mergeDestination: { destinationBranch: trunk },
+    })
+    repo.atomic((db) =>
+      db
+        .query(
+          "UPDATE code_review_integration_targets SET pull_request_json=NULL WHERE target_id=?",
+        )
+        .run(targetID),
+    )
+    now = current().nextWakeAt!
+    expect(await service.tick()).toBe(1)
+    expect(observedInputs.at(-1)).not.toHaveProperty("selectedStack")
+    expect(observedInputs.at(-1)).not.toHaveProperty("mergeDestination")
+    repo.atomic((db) =>
+      db
+        .query("UPDATE code_review_integration_targets SET pull_request_json=? WHERE target_id=?")
+        .run(JSON.stringify(pullRequest), targetID),
+    )
+    now = current().nextWakeAt!
+    expect(await service.tick()).toBe(1)
+    expect(observedInputs.at(-1)).toMatchObject({
+      selectedStack: { stackNumber: 7, trunk },
+      mergeDestination: { destinationBranch: trunk },
+    })
     await service.stop()
     repo.close()
     repo = new TaskRepository(path, directory)

@@ -21,7 +21,10 @@ import type { CommentJudge } from "./comment-triage.ts"
 import { globalSettingsIn, repositoryReviewIn } from "../../projects/settings.ts"
 import { randomUUID } from "node:crypto"
 import type { TaskRepository } from "../../storage.ts"
-import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
+import {
+  CodeReviewIntegrationTargetStore,
+  type StoredIntegrationTarget,
+} from "../../code-review/integrations/target-store.ts"
 import {
   PrDeliveryStore,
   publicationRewriteParent,
@@ -179,15 +182,31 @@ export class PrDeliveryService {
     this.options.commentJudge = judge
   }
 
+  private matchesTargetBinding(
+    row: PrDeliveryRow,
+    stored: StoredIntegrationTarget | undefined,
+  ): stored is StoredIntegrationTarget {
+    const target = stored?.target
+    if (!stored || !target || target.pullRequest === null) return false
+    return (
+      target.remote === row.remote &&
+      target.repository === row.repository &&
+      target.branch === row.branch &&
+      target.baseBranch === row.expectedBaseBranch &&
+      target.baseRevision === row.expectedBaseRevision &&
+      stored.observedHead === row.reviewedHead &&
+      (target.landingTaskID === row.taskID || target.taskIDs.includes(row.taskID)) &&
+      sameObservedPullRequest(deliveryPullRequest(row), target.pullRequest, row.repository)
+    )
+  }
+
   private selectedStackFor(row: PrDeliveryRow) {
     return this.options.repository.read((db) => {
       const selected = readSelectedStackForTargetIn(db, row.projectDirectory, row.targetID)
       const stored = this.targets.targetIn(db, row.targetID)
-      const target = stored?.target
       const member = selected?.members.find((entry) => entry.number === row.pullRequestNumber)
       if (
         !selected ||
-        !stored ||
         selected.taskID !== row.taskID ||
         selected.pullRequestNumber !== row.pullRequestNumber ||
         selected.remote !== row.remote ||
@@ -196,15 +215,7 @@ export class PrDeliveryService {
         member.branch !== row.branch ||
         member.head !== row.reviewedHead ||
         (member.base !== undefined && member.base !== row.expectedBaseBranch) ||
-        !target ||
-        target.remote !== row.remote ||
-        target.repository !== row.repository ||
-        target.branch !== row.branch ||
-        target.baseBranch !== row.expectedBaseBranch ||
-        target.baseRevision !== row.expectedBaseRevision ||
-        stored.observedHead !== row.reviewedHead ||
-        !(target.landingTaskID === row.taskID || target.taskIDs.includes(row.taskID)) ||
-        !sameObservedPullRequest(deliveryPullRequest(row), target.pullRequest, row.repository)
+        !this.matchesTargetBinding(row, stored)
       )
         return undefined
       return {
@@ -226,20 +237,7 @@ export class PrDeliveryService {
   ) {
     return this.options.repository.read((db) => {
       const stored = this.targets.targetIn(db, row.targetID)
-      const target = stored?.target
-      if (
-        !stored ||
-        !target ||
-        target.remote !== row.remote ||
-        target.repository !== row.repository ||
-        target.branch !== row.branch ||
-        target.baseBranch !== row.expectedBaseBranch ||
-        target.baseRevision !== row.expectedBaseRevision ||
-        stored.observedHead !== row.reviewedHead ||
-        !(target.landingTaskID === row.taskID || target.taskIDs.includes(row.taskID)) ||
-        !sameObservedPullRequest(deliveryPullRequest(row), target.pullRequest, row.repository)
-      )
-        return undefined
+      if (!this.matchesTargetBinding(row, stored)) return undefined
       const destinationBranch = selectedStack?.trunk ?? row.expectedBaseBranch
       return {
         taskID: row.taskID,
