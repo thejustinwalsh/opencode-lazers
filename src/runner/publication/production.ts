@@ -13,7 +13,7 @@ export function githubPublicationHost(
       if (!task) throw new Error("Restore the landing task before retrying publication")
       const reference = repository.referenceFor(input.taskID) ?? input.taskID
       const title = taskTitle(task.proposal.sessionName || task.proposal.objective)
-      const { pullRequest } = await publishReviewedCommit(
+      const { pullRequest, remoteHead } = await publishReviewedCommit(
         {
           directory: input.directory,
           remote: input.remote,
@@ -30,6 +30,7 @@ export function githubPublicationHost(
         signal,
       )
       return {
+        remoteHead,
         pullRequestID: pullRequest.id,
         pullRequestNumber: pullRequest.number,
         pullRequestURL: pullRequest.url,

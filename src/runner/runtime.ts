@@ -410,7 +410,7 @@ export class TaskRuntime {
         host: options.publicationHost,
         ...(this.prDelivery && {
           reconcileTaskPR: async (targetID: string) => {
-            await this.reconcileTaskPR(targetID)
+            await this.prDelivery!.reconcileTaskPR(targetID, undefined, "publication")
           },
         }),
         now: this.now,

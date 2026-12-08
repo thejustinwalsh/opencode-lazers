@@ -81,6 +81,27 @@ type RewriteVerification = {
   publicationAnchorAdvance?: PublicationAnchorAdvance
 }
 
+type PrDeliveryReconciliationOrigin = "operator" | "publication"
+
+function unchangedRewriteFailure(
+  retryFailedRewrite: boolean,
+  publicationParent: unknown,
+  reviewedParent: unknown,
+  previous: PrDeliveryObservation | undefined,
+  observation: PrDeliveryObservation,
+): PrDeliveryObservation | undefined {
+  if (
+    retryFailedRewrite ||
+    (!publicationParent && !reviewedParent) ||
+    !previous?.rewriteFailure?.reason ||
+    previous.head !== observation.head ||
+    previous.base !== observation.base ||
+    previous.baseRevision !== observation.baseRevision
+  )
+    return
+  return { ...observation, rewriteFailure: previous.rewriteFailure }
+}
+
 function waitForSignal<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return operation
   signal.throwIfAborted()
@@ -116,7 +137,10 @@ export class PrDeliveryService {
   private stopped = false
   private readonly lifetime = new AbortController()
   private readonly inFlight = new Map<AbortController, Promise<void>>()
-  private readonly inFlightTargets = new Map<string, Promise<PrDeliveryRow>>()
+  private readonly inFlightTargets = new Map<
+    string,
+    { operation: Promise<PrDeliveryRow>; retryFailedRewrite: boolean }
+  >()
 
   constructor(private readonly options: PrDeliveryServiceOptions) {
     this.store = new PrDeliveryStore(options.repository)
@@ -137,15 +161,34 @@ export class PrDeliveryService {
     return this.lifetime.signal
   }
 
-  async reconcileTaskPR(targetID: string, signal?: AbortSignal): Promise<PrDeliveryRow> {
+  async reconcileTaskPR(
+    targetID: string,
+    signal?: AbortSignal,
+    origin: PrDeliveryReconciliationOrigin = "operator",
+  ): Promise<PrDeliveryRow> {
     if (this.stopped) throw new Error("PR delivery reconciliation is stopped")
     signal?.throwIfAborted()
     const active = this.inFlightTargets.get(targetID)
-    if (active) return waitForSignal(active, signal)
-    const operation = this.reconcileTaskPROnce(targetID, signal, this.publicationAnchor(targetID))
-    this.inFlightTargets.set(targetID, operation)
+    if (active) {
+      if (origin === "operator" && !active.retryFailedRewrite) {
+        const retry = active.operation.then(
+          () => this.reconcileTaskPR(targetID, signal, origin),
+          () => this.reconcileTaskPR(targetID, signal, origin),
+        )
+        return waitForSignal(retry, signal)
+      }
+      return waitForSignal(active.operation, signal)
+    }
+    const operation = this.reconcileTaskPROnce(
+      targetID,
+      signal,
+      this.publicationAnchor(targetID),
+      origin === "operator",
+    )
+    const current = { operation, retryFailedRewrite: origin === "operator" }
+    this.inFlightTargets.set(targetID, current)
     const clear = () => {
-      if (this.inFlightTargets.get(targetID) === operation) this.inFlightTargets.delete(targetID)
+      if (this.inFlightTargets.get(targetID) === current) this.inFlightTargets.delete(targetID)
     }
     operation.then(clear, clear)
     return waitForSignal(operation, signal)
@@ -155,6 +198,7 @@ export class PrDeliveryService {
     targetID: string,
     signal?: AbortSignal,
     publicationAnchor?: PublicationAnchorAdvance,
+    retryFailedRewrite = true,
   ): Promise<PrDeliveryRow> {
     const input = this.inputForTarget(targetID)
     if (!input) throw new Error("The integration target has no bound GitHub pull request")
@@ -162,7 +206,7 @@ export class PrDeliveryService {
     const ticket = this.owner + "/" + randomUUID()
     if (!claimPrDelivery(this.options.repository, targetID, this.now(), this.leaseMs, ticket))
       throw new Error("The PR reconciliation was claimed by another runtime")
-    return this.observe(targetID, ticket, true, signal, publicationAnchor)
+    return this.observe(targetID, ticket, true, signal, publicationAnchor, retryFailedRewrite)
   }
 
   private publicationAnchor(targetID: string): PublicationAnchorAdvance | undefined {
@@ -241,23 +285,9 @@ export class PrDeliveryService {
     targetID: string,
     ticket: string,
     controller: AbortController,
-    explicit: boolean,
     signal: AbortSignal,
     read: () => Promise<PrDeliveryObservation>,
   ): Promise<RewriteVerification> {
-    const previous = row.observation
-    if (
-      !explicit &&
-      previous?.rewriteFailure?.reason &&
-      previous.head === observation.head &&
-      previous.base === observation.base &&
-      previous.baseRevision === observation.baseRevision
-    )
-      return {
-        observation: { ...observation, rewriteFailure: previous.rewriteFailure },
-        verifiedRewrite: false,
-      }
-
     const result = await this.verifyRewriteCandidate(
       row,
       targetID,
@@ -349,6 +379,46 @@ export class PrDeliveryService {
     }
   }
 
+  private async verifyPublicationThenRestack(
+    row: PrDeliveryRow,
+    observation: PrDeliveryObservation,
+    publicationAnchor: PublicationAnchorAdvance,
+    publicationParent: { number: number; branch: string; commit: string },
+    reviewedParent: string | undefined,
+    targetID: string,
+    ticket: string,
+    controller: AbortController,
+    signal: AbortSignal,
+    read: () => Promise<PrDeliveryObservation>,
+  ): Promise<RewriteVerification> {
+    const publicationRecovery = await this.verifyPublicationRewrite(
+      row,
+      observation,
+      publicationAnchor,
+      publicationParent,
+      targetID,
+      ticket,
+      controller,
+      signal,
+      read,
+    )
+    if (!publicationRecovery.observation.rewriteFailure || !reviewedParent)
+      return publicationRecovery
+    const reviewedRecovery = await this.verifyRestackedRewrite(
+      row,
+      observation,
+      reviewedParent,
+      targetID,
+      ticket,
+      controller,
+      signal,
+      read,
+    )
+    return reviewedRecovery.verifiedRewrite
+      ? { ...reviewedRecovery, publicationAnchorAdvance: publicationAnchor }
+      : reviewedRecovery
+  }
+
   private async verifyObservationRewrite(
     row: PrDeliveryRow,
     observation: PrDeliveryObservation,
@@ -356,45 +426,55 @@ export class PrDeliveryService {
     targetID: string,
     ticket: string,
     controller: AbortController,
-    explicit: boolean,
+    retryFailedRewrite: boolean,
     signal: AbortSignal,
     read: () => Promise<PrDeliveryObservation>,
   ): Promise<RewriteVerification> {
     // A queued reviewed descendant is not the commit GitHub rewrote.
-    if (
+    const publicationParent =
       publicationAnchor &&
       row.reviewedHead === publicationAnchor.reviewedCommit &&
       observation.head !== row.reviewedHead &&
       this.options.verifyRewrite
-    ) {
-      const recoveryParent = publicationRewriteParent(
+        ? publicationRewriteParent(row, observation, publicationAnchor.expectedPublishedCommit)
+        : undefined
+    const reviewedParent = this.options.verifyRewrite
+      ? restackedParent(row, observation)
+      : undefined
+    const previous = row.observation
+    const unchangedFailure = unchangedRewriteFailure(
+      retryFailedRewrite,
+      publicationParent,
+      reviewedParent,
+      previous,
+      observation,
+    )
+    if (unchangedFailure)
+      return {
+        observation: unchangedFailure,
+        verifiedRewrite: false,
+      }
+    if (publicationParent && publicationAnchor)
+      return this.verifyPublicationThenRestack(
         row,
         observation,
-        publicationAnchor.expectedPublishedCommit,
-      )
-      if (recoveryParent)
-        return this.verifyPublicationRewrite(
-          row,
-          observation,
-          publicationAnchor,
-          recoveryParent,
-          targetID,
-          ticket,
-          controller,
-          signal,
-          read,
-        )
-    }
-    const parent = restackedParent(row, observation)
-    if (parent && this.options.verifyRewrite)
-      return this.verifyRestackedRewrite(
-        row,
-        observation,
-        parent,
+        publicationAnchor,
+        publicationParent,
+        reviewedParent,
         targetID,
         ticket,
         controller,
-        explicit,
+        signal,
+        read,
+      )
+    if (reviewedParent)
+      return this.verifyRestackedRewrite(
+        row,
+        observation,
+        reviewedParent,
+        targetID,
+        ticket,
+        controller,
         signal,
         read,
       )
@@ -541,6 +621,7 @@ export class PrDeliveryService {
     explicit = false,
     signal?: AbortSignal,
     publicationAnchor?: PublicationAnchorAdvance,
+    retryFailedRewrite = explicit,
   ): Promise<PrDeliveryRow> {
     const row = this.store.read(this.options.repository.projectDirectory, targetID)
     if (!row) throw new Error("The PR delivery target is not bound")
@@ -597,7 +678,7 @@ export class PrDeliveryService {
           targetID,
           ticket,
           controller,
-          explicit,
+          retryFailedRewrite,
           requestSignal,
           read,
         )

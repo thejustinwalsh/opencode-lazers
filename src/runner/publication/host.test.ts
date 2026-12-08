@@ -426,3 +426,123 @@ test.each(localScenarios)(
   "publishes through a real local bare Git remote with fake GitHub (%s)",
   publishThroughLocalRemote,
 )
+
+test("accepts a verified same-tree sibling restack without pushing the obsolete commit", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lazers-restacked-publication-"))
+  const checkout = join(root, "checkout")
+  const bare = join(root, "remote.git")
+  await mkdir(checkout)
+  try {
+    await realGit(root, ["init", "--bare", bare])
+    await realGit(checkout, ["init", "-b", "main"])
+    await realGit(checkout, ["config", "user.name", "Test"])
+    await realGit(checkout, ["config", "user.email", "test@example.invalid"])
+    await writeFile(join(checkout, "README.md"), "base\n")
+    await realGit(checkout, ["add", "README.md"])
+    await realGit(checkout, ["commit", "-m", "chore: base"])
+
+    await realGit(checkout, ["checkout", "-b", "feature/parent"])
+    await writeFile(join(checkout, "parent.txt"), "parent\n")
+    await realGit(checkout, ["add", "parent.txt"])
+    await realGit(checkout, ["commit", "-m", "feat: parent"])
+    const parent = (await realGit(checkout, ["rev-parse", "HEAD"])).stdout
+
+    await realGit(checkout, ["checkout", "-b", "feat/widget"])
+    await writeFile(join(checkout, "widget.txt"), "reviewed\n")
+    await realGit(checkout, ["add", "widget.txt"])
+    await realGit(checkout, ["commit", "-m", "feat: reviewed widget"])
+    const reviewed = (await realGit(checkout, ["rev-parse", "HEAD"])).stdout
+
+    await realGit(checkout, ["checkout", "main"])
+    await realGit(checkout, ["merge", "--no-ff", "feature/parent", "-m", "merge parent"])
+    const main = (await realGit(checkout, ["rev-parse", "HEAD"])).stdout
+    await realGit(checkout, ["checkout", "-b", "restacked/widget", main])
+    await writeFile(join(checkout, "widget.txt"), "reviewed\n")
+    await realGit(checkout, ["add", "widget.txt"])
+    await realGit(checkout, ["commit", "-m", "feat: restacked widget"])
+    const restacked = (await realGit(checkout, ["rev-parse", "HEAD"])).stdout
+
+    expect((await realGit(checkout, ["rev-parse", `${reviewed}^{tree}`])).stdout).toBe(
+      (await realGit(checkout, ["rev-parse", `${restacked}^{tree}`])).stdout,
+    )
+    expect(
+      await realGit(checkout, ["merge-base", "--is-ancestor", parent, restacked]),
+    ).toMatchObject({
+      code: 0,
+    })
+    expect(await realGit(checkout, ["merge-base", "--is-ancestor", main, restacked])).toMatchObject(
+      {
+        code: 0,
+      },
+    )
+    expect(await realGit(checkout, ["merge-base", "--is-ancestor", main, reviewed])).toMatchObject({
+      code: 1,
+    })
+
+    await realGit(checkout, ["remote", "add", "github", "https://github.com/acme/widget.git"])
+    await realGit(checkout, [
+      "remote",
+      "set-url",
+      "--push",
+      "github",
+      "https://github.com/acme/widget.git",
+    ])
+    await realGit(checkout, ["push", bare, `${main}:refs/heads/main`])
+    await realGit(checkout, ["push", bare, `${restacked}:refs/heads/feat/widget`])
+
+    const pull = pullRequest({ headRefOid: restacked })
+    const pushCalls: string[][] = []
+    const command: HostCommand = async (directory, executable, args) => {
+      if (executable === "gh" && args[0] === "pr" && args[1] === "list")
+        return { code: 0, stdout: JSON.stringify([pull]), stderr: "" }
+      if (executable === "gh" && args[0] === "pr" && args[1] === "view")
+        return { code: 0, stdout: JSON.stringify(pull), stderr: "" }
+      if (executable !== "git") return { code: 127, stdout: "", stderr: "unexpected executable" }
+      const rewrittenArgs = [...args]
+      if (args[0] === "ls-remote") rewrittenArgs[2] = bare
+      if (args[0] === "push") {
+        pushCalls.push(args)
+        const separator = rewrittenArgs.indexOf("--")
+        rewrittenArgs[separator + 1] = bare
+      }
+      return realGit(directory, rewrittenArgs)
+    }
+    const result = await publishReviewedCommit(
+      {
+        ...input,
+        directory: checkout,
+        reviewedCommit: reviewed,
+        expectedRemoteHead: restacked,
+        boundPullRequest: {
+          id: "PR_kwDO123",
+          number: 12,
+          url: "https://github.com/acme/widget/pull/12",
+        },
+      },
+      command,
+    )
+
+    expect(result.remoteHead).toBe(restacked)
+    expect(result.pullRequest.headRefOid).toBe(restacked)
+    expect(pushCalls).toEqual([])
+    expect(
+      (await realGit(checkout, ["ls-remote", bare, "refs/heads/feat/widget"])).stdout.split(
+        /\s+/,
+      )[0],
+    ).toBe(restacked)
+    await expect(
+      publishReviewedCommit(
+        {
+          ...input,
+          directory: checkout,
+          reviewedCommit: reviewed,
+          expectedRemoteHead: restacked,
+        },
+        command,
+      ),
+    ).rejects.toThrow("Refresh the target base")
+    expect(pushCalls).toEqual([])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

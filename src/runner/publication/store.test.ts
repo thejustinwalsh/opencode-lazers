@@ -176,6 +176,7 @@ test("a newer local acceptance replaces the queued commit without replacing the 
       claimed.leaseOwner!,
       claimed.id,
       {
+        remoteHead: "c".repeat(40),
         pullRequestID: "pr-1",
         pullRequestNumber: 1,
         pullRequestURL: "https://github.com/acme/project/pull/1",
@@ -189,6 +190,7 @@ test("a newer local acceptance replaces the queued commit without replacing the 
   expect(replaced.state).toBe("queued")
   const next = store.claimDue("scheduler-b", 300, 1_000, 1)[0]!
   expect(next.reviewedCommit).toBe("b".repeat(40))
+  expect(next.publishedCommit).toBe("c".repeat(40))
   expect(
     store.markPublished(
       claimed.leaseOwner!,
@@ -480,9 +482,16 @@ test("publication reads a prebound pull request from the target at publish time"
   })
 })
 
-const rewriteRecoveryModes = ["scheduled", "explicit", "recovery before retarget"] as const
+const rewriteRecoveryModes = [
+  "scheduled",
+  "explicit",
+  "recovery before retarget",
+  "reviewed tree recovery before retarget",
+  "divergent recovery before retarget",
+] as const
 test.each(rewriteRecoveryModes)("%s legacy PR rewrite and recovery", async (mode) => {
   let repo = repository()
+  let now = 100
   installPublication(repo)
   installPrDelivery(repo)
   const path = paths.at(-1)!
@@ -656,16 +665,19 @@ test.each(rewriteRecoveryModes)("%s legacy PR rewrite and recovery", async (mode
   ).toEqual({ id: original.id })
 
   const verified: Array<{ reviewedHead: string; parent: string; pendingCommit?: string }> = []
+  const reviewedTreeRecovery = mode === "reviewed tree recovery before retarget"
+  const divergentRecovery = mode === "divergent recovery before retarget"
   const published: Array<{
     reviewedCommit: string
     expectedRemoteHead?: string | null
     boundPullRequest?: { id: string; number: number; url: string }
   }> = []
+  let recoveryAttempt = false
   const createServices = () => {
     const delivery = new PrDeliveryService({
       repository: repo,
       directory: "/project",
-      now: () => 100,
+      now: () => now,
       host: { observePullRequest: async () => currentObservation },
       verifyRewrite: async (row, observation, parent) => {
         verified.push({
@@ -674,16 +686,24 @@ test.each(rewriteRecoveryModes)("%s legacy PR rewrite and recovery", async (mode
           ...(row.pendingCommit && { pendingCommit: row.pendingCommit }),
         })
         expect(observation.head).toBe(rewrittenHead)
-        if (row.reviewedHead === pendingHead)
+        if (
+          recoveryAttempt &&
+          (reviewedTreeRecovery || divergentRecovery) &&
+          row.reviewedHead === oldHead
+        )
+          throw new Error("The published commit has different files from the reviewed commit")
+        if (row.reviewedHead === pendingHead && mode !== "reviewed tree recovery before retarget")
           throw new Error("The rewritten child has different files from the reviewed commit")
       },
     })
     const publisher = new PublicationService({
       repository: repo,
-      now: () => 100,
+      now: () => now,
       host: {
         publish: async (value) => {
-          expect(value.baseBranch).toBe("main")
+          expect(value.baseBranch).toBe(
+            divergentRecovery && recoveryAttempt ? parentBranch : "main",
+          )
           if (value.expectedRemoteHead !== rewrittenHead)
             throw new Error("The remote branch moved since its reviewed head")
           published.push({
@@ -713,7 +733,7 @@ test.each(rewriteRecoveryModes)("%s legacy PR rewrite and recovery", async (mode
       },
       reconcileTaskPR: async (id) => {
         if (mode !== "scheduled" && published.length === 0) upgrade()
-        await delivery.reconcileTaskPR(id)
+        await delivery.reconcileTaskPR(id, undefined, "publication")
       },
     })
     return { delivery, publisher }
@@ -776,8 +796,9 @@ test.each(rewriteRecoveryModes)("%s legacy PR rewrite and recovery", async (mode
   await services.delivery.stop()
   await services.publisher.stop()
 
-  const recoveryBase = mode === "recovery before retarget" ? parentBranch : "main"
-  const recoveryRevision = mode === "recovery before retarget" ? parentHead : baseRevision
+  const recoveryBeforeRetarget = mode.includes("before retarget")
+  const recoveryBase = recoveryBeforeRetarget ? parentBranch : "main"
+  const recoveryRevision = recoveryBeforeRetarget ? parentHead : baseRevision
   repo.atomic((db) => {
     db.query(
       `UPDATE runner_publications SET state='queued',published_commit=?,base_branch=?,
@@ -831,34 +852,111 @@ test.each(rewriteRecoveryModes)("%s legacy PR rewrite and recovery", async (mode
   installPrDelivery(repo)
 
   services = createServices()
+  recoveryAttempt = true
   expect(await services.publisher.tick()).toBe(1)
-  expect(services.publisher.store.read("/project", target1)).toMatchObject({
-    state: "published",
-    reviewedCommit: pendingHead,
-  })
+  expect(services.publisher.store.read("/project", target1)).toMatchObject(
+    divergentRecovery
+      ? { state: "queued", reviewedCommit: pendingHead, attempts: 1 }
+      : { state: "published", reviewedCommit: pendingHead },
+  )
   expect(verified).toEqual([
     { reviewedHead: oldHead, parent: parentMerge },
     { reviewedHead: oldHead, parent: parentMerge, pendingCommit: pendingHead },
+    ...(reviewedTreeRecovery || divergentRecovery
+      ? [{ reviewedHead: pendingHead, parent: parentMerge }]
+      : []),
   ])
-  expect(published).toEqual([
-    {
-      reviewedCommit: pendingHead,
-      expectedRemoteHead: rewrittenHead,
-      boundPullRequest: pullRequest,
-    },
-    {
-      reviewedCommit: pendingHead,
-      expectedRemoteHead: rewrittenHead,
-      boundPullRequest: pullRequest,
-    },
-  ])
-  expect(new PrDeliveryStore(repo).read("/project", target1)).toMatchObject({
-    pullRequestID: pullRequest.id,
-    pullRequestNumber: pullRequest.number,
-    pullRequestURL: pullRequest.url,
-    reviewedHead: pendingHead,
-    currentHead: pendingHead,
-  })
+  const expectedPublication = {
+    reviewedCommit: pendingHead,
+    expectedRemoteHead: rewrittenHead,
+    boundPullRequest: pullRequest,
+  }
+  expect(published).toEqual(
+    divergentRecovery ? [expectedPublication] : [expectedPublication, expectedPublication],
+  )
+  const extraExpectedVerifications: Array<{
+    reviewedHead: string
+    parent: string
+    pendingCommit?: string
+  }> = []
+  if (divergentRecovery) {
+    const failed = new PrDeliveryStore(repo).read("/project", target1)!
+    const advanceToNextRetry = () => {
+      const nextAttemptAt = services.publisher.store.read("/project", target1)?.nextAttemptAt
+      if (nextAttemptAt === null || nextAttemptAt === undefined)
+        throw new Error("The failed publication has no scheduled retry")
+      now = nextAttemptAt
+    }
+    const unchangedFailureCount = verified.length
+    advanceToNextRetry()
+    expect(await services.publisher.tick()).toBe(1)
+    expect(verified).toHaveLength(unchangedFailureCount)
+    expect(services.publisher.store.read("/project", target1)).toMatchObject({
+      state: "queued",
+      attempts: 2,
+      reason: "The remote branch moved since its reviewed head",
+    })
+    expect(new PrDeliveryStore(repo).read("/project", target1)).toMatchObject({
+      state: "reconcile",
+      currentHead: rewrittenHead,
+      observation: { rewriteFailure: failed.observation?.rewriteFailure },
+    })
+    expect(published).toEqual([expectedPublication])
+
+    currentObservation = { ...currentObservation, baseRevision: "1".repeat(40) }
+    advanceToNextRetry()
+    expect(await services.publisher.tick()).toBe(1)
+    extraExpectedVerifications.push(
+      { reviewedHead: oldHead, parent: parentMerge, pendingCommit: pendingHead },
+      { reviewedHead: pendingHead, parent: parentMerge },
+    )
+    expect(verified).toHaveLength(unchangedFailureCount + 2)
+
+    const changedFailureCount = verified.length
+    await services.delivery.reconcileTaskPR(target1)
+    extraExpectedVerifications.push(
+      { reviewedHead: oldHead, parent: parentMerge, pendingCommit: pendingHead },
+      { reviewedHead: pendingHead, parent: parentMerge },
+    )
+    expect(verified).toHaveLength(changedFailureCount + 2)
+    expect(new PrDeliveryStore(repo).read("/project", target1)).toMatchObject({
+      state: "reconcile",
+      currentHead: rewrittenHead,
+      observation: { rewriteFailure: failed.observation?.rewriteFailure },
+    })
+    expect(published).toEqual([expectedPublication])
+  }
+  expect(new PrDeliveryStore(repo).read("/project", target1)).toMatchObject(
+    divergentRecovery
+      ? {
+          pullRequestID: pullRequest.id,
+          pullRequestNumber: pullRequest.number,
+          pullRequestURL: pullRequest.url,
+          reviewedHead: pendingHead,
+          currentHead: rewrittenHead,
+          observation: {
+            rewriteFailure: {
+              reason:
+                "Architect review required. The rewritten child has different files from the reviewed commit",
+            },
+          },
+        }
+      : {
+          pullRequestID: pullRequest.id,
+          pullRequestNumber: pullRequest.number,
+          pullRequestURL: pullRequest.url,
+          reviewedHead: pendingHead,
+          currentHead: pendingHead,
+        },
+  )
+  if (divergentRecovery) {
+    const initial = [
+      { reviewedHead: oldHead, parent: parentMerge },
+      { reviewedHead: oldHead, parent: parentMerge, pendingCommit: pendingHead },
+      { reviewedHead: pendingHead, parent: parentMerge },
+    ]
+    expect(verified).toEqual([...initial, ...extraExpectedVerifications])
+  }
   await services.delivery.stop()
   await services.publisher.stop()
 })
