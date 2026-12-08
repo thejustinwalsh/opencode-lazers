@@ -178,8 +178,6 @@ test("observes current PR facts and ordered stack neighbors from the remote", as
     },
   })
   const staleAuthority = {
-    taskID: "task",
-    targetID: "target",
     repository,
     pullRequestNumber: 21,
     branch: "feat/task-21",
@@ -191,7 +189,6 @@ test("observes current PR facts and ordered stack neighbors from the remote", as
   })
   const changedOpen = await githubPrDeliveryHost(changedHost.command).observePullRequest({
     ...input,
-    selectedStack: { ...staleAuthority, stackNumber: 7, trunk: "main" },
     mergeDestination: { ...staleAuthority, destinationBranch: "main" },
   })
   expect(changedOpen.head).toBe(currentHead)
@@ -207,12 +204,6 @@ test("observes current PR facts and ordered stack neighbors from the remote", as
     },
   })
   const mergedHost = commandFor({ pullRequest: mergedPullRequest })
-  await expect(
-    githubPrDeliveryHost(mergedHost.command).observePullRequest({
-      ...input,
-      selectedStack: { ...staleAuthority, stackNumber: 7, trunk: "main" },
-    }),
-  ).rejects.toThrow("selected stack authority")
   await expect(
     githubPrDeliveryHost(mergedHost.command).observePullRequest({
       ...input,
@@ -248,8 +239,6 @@ test("checks a merged PR whose non-default base may have landed in the default b
   const result = await githubPrDeliveryHost(command).observePullRequest({
     ...input,
     mergeDestination: {
-      taskID: "task",
-      targetID: "target",
       repository: "github.com/acme/project",
       pullRequestNumber: 21,
       branch: "feat/task-21",
@@ -276,15 +265,12 @@ test("checks a merged PR whose non-default base may have landed in the default b
 
 test("follows the PR after its former stack disappears", async () => {
   const { command } = commandFor({ stack: null })
-  const result = await githubPrDeliveryHost(command).observePullRequest({
-    ...input,
-    expectedStackNumber: 7,
-  })
+  const result = await githubPrDeliveryHost(command).observePullRequest(input)
   expect(result.stack).toBeUndefined()
   expect(result.stackStatus).toBe("standalone")
   const moved = await githubPrDeliveryHost(
     commandFor({ stack: stack(8) }).command,
-  ).observePullRequest({ ...input, expectedStackNumber: 7 })
+  ).observePullRequest(input)
   expect(moved.stack?.number).toBe(8)
 })
 
@@ -314,8 +300,6 @@ test("allows an omitted stack merge OID but rejects contradictory stack evidence
     },
   })
   const destination = {
-    taskID: "task",
-    targetID: "target",
     repository,
     pullRequestNumber: 21,
     branch: "feat/task-21",

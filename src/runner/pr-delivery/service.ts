@@ -11,7 +11,7 @@ import {
   type ReviewPolicy,
 } from "./review-watch.ts"
 import { sameObservedPullRequest } from "../../code-review/integrations/pr-identity.ts"
-import type { Database } from "bun:sqlite"
+import { mayPromoteDraftIn } from "./draft-authority.ts"
 import {
   deliveryPullRequest,
   matchesPullRequestObservation,
@@ -21,14 +21,11 @@ import type { CommentJudge } from "./comment-triage.ts"
 import { globalSettingsIn, repositoryReviewIn } from "../../projects/settings.ts"
 import { randomUUID } from "node:crypto"
 import type { TaskRepository } from "../../storage.ts"
-import {
-  CodeReviewIntegrationTargetStore,
-  type StoredIntegrationTarget,
-} from "../../code-review/integrations/target-store.ts"
+import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import {
   PrDeliveryStore,
   publicationRewriteParent,
-  readPrDeliveryIn,
+  readMergeAuthorityIn,
   restackedParent,
   type PrDeliveryInput,
   type PrDeliveryObservation,
@@ -37,7 +34,6 @@ import {
 } from "./store.ts"
 import type { PrDeliveryHost } from "./host.ts"
 import type { RewriteSource } from "./restack.ts"
-import { readSelectedStackForTargetIn } from "../stack-watch/store.ts"
 import {
   claimDuePrDeliveries,
   claimPrDelivery,
@@ -83,51 +79,6 @@ type RewriteVerification = {
   observation: PrDeliveryObservation
   verifiedRewrite: boolean
   publicationAnchorAdvance?: PublicationAnchorAdvance
-}
-
-function hasOutstandingPrCheckSpecialistIn(
-  db: Database,
-  projectDirectory: string,
-  targetID: string,
-  taskID: string,
-  pullRequestNumber: number,
-  head: string,
-): boolean {
-  const schema = db
-    .query<{ tables: number }, []>(
-      `SELECT count(*) AS tables FROM sqlite_master
-       WHERE type='table' AND name IN ('runner_pr_check_decisions','runner_plans','runner_nodes')`,
-    )
-    .get()
-  if (schema?.tables !== 3) return false
-  return Boolean(
-    db
-      .query(
-        `SELECT 1 FROM runner_pr_check_decisions d
-         JOIN runner_plans p
-           ON p.id=json_extract(d.response,'$.planID')
-          AND p.project_directory=d.project_directory
-         JOIN runner_nodes n
-           ON n.plan_id=p.id
-          AND n.task_id=json_extract(d.response,'$.specialistTaskID')
-         WHERE d.project_directory=? AND d.target_id=?
-           AND d.action_id=json_extract(d.action_json,'$.id')
-           AND json_extract(d.action_json,'$.kind')='checkFailed'
-           AND json_extract(d.action_json,'$.targetID')=?
-           AND json_extract(d.action_json,'$.taskID')=?
-           AND json_extract(d.action_json,'$.pullRequestNumber')=?
-           AND json_extract(d.response,'$.actionID')=d.action_id
-           AND json_extract(d.response,'$.taskID')=?
-           AND json_extract(d.response,'$.outcome') IN ('request-audit','request-verification')
-           AND json_extract(d.response,'$.specialistTaskID') IS NOT NULL
-           AND json_extract(d.response,'$.planID') IS NOT NULL
-           AND json_extract(d.response,'$.commit')=?
-           AND p.state NOT IN ('cleaning','cleanup-blocked','integrated','cancelled','failed','exhausted')
-           AND n.state NOT IN ('failed','cancelled','exhausted','incorporated')
-         LIMIT 1`,
-      )
-      .get(projectDirectory, targetID, targetID, taskID, pullRequestNumber, taskID, head),
-  )
 }
 
 function waitForSignal<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -180,160 +131,6 @@ export class PrDeliveryService {
 
   setCommentJudge(judge: CommentJudge) {
     this.options.commentJudge = judge
-  }
-
-  private matchesTargetBinding(
-    row: PrDeliveryRow,
-    stored: StoredIntegrationTarget | undefined,
-  ): stored is StoredIntegrationTarget {
-    const target = stored?.target
-    if (!stored || !target || target.pullRequest === null) return false
-    return (
-      target.remote === row.remote &&
-      target.repository === row.repository &&
-      target.branch === row.branch &&
-      target.baseBranch === row.expectedBaseBranch &&
-      target.baseRevision === row.expectedBaseRevision &&
-      stored.observedHead === row.reviewedHead &&
-      (target.landingTaskID === row.taskID || target.taskIDs.includes(row.taskID)) &&
-      sameObservedPullRequest(deliveryPullRequest(row), target.pullRequest, row.repository)
-    )
-  }
-
-  private selectedStackFor(row: PrDeliveryRow) {
-    return this.options.repository.read((db) => {
-      const selected = readSelectedStackForTargetIn(db, row.projectDirectory, row.targetID)
-      const stored = this.targets.targetIn(db, row.targetID)
-      const member = selected?.members.find((entry) => entry.number === row.pullRequestNumber)
-      if (
-        !selected ||
-        selected.taskID !== row.taskID ||
-        selected.pullRequestNumber !== row.pullRequestNumber ||
-        selected.remote !== row.remote ||
-        selected.repository !== row.repository ||
-        !member ||
-        member.branch !== row.branch ||
-        member.head !== row.reviewedHead ||
-        (member.base !== undefined && member.base !== row.expectedBaseBranch) ||
-        !this.matchesTargetBinding(row, stored)
-      )
-        return undefined
-      return {
-        taskID: row.taskID,
-        targetID: row.targetID,
-        repository: row.repository,
-        stackNumber: selected.stackNumber,
-        trunk: selected.trunk,
-        pullRequestNumber: row.pullRequestNumber,
-        branch: row.branch,
-        head: row.reviewedHead,
-      }
-    })
-  }
-
-  private mergeDestinationFor(
-    row: PrDeliveryRow,
-    selectedStack: ReturnType<PrDeliveryService["selectedStackFor"]>,
-  ) {
-    return this.options.repository.read((db) => {
-      const stored = this.targets.targetIn(db, row.targetID)
-      if (!this.matchesTargetBinding(row, stored)) return undefined
-      const destinationBranch = selectedStack?.trunk ?? row.expectedBaseBranch
-      return {
-        taskID: row.taskID,
-        targetID: row.targetID,
-        repository: row.repository,
-        pullRequestNumber: row.pullRequestNumber,
-        branch: row.branch,
-        head: row.reviewedHead,
-        destinationBranch,
-      }
-    })
-  }
-
-  private mayPromoteDraft(row: PrDeliveryRow, observation: PrDeliveryObservation): boolean {
-    if (
-      observation.authoritative !== true ||
-      observation.state !== "OPEN" ||
-      observation.draft !== true ||
-      !observation.baseRevision ||
-      observation.repository !== row.repository ||
-      observation.pullRequestNumber !== row.pullRequestNumber ||
-      observation.branch !== row.branch ||
-      observation.head !== row.reviewedHead ||
-      observation.base !== row.expectedBaseBranch
-    )
-      return false
-    return this.options.repository.read((db) => {
-      const current = readPrDeliveryIn(db, row.projectDirectory, row.targetID)
-      const stored = this.targets.targetIn(db, row.targetID)
-      const target = stored?.target
-      const publication = db
-        .query<
-          {
-            state: string
-            taskID: string
-            remote: string
-            repository: string
-            headBranch: string
-            reviewedCommit: string
-            publishedCommit: string | null
-          },
-          [string, string]
-        >(
-          `SELECT state,task_id AS taskID,remote,repository,head_branch AS headBranch,
-                  reviewed_commit AS reviewedCommit,published_commit AS publishedCommit
-           FROM runner_publications WHERE project_directory=? AND target_id=? LIMIT 1`,
-        )
-        .get(row.projectDirectory, row.targetID)
-      if (
-        !current ||
-        !stored ||
-        !publication ||
-        publication.taskID !== row.taskID ||
-        publication.remote !== row.remote ||
-        publication.repository !== row.repository ||
-        publication.headBranch !== row.branch ||
-        !["queued", "publishing", "published"].includes(publication.state) ||
-        (publication.state === "published"
-          ? !publication.publishedCommit ||
-            publication.publishedCommit !== publication.reviewedCommit
-          : publication.reviewedCommit !== observation.head) ||
-        current.taskID !== row.taskID ||
-        current.repository !== observation.repository ||
-        current.pullRequestNumber !== observation.pullRequestNumber ||
-        current.branch !== observation.branch ||
-        current.reviewedHead !== observation.head ||
-        current.currentHead !== observation.head ||
-        current.currentBaseBranch !== observation.base ||
-        current.currentBaseRevision !== observation.baseRevision ||
-        !["standalone", "stacked"].includes(current.state) ||
-        !target ||
-        target.repository !== observation.repository ||
-        target.remote !== row.remote ||
-        target.branch !== observation.branch ||
-        target.baseBranch !== observation.base ||
-        target.baseRevision !== row.expectedBaseRevision ||
-        stored.observedHead !== observation.head ||
-        target.pullRequest?.number !== observation.pullRequestNumber ||
-        !(target.landingTaskID === row.taskID || target.taskIDs.includes(row.taskID)) ||
-        !sameObservedPullRequest(
-          deliveryPullRequest(row),
-          target.pullRequest,
-          observation.repository,
-        ) ||
-        hasOutstandingPrCheckSpecialistIn(
-          db,
-          row.projectDirectory,
-          row.targetID,
-          row.taskID,
-          row.pullRequestNumber,
-          observation.head,
-        )
-      )
-        return false
-      return true
-    })
   }
 
   get signal(): AbortSignal {
@@ -745,8 +542,7 @@ export class PrDeliveryService {
   ): Promise<PrDeliveryRow> {
     const row = this.store.read(this.options.repository.projectDirectory, targetID)
     if (!row) throw new Error("The PR delivery target is not bound")
-    const selectedStack = this.selectedStackFor(row)
-    const mergeDestination = this.mergeDestinationFor(row, selectedStack)
+    const mergeDestination = this.options.repository.read((db) => readMergeAuthorityIn(db, row))
     const controller = new AbortController()
     const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
     const previousParent = row.currentBelowPullRequest ?? row.lastBelowPullRequest
@@ -778,7 +574,6 @@ export class PrDeliveryService {
           remote: row.remote,
           repository: row.repository,
           pullRequestNumber: row.pullRequestNumber,
-          ...(selectedStack && { selectedStack }),
           ...(mergeDestination && { mergeDestination }),
           includeDraftReview: watchDraft,
           includeReview:
@@ -788,12 +583,6 @@ export class PrDeliveryService {
           ...(previousParent && {
             previousParent: { number: previousParent, branch: previousParentBranch },
           }),
-          ...((selectedStack?.stackNumber ?? row.currentStackNumber ?? row.lastStackNumber)
-            ? {
-                expectedStackNumber:
-                  selectedStack?.stackNumber ?? row.currentStackNumber ?? row.lastStackNumber!,
-              }
-            : {}),
         },
         AbortSignal.any([requestSignal, AbortSignal.timeout(this.timeoutMs)]),
       )
@@ -988,6 +777,10 @@ export class PrDeliveryService {
     if (!observation.draft && !pendingReviewers.length && !watch?.enrollment?.failure) return
     let problem: string | undefined
     let requested: string[] = []
+    const canPromoteDraft = () =>
+      this.options.repository.read((db) =>
+        mayPromoteDraftIn(db, this.targets, row, observation, draftChecks),
+      )
     try {
       const result = await enroll(
         {
@@ -998,9 +791,9 @@ export class PrDeliveryService {
           expectedHead: observation.head,
           expectedBaseBranch: row.expectedBaseBranch,
           expectedBaseRevision: observation.baseRevision,
-          canPromoteDraft: () => this.mayPromoteDraft(row, observation),
+          canPromoteDraft,
           policy: {
-            promoteDraft: policy.promoteDraft === true && this.mayPromoteDraft(row, observation),
+            promoteDraft: policy.promoteDraft === true && canPromoteDraft(),
             draftChecks,
             reviewers: pendingReviewers,
             workflowReviewers: apps,

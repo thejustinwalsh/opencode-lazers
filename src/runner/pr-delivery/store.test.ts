@@ -330,23 +330,33 @@ test("delivery does not accept a merged PR in an unrelated base even when the co
 
 test("delivery accepts a merged intermediate-base PR after its stack disappears when containment is verified", () => {
   const repo = repository()
-  target(repo)
+  const original = input({ baseBranch: "feature/base" })
+  target(repo, original)
   const store = new PrDeliveryStore(repo)
-  store.bind(input())
+  store.bind(original)
   store.observe(
     projectDirectory,
     targetID,
     observation({
+      base: "feature/base",
       stack: {
         number: 8,
         repository: "github.com/acme/project",
         trunk: "main",
         members: [
           {
+            number: 11,
+            branch: "feature/base",
+            head: commit("c"),
+            base: "main",
+            state: "OPEN",
+            mergedAt: null,
+          },
+          {
             number: 12,
             branch: "feature/task",
             head: commit("b"),
-            base: "main",
+            base: "feature/base",
             state: "OPEN",
             mergedAt: null,
           },
@@ -354,6 +364,20 @@ test("delivery accepts a merged intermediate-base PR after its stack disappears 
       },
     }),
   )
+  const retargeted = store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      defaultBranch: "main",
+      landedParent: {
+        number: 11,
+        branch: "feature/base",
+        destination: "main",
+        mergedAt: "2026-12-05T11:00:00Z",
+      },
+    }),
+  )
+  expect(retargeted.expectedBaseBranch).toBe("main")
   const delayed = {
     state: "MERGED" as const,
     base: "feature/base",

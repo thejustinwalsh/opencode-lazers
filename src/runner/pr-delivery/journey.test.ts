@@ -198,6 +198,11 @@ test("a task follows its PR across an external split, a closed window of polling
         destinationBranch: "main",
       },
     }
+    const authorizedMerge = remote
+    remote = { ...remote, base: "unrelated", stack: undefined, stackStatus: "standalone" }
+    await tickWhenDue()
+    expect(current()).toMatchObject({ state: "reconcile", currentBaseBranch: "unrelated" })
+    remote = authorizedMerge
     await tickWhenDue()
     expect(current()).toMatchObject({
       state: "merged",
@@ -375,8 +380,7 @@ test("a selected stack survivor requires a PR binding and settles on its trunk a
     expect(await service.tick()).toBe(1)
     expect(current()).toMatchObject({ state: "stacked", currentStackNumber: 7 })
     expect(observedInputs.at(-1)).toMatchObject({
-      selectedStack: { stackNumber: 7, trunk },
-      mergeDestination: { destinationBranch: trunk },
+      mergeDestination: { destinationBranch: trunk, stackNumber: 7 },
     })
     repo.atomic((db) =>
       db
@@ -387,7 +391,6 @@ test("a selected stack survivor requires a PR binding and settles on its trunk a
     )
     now = current().nextWakeAt!
     expect(await service.tick()).toBe(1)
-    expect(observedInputs.at(-1)).not.toHaveProperty("selectedStack")
     expect(observedInputs.at(-1)).not.toHaveProperty("mergeDestination")
     repo.atomic((db) =>
       db
@@ -397,8 +400,7 @@ test("a selected stack survivor requires a PR binding and settles on its trunk a
     now = current().nextWakeAt!
     expect(await service.tick()).toBe(1)
     expect(observedInputs.at(-1)).toMatchObject({
-      selectedStack: { stackNumber: 7, trunk },
-      mergeDestination: { destinationBranch: trunk },
+      mergeDestination: { destinationBranch: trunk, stackNumber: 7 },
     })
     await service.stop()
     repo.close()
@@ -445,7 +447,11 @@ test("a selected stack survivor requires a PR binding and settles on its trunk a
     installPrDelivery(repo)
     new CodeReviewIntegrationTargetStore(repo)
     service = start()
-    remote = { ...remote, stack: undefined, stackStatus: "standalone" }
+    remote = {
+      ...remote,
+      defaultBranch: "new-default",
+      stack: { ...remote.stack!, number: 7 },
+    }
     now = current().nextWakeAt!
     expect(await service.tick()).toBe(1)
     expect(current()).toMatchObject({

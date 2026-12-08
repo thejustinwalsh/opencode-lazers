@@ -9,7 +9,10 @@ export function deliveryPullRequest(
 
 export function matchesPullRequestObservation(
   recorded: { id?: string; number: number | null; url: string },
-  observed: PrDeliveryObservation,
+  observed: Pick<
+    PrDeliveryObservation,
+    "repository" | "pullRequestNumber" | "pullRequestID" | "pullRequestURL"
+  >,
 ): boolean {
   // Older observations may have only a PR address, not a node ID.
   if (!observed.pullRequestURL) return false

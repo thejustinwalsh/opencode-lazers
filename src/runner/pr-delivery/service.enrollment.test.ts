@@ -82,6 +82,8 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
     )
   })
   const promotionAttempts: boolean[] = []
+  let beforePromotion: (() => void) | undefined
+  let authorizedAfterReadback: boolean | undefined
   const host: PrDeliveryHost = {
     async observePullRequest() {
       return remote
@@ -89,6 +91,11 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
     async enrollPullRequest(input, _signal) {
       if (remote.draft) {
         promotionAttempts.push(input.policy.promoteDraft === true)
+        if (beforePromotion) {
+          beforePromotion()
+          beforePromotion = undefined
+          authorizedAfterReadback = input.canPromoteDraft?.()
+        }
         return {
           status: "pending",
           promoted: false,
@@ -243,6 +250,20 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
     now += 600_000
     await running.tick()
     expect(promotionAttempts.slice(-3)).toEqual([true, false, true])
+    beforePromotion = () =>
+      repository.atomic((db) =>
+        db
+          .query(
+            `UPDATE code_review_integration_targets
+             SET review_policy_json=json_set(review_policy_json,'$.promoteDraft',json('false'))
+             WHERE target_id=?`,
+          )
+          .run(targetID),
+      )
+    now += 600_000
+    await running.tick()
+    expect(promotionAttempts.at(-1)).toBe(true)
+    expect(authorizedAfterReadback).toBe(false)
     await running.stop()
   } finally {
     repository.close()
