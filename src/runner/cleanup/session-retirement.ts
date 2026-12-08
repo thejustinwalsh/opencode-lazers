@@ -69,23 +69,21 @@ export async function retireNextWorkerSession(runtime: Runtime, fence: number, n
     const agentID = attemptWorkerAgent(candidate.policy, candidate.body)
     if (!agentID || agentID === "architect")
       throw new Error("Recorded attempt does not identify a worker")
-    const session = await runtime.host.session(candidate.sessionID)
-    if (session && !session.archived)
-      await runtime.host.retireIntegratedWorker({
-        projectID: runtime.projectID,
-        attemptID: next.attempt_id,
-        agentID,
-        sessionID: candidate.sessionID,
-        workspace: candidate.workspace,
-        stillRetired: () => {
-          const row = current()
-          return (
-            row?.sessionID === candidate.sessionID &&
-            row.workspace === candidate.workspace &&
-            attemptWorkerAgent(row.policy, row.body) === agentID
-          )
-        },
-      })
+    await runtime.host.retireIntegratedWorker({
+      projectID: runtime.projectID,
+      attemptID: next.attempt_id,
+      agentID,
+      sessionID: candidate.sessionID,
+      workspace: candidate.workspace,
+      stillRetired: () => {
+        const row = current()
+        return (
+          row?.sessionID === candidate.sessionID &&
+          row.workspace === candidate.workspace &&
+          attemptWorkerAgent(row.policy, row.body) === agentID
+        )
+      },
+    })
     store.fencedAtomic(owner, fence, (db) => {
       if (!retiredWorker(db, directory, next.attempt_id))
         throw new Error("Worker has a current task assignment")
