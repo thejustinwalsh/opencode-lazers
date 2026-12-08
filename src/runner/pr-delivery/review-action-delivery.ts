@@ -86,13 +86,23 @@ function notificationText(action: PrReviewAction): string {
   return `LAZERS ${prefix}: ${target}\nAction ${action.id}\n${action.brief}\nCommand: lz-get-task ${action.taskID}. Inspect the current task and GitHub state before acting.`
 }
 
-function shouldResume(action: PrReviewAction, session: HostSession): boolean {
-  if (action.kind === "humanReviewReady" || action.kind === "mergeReady") return false
-  return !nativeSessionHasActivity(session) && session.turn?.state !== "pending"
-}
-
 function requiresWake(action: PrReviewAction): boolean {
   return action.kind !== "humanReviewReady" && action.kind !== "mergeReady"
+}
+
+function canSubmit(
+  runtime: ReviewActionDeliveryRuntime,
+  action: PrReviewAction,
+  selected: TaskBinding,
+  resume: boolean,
+): boolean {
+  if (runtime.store.architectContactPaused()) return false
+  const current = taskBinding(runtime, action.taskID, action.targetID)
+  return (
+    current?.planID === selected.planID &&
+    current.sessionID === selected.sessionID &&
+    (!resume || !runtime.store.effectiveDispatchPause(selected.planID))
+  )
 }
 
 /**
@@ -114,18 +124,10 @@ export async function deliverReviewAction(
   lease?.assertCurrent()
   signal.throwIfAborted()
   if (!session || !runtime.validArchitect(session)) return "retry"
-  if (
-    requiresWake(action) &&
-    (!shouldResume(action, session) || runtime.store.effectiveDispatchPause(binding.planID))
-  )
+  const resume = requiresWake(action)
+  if (resume && (nativeSessionHasActivity(session) || session.turn?.state === "pending"))
     return "retry"
-  lease?.assertCurrent()
-  signal.throwIfAborted()
-  if (
-    runtime.store.architectContactPaused() ||
-    taskBinding(runtime, action.taskID, action.targetID)?.sessionID !== binding.sessionID
-  )
-    return "retry"
+  if (!canSubmit(runtime, action, binding, resume)) return "retry"
   try {
     lease?.assertCurrent()
     signal.throwIfAborted()
@@ -134,11 +136,13 @@ export async function deliverReviewAction(
         sessionID: session.id,
         id: `msg_lazers_review_${action.id}`,
         text: notificationText(action),
-        resume: shouldResume(action, session),
+        resume,
       },
       () => {
         lease?.assertCurrent()
         signal.throwIfAborted()
+        if (!canSubmit(runtime, action, binding, resume))
+          throw new Error("PR review action delivery authority changed")
       },
     )
     lease?.assertCurrent()

@@ -186,20 +186,25 @@ test("a lost native acknowledgement remains retryable with the same message ID",
   ])
 })
 
-test("a lease lost during native target lookup prevents the Architect wake", async () => {
+test.each([
+  ["lease lost", "feedback", "retry"],
+  ["contact paused", "feedback", "retry"],
+  ["dispatch paused", "feedback", "retry"],
+  ["plan changed", "feedback", "retry"],
+  ["session changed", "feedback", "retry"],
+  ["contact paused", "mergeReady", "retry"],
+  ["dispatch paused", "mergeReady", "delivered"],
+] as const)("%s during native target lookup for %s stays %s", async (change, kind, result) => {
   const lookupStarted = Promise.withResolvers<void>()
   const finishLookup = Promise.withResolvers<void>()
   const submitted: Array<{ sessionID: string; id: string; text: string; resume: boolean }> = []
-  const fixture = runtime(
-    { planID: "plan-1", sessionID: session.id },
-    session,
-    async (input, beforeSubmit) => {
-      lookupStarted.resolve()
-      await finishLookup.promise
-      beforeSubmit?.()
-      submitted.push(input)
-    },
-  )
+  const binding = { planID: "plan-1", sessionID: session.id }
+  const { value } = runtime(binding, session, async (input, beforeSubmit) => {
+    lookupStarted.resolve()
+    await finishLookup.promise
+    beforeSubmit?.()
+    submitted.push(input)
+  })
   let current = true
   const lease = {
     signal: new AbortController().signal,
@@ -207,10 +212,17 @@ test("a lease lost during native target lookup prevents the Architect wake", asy
       if (!current) throw new Error("Review action lease was lost")
     },
   }
-  const pending = deliverReviewAction(fixture.value, action("feedback"), lease.signal, lease)
+  const pending = deliverReviewAction(value, action(kind), lease.signal, lease)
   await lookupStarted.promise
-  current = false
+  if (change === "lease lost") current = false
+  if (change === "contact paused") value.store.architectContactPaused = () => true
+  if (change === "dispatch paused")
+    value.store.effectiveDispatchPause = () => ({ reason: "Paused", untilPlans: [] })
+  if (change === "plan changed") value.store.read = <T>() => ({ ...binding, planID: "plan-2" }) as T
+  if (change === "session changed")
+    value.store.read = <T>() => ({ ...binding, sessionID: "successor" }) as T
   finishLookup.resolve()
-  expect(await pending).toBe("retry")
-  expect(submitted).toHaveLength(0)
+  expect(await pending).toBe(result)
+  if (result === "retry") expect(submitted).toHaveLength(0)
+  else expect(submitted).toMatchObject([{ sessionID: session.id, resume: false }])
 })
