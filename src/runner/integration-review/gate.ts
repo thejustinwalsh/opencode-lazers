@@ -6,6 +6,7 @@ import type { Database } from "bun:sqlite"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import { isAncestorAsync } from "../integration/git.ts"
 import type { ManagedTargetIntegration } from "../integration/target.ts"
+import type { MergedDeliveryEvidence } from "../integration/merged-delivery.ts"
 import type { CommandInput } from "../schema.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import type { IntegrationReviewParticipant, IntegrationReviewRecord } from "./contract.ts"
@@ -19,6 +20,7 @@ import {
 import {
   integrationReviewIn,
   integrationReviewsForScopeIn,
+  integrationReviewsForTaskIn,
   IntegrationReviewStore,
   reviseReview,
 } from "./store.ts"
@@ -30,6 +32,208 @@ export type ReviewLanding =
 type ProvenReviewLanding = Extract<ReviewLanding, { reviewID: string }>
 
 export type LandedReview = { integrationReviewID: string; auditorFinalCommit: string }
+export type MergedCloseoutReview = {
+  reviewID: string
+  version: number
+  finalCommit: string
+}
+
+export type MergedCloseoutReviewInput = {
+  store: RunnerStore
+  plan: PlanRow
+  command: CommandInput
+  targetBranch: string
+  delivery: MergedDeliveryEvidence
+}
+
+type MergedCloseoutReviewPreflight = MergedCloseoutReviewInput & {
+  directory: string
+  targetHead: string
+}
+
+const activeAuditorPhases = new Set([
+  "auditAssigned",
+  "audit",
+  "settling",
+  "auditWaiting",
+  "retiring",
+])
+
+function reviewedContributionIsWholePlan(delivery: MergedDeliveryEvidence) {
+  const [member] = delivery.acceptedArtifacts
+  return (
+    delivery.scope === "plan" &&
+    delivery.acceptedArtifacts.length === 1 &&
+    member !== undefined &&
+    member.taskID !== delivery.taskID &&
+    member.artifact === delivery.planArtifact
+  )
+}
+
+function closeoutReviewCovers(
+  review: IntegrationReviewRecord,
+  input: MergedCloseoutReviewInput,
+): boolean {
+  const { delivery, plan, store } = input
+  if (review.targetBranch !== input.targetBranch) return false
+  if (review.targetID !== null && review.targetID !== delivery.targetID) return false
+  if (
+    delivery.scope === "plan" &&
+    review.scope === "task" &&
+    (!reviewedContributionIsWholePlan(delivery) || review.state !== "landed")
+  )
+    return false
+  if (delivery.scope === "plan" && review.scope === "plan") {
+    const acceptedTasks = integrationScope(store, plan, undefined, undefined).taskIDs.toSorted()
+    const artifacts = new Map(
+      delivery.acceptedArtifacts.map(({ taskID, artifact }) => [taskID, artifact]),
+    )
+    return (
+      review.scope === "plan" &&
+      review.planID === plan.id &&
+      review.taskID === null &&
+      review.artifact === delivery.planArtifact &&
+      isDeepStrictEqual(review.taskIDs.toSorted(), acceptedTasks) &&
+      review.participants.length === acceptedTasks.length &&
+      acceptedTasks.every((taskID) =>
+        review.participants.some(
+          (participant) =>
+            participant.taskID === taskID && participant.artifact === artifacts.get(taskID),
+        ),
+      )
+    )
+  }
+  return (
+    review.scope === "task" &&
+    delivery.acceptedArtifacts.every(({ taskID, artifact }) =>
+      review.participants.some(
+        (participant) => participant.taskID === taskID && participant.artifact === artifact,
+      ),
+    )
+  )
+}
+
+function completedCloseoutReview(review: IntegrationReviewRecord): boolean {
+  const completed =
+    review.completion === null ||
+    review.completion === undefined ||
+    review.completion.routeState === "passed"
+  return (
+    (review.state === "landed" || review.state === "reported") &&
+    completed &&
+    review.problems.length === 0 &&
+    Boolean(review.finalCommit) &&
+    review.report?.finalCommit === review.finalCommit
+  )
+}
+
+function closeoutReviewCandidates(
+  store: RunnerStore,
+  input: MergedCloseoutReviewInput,
+): IntegrationReviewRecord[] {
+  const { delivery, plan } = input
+  if (delivery.scope === "plan" && !reviewedContributionIsWholePlan(delivery))
+    return new IntegrationReviewStore(store.repository)
+      .forPlan(plan.id, 100)
+      .filter(
+        (review) =>
+          review.scope === "plan" &&
+          review.taskID === null &&
+          review.targetBranch === input.targetBranch,
+      )
+  const reviews = new Map<string, IntegrationReviewRecord>()
+  store.repository.read((db) => {
+    for (const { taskID } of delivery.acceptedArtifacts)
+      for (const review of integrationReviewsForTaskIn(
+        db,
+        store.repository.projectDirectory,
+        taskID,
+        100,
+      ))
+        reviews.set(review.id, review)
+  })
+  return [...reviews.values()]
+}
+
+function assertCloseoutReviewSettled(db: Database, review: IntegrationReviewRecord): void {
+  const busyTask = review.taskIDs.find((taskID) =>
+    activeAuditorPhases.has(taskPhase(db, taskID)?.phase ?? ""),
+  )
+  if (busyTask)
+    throw new Error(
+      `Auditor work for task ${busyTask} is still active; wait for its settlement before merged closeout`,
+    )
+}
+
+function matchingCloseoutReviewIn(
+  db: Database,
+  input: MergedCloseoutReviewInput,
+  selected: MergedCloseoutReview,
+): IntegrationReviewRecord {
+  const review = integrationReviewIn(db, input.store.repository.projectDirectory, selected.reviewID)
+  if (
+    !review ||
+    review.version !== selected.version ||
+    review.finalCommit !== selected.finalCommit ||
+    !closeoutReviewCovers(review, input) ||
+    !completedCloseoutReview(review)
+  )
+    throw new Error("The completed Auditor review changed before merged closeout")
+  assertCloseoutReviewSettled(db, review)
+  return review
+}
+
+/** Read-only Auditor evidence for administrative closeout after PR Delivery verified the merge. */
+export async function prepareMergedCloseoutReview(
+  input: MergedCloseoutReviewPreflight,
+): Promise<MergedCloseoutReview> {
+  const { store, delivery, directory, targetHead, targetBranch, command, plan } = input
+  if (
+    command.integrationReviewID &&
+    (plan.state !== "cleanup-blocked" || delivery.scope !== "plan")
+  )
+    throw new Error(
+      "Explicit Auditor review selection is limited to a cleanup-blocked plan landing",
+    )
+  const candidates = closeoutReviewCandidates(store, input)
+    .filter((review) => closeoutReviewCovers(review, input))
+    .filter((review) => !command.integrationReviewID || review.id === command.integrationReviewID)
+    .toSorted((left, right) => right.updatedAt - left.updatedAt || right.id.localeCompare(left.id))
+  const active = candidates.find((review) => review.state === "running")
+  if (active)
+    throw new Error(
+      "An Auditor review covering this accepted work is still active; wait for settlement",
+    )
+  const review = candidates.find(completedCloseoutReview)
+  if (!review || !review.finalCommit)
+    throw new Error("A completed Auditor review covering this merged delivery was not found")
+  const target = new CodeReviewIntegrationTargetStore(store.repository).targetByBranch(targetBranch)
+  if (!target || target.target.id !== delivery.targetID)
+    throw new Error("The merged delivery no longer matches its current integration target")
+  store.repository.read((db) => assertCloseoutReviewSettled(db, review))
+  const finalCommitOnTarget = await isAncestorAsync(
+    directory,
+    review.finalCommit,
+    targetHead,
+  ).catch(() => false)
+  const finalCommitInMerge = await isAncestorAsync(
+    directory,
+    review.finalCommit,
+    delivery.mergeCommit,
+  ).catch(() => false)
+  if (!finalCommitOnTarget || !finalCommitInMerge)
+    throw new Error("The completed Auditor review is not contained in the verified PR merge")
+  return { reviewID: review.id, version: review.version, finalCommit: review.finalCommit }
+}
+
+/** Recheck the read-only review binding inside the integration transaction without landing it. */
+export function requireMergedCloseoutReviewIn(
+  db: Database,
+  input: MergedCloseoutReviewInput,
+  selected: MergedCloseoutReview,
+): IntegrationReviewRecord {
+  return matchingCloseoutReviewIn(db, input, selected)
+}
 
 async function reviewProblem(
   review: IntegrationReviewRecord,

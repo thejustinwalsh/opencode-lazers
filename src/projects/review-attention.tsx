@@ -3,11 +3,13 @@ import type { Plugin } from "@opencode/plugin/gui"
 import { Schema } from "effect"
 import { Projects } from "./contract.ts"
 import type { ReviewAttentionView } from "./contract.ts"
+import { reviewAttentionCandidates } from "./review-attention/candidates.ts"
+import { createReviewAttentionPoller } from "./review-attention/poller.ts"
 
 type Ctx = Parameters<Plugin.Setup>[0]
-const POLL_MS = 30_000
 const AttentionState = Schema.Struct({
   raised: Schema.Array(Schema.String),
+  // Kept in the schema to read stores written by earlier releases. Never polled: these are not live tabs.
   locations: Schema.Array(
     Schema.Struct({
       server: Schema.String,
@@ -54,90 +56,48 @@ export function registerReviewAttention(ctx: Ctx): void {
     schema: AttentionState,
     initial: { raised: [], locations: [] },
   })
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let polling = false
-  const locations = () => {
-    const seen = new Set<string>()
-    const result: Array<{ server: string; directory: string; sessionID: string }> = []
-    const current = ctx.sessions.current()
-    if (current?.location?.directory) {
-      const key = `${current.server.id}\n${current.location.directory}`
-      seen.add(key)
-      result.push({
-        server: current.server.id,
-        directory: current.location.directory,
-        sessionID: current.id,
-      })
-    }
-    for (const session of ctx.sessions.list()) {
-      const directory = session.location?.directory
-      if (!directory) continue
-      const key = `${session.server.id}\n${directory}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      result.push({ server: session.server.id, directory, sessionID: session.id })
-    }
-    for (const location of state.value?.locations ?? []) {
-      const key = `${location.server}\n${location.directory}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      result.push(location)
-    }
-    return result
-  }
-  const poll = async () => {
-    if (polling || ctx.signal.aborted) return
-    clearTimeout(timer)
-    polling = true
-    try {
-      const candidates = locations()
-      if (state.value && candidates.length) {
-        const raised = new Set(state.value.raised)
-        const remembered = new Map(
-          state.value.locations.map((location) => [
-            `${location.server}\n${location.directory}`,
-            location,
-          ]),
+  const poller = createReviewAttentionPoller({
+    signal: ctx.signal,
+    readSeen: () => state.value?.raised,
+    rememberSeen: (raised) => {
+      const current = state.value
+      if (
+        !current ||
+        (current.raised.length === raised.length &&
+          current.raised.every((id, index) => id === raised[index]))
+      )
+        return
+      state.update((draft) => {
+        if (
+          draft.raised.length === raised.length &&
+          draft.raised.every((id, index) => id === raised[index])
         )
-        for (const candidate of candidates) {
-          try {
-            const server = ctx.servers.get(candidate.server)
-            if (!server) continue
-            const result = await server.client.rpc(Projects).reviewAttention(
-              { sessionID: candidate.sessionID },
-              {
-                location: { directory: candidate.directory },
-                signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(5_000)]),
-              },
-            )
-            const key = `${candidate.server}\n${candidate.directory}`
-            remembered.set(key, candidate)
-            if (!result.ok) continue
-            for (const action of result.actions) {
-              if (raised.has(action.id)) continue
-              await notifyReviewAttention(ctx, action, candidate)
-              raised.add(action.id)
-            }
-          } catch {
-            if (ctx.signal.aborted) return
-          }
-        }
-        state.update((draft) => {
-          draft.raised = [...raised].slice(-2_000)
-          draft.locations = [...remembered.values()].slice(-64)
-        })
-      }
-    } finally {
-      polling = false
-      if (!ctx.signal.aborted) timer = setTimeout(() => void poll(), POLL_MS)
-    }
-  }
+          return
+        draft.raised = [...raised]
+      })
+    },
+    query: async (candidate, signal) => {
+      if (!state.value) return []
+      const server = ctx.servers.get(candidate.server)
+      if (!server) return []
+      const result = await server.client.rpc(Projects).reviewAttention(
+        { sessionID: candidate.sessionID },
+        {
+          location: candidate.location,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+        },
+      )
+      return result.ok ? result.actions : []
+    },
+    notify: (action, candidate) =>
+      notifyReviewAttention(ctx, action, {
+        server: candidate.server,
+        sessionID: candidate.sessionID,
+      }),
+  })
   createEffect(() => {
-    ctx.sessions.list()
-    ctx.sessions.current()
-    untrack(() => void poll())
+    const candidates = reviewAttentionCandidates(ctx.sessions.list(), ctx.sessions.current())
+    untrack(() => poller.observe(candidates))
   })
-  onCleanup(() => {
-    if (timer) clearTimeout(timer)
-  })
+  onCleanup(() => poller.stop())
 }

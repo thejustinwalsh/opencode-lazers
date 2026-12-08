@@ -30,6 +30,10 @@ import {
   type ManagedTargetIntegration,
 } from "./integration/target.ts"
 import { localTargetRef, resolveLocalTargetHead } from "./integration/target-ref.ts"
+import {
+  preflightMergedDelivery,
+  type MergedDeliveryEvidence,
+} from "./integration/merged-delivery.ts"
 import type { observePullRequest } from "./stack-watch/host.ts"
 import {
   CodeReviewIntegrationTargetStore,
@@ -59,12 +63,17 @@ import type { CommandsScope } from "./commands-scope.ts"
 import type { CommandsRetained } from "./commands-retained.ts"
 import type { CommandsRecovery } from "./commands-recovery.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
-import { prepareReviewLanding, type ReviewLanding } from "./integration-review/gate.ts"
+import {
+  prepareMergedCloseoutReview,
+  prepareReviewLanding,
+  type MergedCloseoutReview,
+  type ReviewLanding,
+} from "./integration-review/gate.ts"
 
 /** What `CommandPipeline` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CommandPipelineDeps = {
   observePullRequest: typeof observePullRequest
-  checkOpenTaskPR: (targetID: string) => Promise<void>
+  checkOpenTaskPR: (targetID: string, allowVerifiedMergedDelivery?: boolean) => Promise<void>
   ensureArchitectOwner: ArchitectOwnership["ensureArchitectOwner"]
   assertSchedulerActive: ArchitectSources["assertSchedulerActive"]
   cleanupAuditDiagnostics: CleanupAudit["cleanupAuditDiagnostics"]
@@ -216,6 +225,10 @@ export class CommandPipeline {
         ? { managedTargetIntegration: preflight.managedTargetIntegration }
         : {}),
       ...(preflight?.review ? { review: preflight.review } : {}),
+      ...(preflight?.mergedDelivery ? { mergedDelivery: preflight.mergedDelivery } : {}),
+      ...(preflight?.mergedCloseoutReview
+        ? { mergedCloseoutReview: preflight.mergedCloseoutReview }
+        : {}),
     }
   }
 
@@ -233,6 +246,8 @@ export class CommandPipeline {
     integration?: IntegrationProof
     managedTargetIntegration?: ManagedTargetIntegration
     review?: ReviewLanding
+    mergedDelivery?: MergedDeliveryEvidence
+    mergedCloseoutReview?: MergedCloseoutReview
   }> {
     const directory = this.core.planWorkspaceDirectory(plan.body)
     const artifact = this.integrationArtifact(command, plan)
@@ -242,12 +257,13 @@ export class CommandPipeline {
       new CodeReviewIntegrationTargetStore(this.store.repository).targetByBranch(
         command.targetBranch,
       )
-    if (
+    const deliveryTarget =
       registeredTarget &&
       registeredTarget.target.repository &&
       registeredTarget.target.pullRequest?.number
-    )
-      await this.deps.checkOpenTaskPR(registeredTarget.target.id)
+        ? registeredTarget
+        : undefined
+    if (deliveryTarget) await this.deps.checkOpenTaskPR(deliveryTarget.target.id, true)
     const attempt = command.taskID
       ? this.store
           .attempts(plan.id)
@@ -264,6 +280,39 @@ export class CommandPipeline {
         ? { target: await resolveLocalTargetHead(directory, command.targetBranch) }
         : {}),
     })
+    if (deliveryTarget) {
+      const remote = {
+        projectID: this.core.projectID,
+        targetID: deliveryTarget.target.id,
+        targetBranch: deliveryTarget.target.branch,
+        directory,
+        targetHead: proof.head,
+      }
+      const mergedDelivery = await preflightMergedDelivery(
+        this.store,
+        command.taskID
+          ? {
+              ...remote,
+              scope: "task",
+              acceptedArtifacts: [{ planID: plan.id, taskID: command.taskID, artifact }],
+            }
+          : { ...remote, scope: "plan", planID: plan.id, artifact },
+      )
+      if (mergedDelivery) {
+        if ((command.batchTaskIDs?.length ?? 0) > 1)
+          throw new Error("This PR has merged. Record each contributing task or its complete plan.")
+        const mergedCloseoutReview = await prepareMergedCloseoutReview({
+          store: this.store,
+          plan,
+          command,
+          directory,
+          targetHead: proof.head,
+          targetBranch: remote.targetBranch,
+          delivery: mergedDelivery,
+        })
+        return { integration: proof, mergedDelivery, mergedCloseoutReview }
+      }
+    }
     const managedTargetIntegration = command.taskID
       ? await prepareManagedTargetIntegration({
           store: this.store,
@@ -673,6 +722,8 @@ export class CommandPipeline {
       preflight.managedTargetIntegration,
       this.core.projectID,
       preflight.review,
+      preflight.mergedDelivery,
+      preflight.mergedCloseoutReview,
     )
   }
 
