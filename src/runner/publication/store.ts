@@ -17,6 +17,7 @@ export type PublicationInput = {
 }
 
 export type PublicationResult = {
+  remoteHead?: string
   pullRequestID: string
   pullRequestNumber: number
   pullRequestURL: string
@@ -370,7 +371,7 @@ export class PublicationStore {
           `UPDATE runner_publications SET state=?,published_commit=?,lease_owner=NULL,lease_expires_at=NULL,last_error=NULL,updated_at=?
            WHERE id=? AND state='publishing' AND lease_owner=?`,
         )
-        .run(state, row.reviewedCommit, now, id, owner)
+        .run(state, result.remoteHead ?? row.reviewedCommit, now, id, owner)
       if (updated.changes > 0) this.repository.changed()
       return updated.changes > 0
     })

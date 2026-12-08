@@ -158,6 +158,17 @@ async function verifyCommit(command: HostCommand, input: PublicationInput) {
   if (result.code !== 0) fail("The reviewed commit is unavailable in the publication checkout")
 }
 
+async function commitTree(command: HostCommand, input: PublicationInput, revision: string) {
+  const result = await command(input.directory, "git", [
+    "rev-parse",
+    "--verify",
+    `${revision}^{tree}`,
+  ])
+  if (result.code !== 0 || !isObjectID(result.stdout.trim()))
+    fail("The verified pull request tree is unavailable in the publication checkout")
+  return result.stdout.trim()
+}
+
 async function isAncestor(
   command: HostCommand,
   input: PublicationInput,
@@ -175,6 +186,142 @@ async function isAncestor(
   fail(
     "Fetch the recorded remote and verify that the reviewed commit contains the current branch tip",
   )
+}
+
+async function isVerifiedRestack(
+  command: HostCommand,
+  input: PublicationInput,
+  currentBase: string,
+  expectedRemoteHead: string | undefined,
+  existing: string | undefined,
+  pullRequest: PublishedPullRequest | undefined,
+): Promise<boolean> {
+  if (
+    !expectedRemoteHead ||
+    existing !== expectedRemoteHead ||
+    !input.boundPullRequest ||
+    pullRequest?.headRefOid !== existing ||
+    !existing ||
+    !(await isAncestor(command, input, currentBase, existing))
+  )
+    return false
+  return (
+    (await commitTree(command, input, existing)) ===
+    (await commitTree(command, input, input.reviewedCommit))
+  )
+}
+
+async function assertExpectedRemoteHead(
+  command: HostCommand,
+  input: PublicationInput,
+  expectedRemoteHead: string | undefined,
+  existing: string | undefined,
+  pullRequest: PublishedPullRequest | undefined,
+): Promise<void> {
+  if (!expectedRemoteHead || existing === expectedRemoteHead || existing === input.reviewedCommit)
+    return
+  if (
+    !existing ||
+    !input.boundPullRequest ||
+    pullRequest?.headRefOid !== existing ||
+    !(await isAncestor(command, input, expectedRemoteHead, existing))
+  )
+    throw new Error("The remote branch moved since its reviewed head")
+}
+
+async function verifiedCurrentBaseRestack(
+  command: HostCommand,
+  input: PublicationInput,
+  baseBefore: string,
+  expectedRemoteHead: string | undefined,
+  existing: string | undefined,
+  pullRequest: PublishedPullRequest | undefined,
+): Promise<boolean> {
+  if (await isAncestor(command, input, baseBefore, input.reviewedCommit)) return false
+  if (
+    await isVerifiedRestack(command, input, baseBefore, expectedRemoteHead, existing, pullRequest)
+  )
+    return true
+  throw new Error("Refresh the target base and re-review the combined candidate")
+}
+
+async function assertExistingTipIsReviewedAncestor(
+  command: HostCommand,
+  input: PublicationInput,
+  existing: string | undefined,
+  verifiedRestack: boolean,
+): Promise<void> {
+  if (!existing || existing === input.reviewedCommit || verifiedRestack) return
+  if (!(await isAncestor(command, input, existing, input.reviewedCommit)))
+    throw new Error("The remote branch moved since its reviewed head")
+}
+
+async function verifyPublicationBranch(
+  command: HostCommand,
+  input: PublicationInput,
+  baseBefore: string,
+  expectedRemoteHead: string | undefined,
+  existing: string | undefined,
+  pullRequest: PublishedPullRequest | undefined,
+): Promise<boolean> {
+  await assertExpectedRemoteHead(command, input, expectedRemoteHead, existing, pullRequest)
+  const verifiedRestack = await verifiedCurrentBaseRestack(
+    command,
+    input,
+    baseBefore,
+    expectedRemoteHead,
+    existing,
+    pullRequest,
+  )
+  await assertExistingTipIsReviewedAncestor(command, input, existing, verifiedRestack)
+  return verifiedRestack
+}
+
+async function publishBranch(
+  command: HostCommand,
+  input: PublicationInput,
+  pushURL: string,
+  baseBefore: string,
+  expectedRemoteHead: string | undefined,
+  existing: string | undefined,
+  pullRequest: PublishedPullRequest | undefined,
+): Promise<{ remoteHead: string; pushAcknowledged: boolean }> {
+  const alreadyRestacked = await verifyPublicationBranch(
+    command,
+    input,
+    baseBefore,
+    expectedRemoteHead,
+    existing,
+    pullRequest,
+  )
+  let pushAcknowledged = existing === input.reviewedCommit || alreadyRestacked
+  if (!pushAcknowledged) {
+    const ref = `refs/heads/${input.branch}`
+    // A rollback can still fast-forward; update only the tip whose ancestry was checked.
+    const lease = expectedRemoteHead && existing ? [`--force-with-lease=${ref}:${existing}`] : []
+    const pushed = await command(input.directory, "git", [
+      "push",
+      "--no-follow-tags",
+      "--recurse-submodules=no",
+      ...lease,
+      "--",
+      pushURL,
+      `${input.reviewedCommit}:${ref}`,
+    ])
+    const after = await remoteHead(command, input.directory, pushURL, input.branch)
+    if (after !== input.reviewedCommit)
+      fail("The remote branch does not contain the reviewed commit")
+    pushAcknowledged = pushed.code === 0
+  }
+  const baseAfter = await remoteHead(command, input.directory, pushURL, input.baseBranch)
+  if (!baseAfter)
+    throw new Error(
+      "The target base branch is unavailable; wait for the stacked parent or refresh the target",
+    )
+  const publishedHead = alreadyRestacked ? existing! : input.reviewedCommit
+  if (!(await isAncestor(command, input, baseAfter, publishedHead)))
+    throw new Error("Refresh the target base and re-review the combined candidate")
+  return { remoteHead: publishedHead, pushAcknowledged }
 }
 
 const pullSchema = z.object({
@@ -323,8 +470,6 @@ export async function publishReviewedCommit(
     throw new Error(
       "The target base branch is unavailable; wait for the stacked parent or refresh the target",
     )
-  if (!(await isAncestor(command, input, baseBefore, input.reviewedCommit)))
-    throw new Error("Refresh the target base and re-review the combined candidate")
   const existing = await remoteHead(command, input.directory, pushURL, input.branch)
   const pullRequest = input.boundPullRequest
     ? await inspectPullRequest(command, input, input.boundPullRequest.url, { requireHead: false })
@@ -334,51 +479,24 @@ export async function publishReviewedCommit(
     if (!sameObservedPullRequest(input.boundPullRequest, pullRequest, input.repository))
       throw new Error("The bound GitHub pull request identity does not match")
   }
-  const expected = input.expectedRemoteHead ?? undefined
-  const ref = `refs/heads/${input.branch}`
-  if (expected && existing !== expected && existing !== input.reviewedCommit) {
-    if (
-      !existing ||
-      !input.boundPullRequest ||
-      pullRequest?.headRefOid !== existing ||
-      !(await isAncestor(command, input, expected, existing))
-    )
-      throw new Error("The remote branch moved since its reviewed head")
-  }
-  if (existing && existing !== input.reviewedCommit) {
-    if (!(await isAncestor(command, input, existing, input.reviewedCommit)))
-      throw new Error("The remote branch moved since its reviewed head")
-  }
-  let pushAcknowledged = existing === input.reviewedCommit
-  if (!pushAcknowledged) {
-    // A rollback can still fast-forward; update only the tip whose ancestry was checked.
-    const lease = expected && existing ? [`--force-with-lease=${ref}:${existing}`] : []
-    const pushed = await command(input.directory, "git", [
-      "push",
-      "--no-follow-tags",
-      "--recurse-submodules=no",
-      ...lease,
-      "--",
-      pushURL,
-      `${input.reviewedCommit}:${ref}`,
-    ])
-    const after = await remoteHead(command, input.directory, pushURL, input.branch)
-    if (after !== input.reviewedCommit)
-      fail("The remote branch does not contain the reviewed commit")
-    pushAcknowledged = pushed.code === 0
-  }
-  const baseAfter = await remoteHead(command, input.directory, pushURL, input.baseBranch)
-  if (!baseAfter)
-    throw new Error(
-      "The target base branch is unavailable; wait for the stacked parent or refresh the target",
-    )
-  if (!(await isAncestor(command, input, baseAfter, input.reviewedCommit)))
-    throw new Error("Refresh the target base and re-review the combined candidate")
+  const { remoteHead: publishedHead, pushAcknowledged } = await publishBranch(
+    command,
+    input,
+    pushURL,
+    baseBefore,
+    input.expectedRemoteHead ?? undefined,
+    existing,
+    pullRequest,
+  )
   if (pullRequest) {
-    const inspected = await inspectPullRequest(command, input, pullRequest.url)
+    const inspected = await inspectPullRequest(command, input, pullRequest.url, {
+      requireHead: false,
+    })
     if (!sameObservedPullRequest(pullRequest, inspected, input.repository))
       throw new Error("The GitHub pull request identity changed during publication")
-    return { remoteHead: input.reviewedCommit, pushAcknowledged, pullRequest: inspected }
+    if (inspected.headRefOid !== publishedHead)
+      throw new Error("GitHub pull request head changed during publication")
+    return { remoteHead: publishedHead, pushAcknowledged, pullRequest: inspected }
   }
   const created = await command(input.directory, "gh", [
     "pr",

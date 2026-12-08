@@ -1036,7 +1036,8 @@ export class PrDeliveryStore {
             : observation.branch !== row.branch
               ? "Remote observation belongs to a different branch"
               : undefined
-      const rewrite = verifiedRewrite && !!restackedParent(row, observation)
+      const rewrite =
+        verifiedRewrite && !publicationAnchorAdvance && !!restackedParent(row, observation)
       const reviewedHead = rewrite ? observation.head : row.reviewedHead
       const publicationRecovery =
         !!publicationAnchorAdvance &&
