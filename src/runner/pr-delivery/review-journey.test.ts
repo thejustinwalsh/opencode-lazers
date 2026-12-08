@@ -658,8 +658,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     now += 12_000
     const interruptedTick = service.tick()
     await waitingForInterruptedJudgment
-    await service.stop().catch(() => undefined)
-    await interruptedTick.catch(() => undefined)
+    await Promise.all([service.stop(), interruptedTick])
     const incompleteDecision = repository.read((db) =>
       db
         .query<{ decision: string; reason: string; scores: string | null }, []>(

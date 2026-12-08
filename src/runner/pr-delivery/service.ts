@@ -462,7 +462,10 @@ export class PrDeliveryService {
         this.options.deliverReviewAction,
         this.options.onReviewAction,
         this.options.commentJudge,
-      )
+      ).catch((error: unknown) => {
+        const signal = this.lifetime.signal
+        if (!signal.aborted || error !== signal.reason) throw error
+      })
     return targetIDs.length
   }
 
