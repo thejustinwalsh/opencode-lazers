@@ -20,7 +20,6 @@ import type { PrDeliveryHost } from "../pr-delivery/host.ts"
 import { installPrDelivery } from "../pr-delivery/store.ts"
 import { TaskRuntime } from "../runtime.ts"
 import { IntegrationReviewStore } from "../integration-review/store.ts"
-import { landIntegrationReviewIn } from "../integration-review/gate.ts"
 import { releaseTaskPhase } from "../task-phase.ts"
 
 useRuntimeFixtureCleanup()
@@ -265,15 +264,7 @@ async function runPublicationScenario(
     expect(memberReview.scope).toBe("task")
     expect(memberReview.finalCommit).toBe(reviewedHead)
     expect(memberReview.taskIDs.toSorted()).toEqual(targetTaskIDs.toSorted())
-    f.store.atomic((db) =>
-      landIntegrationReviewIn(
-        db,
-        f.store,
-        memberReview,
-        "owner",
-        "Land the reviewed batch before the PR merges.",
-      ),
-    )
+    expect(memberReview.state).toBe("reported")
   }
   if (settleMergedPlan || memberOnlyCloseout) {
     const targetStore = new CodeReviewIntegrationTargetStore(f.repository)
