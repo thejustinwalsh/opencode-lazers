@@ -90,29 +90,31 @@ export function guardedWrite<R extends GuardedReceipt>(
   scope: { sessionID: string; taskID: string; kind: ObservedKind; recordKey: string },
   write: (expectedRevision: number) => R,
 ): R {
-  const observed = observedRevision(repository, scope.sessionID, scope.taskID, scope.kind)
-  const receipt = write(observed ?? 0)
-  const record = receipt[scope.recordKey] as
-    { revision: number; sessionID?: string; provenance?: { sessionID: string } } | undefined
-  if (receipt.status === "recorded" && record)
-    observeRevision(repository, scope.sessionID, scope.taskID, scope.kind, record.revision)
-  else if (
-    receipt.status === "replayed" &&
-    record &&
-    (record.sessionID ?? record.provenance?.sessionID) === scope.sessionID
-  )
-    observeRevision(repository, scope.sessionID, scope.taskID, scope.kind, record.revision)
-  else if (receipt.status === "conflict" && receipt.expectedRevision !== undefined) {
-    const current = receipt.currentRevision
-    const tool = READ_TOOL[scope.kind]
-    const why =
-      observed === undefined
-        ? `This session has not inspected this task's ${scope.kind} history`
-        : `This session last saw ${scope.kind} revision ${observed}`
-    return {
-      ...receipt,
-      message: `${why}, but it is at revision ${current}. Nothing was written. Read the task with ${tool}, decide whether the change still applies, then retry with a new requestID.`,
+  return repository.atomic(() => {
+    const observed = observedRevision(repository, scope.sessionID, scope.taskID, scope.kind)
+    const receipt = write(observed ?? 0)
+    const record = receipt[scope.recordKey] as
+      { revision: number; sessionID?: string; provenance?: { sessionID: string } } | undefined
+    if (receipt.status === "recorded" && record)
+      observeRevision(repository, scope.sessionID, scope.taskID, scope.kind, record.revision)
+    else if (
+      receipt.status === "replayed" &&
+      record &&
+      (record.sessionID ?? record.provenance?.sessionID) === scope.sessionID
+    )
+      observeRevision(repository, scope.sessionID, scope.taskID, scope.kind, record.revision)
+    else if (receipt.status === "conflict" && receipt.expectedRevision !== undefined) {
+      const current = receipt.currentRevision
+      const tool = READ_TOOL[scope.kind]
+      const why =
+        observed === undefined
+          ? `This session has not inspected this task's ${scope.kind} history`
+          : `This session last saw ${scope.kind} revision ${observed}`
+      return {
+        ...receipt,
+        message: `${why}, but it is at revision ${current}. Nothing was written. Read the task with ${tool}, decide whether the change still applies, then retry with a new requestID.`,
+      }
     }
-  }
-  return receipt
+    return receipt
+  })
 }

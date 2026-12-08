@@ -49,6 +49,24 @@ const classify = (taskID: string, requestID: string, primaryKind = "testing") =>
   reason: "Observed-revision probe.",
 })
 
+test("a failed session revision write rolls back the classification and permits a fresh retry", async () => {
+  const { repository, taskID } = fixture()
+  const agent = await nativeTools(repository, { session: "a" })
+  const input = classify(taskID, "retry-observation", "testing")
+  repository.atomic((db) =>
+    db.exec(
+      `CREATE TEMP TRIGGER interrupt_observation BEFORE INSERT ON task_observed_revisions BEGIN SELECT RAISE(ABORT,'interrupted observation'); END`,
+    ),
+  )
+  await expect(agent.call("lz-classify-task", input)).rejects.toThrow("interrupted observation")
+  expect(repository.taskClassification(taskID)?.current.revision).toBe(0)
+  repository.atomic((db) => db.exec("DROP TRIGGER interrupt_observation"))
+  expect(await agent.call("lz-classify-task", input)).toMatchObject({
+    status: "recorded",
+    annotation: { revision: 1 },
+  })
+})
+
 test("classification: a first write needs no read; a read lets the same session write again", async () => {
   const { repository, taskID } = fixture()
   const a = await nativeTools(repository, { session: "a" })
