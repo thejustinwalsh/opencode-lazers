@@ -84,7 +84,7 @@ function candidateFor(
   inventory: ProjectInventory,
 ): ReviewAttentionCandidate | undefined {
   const location = session.location
-  if (session.pending || !location?.directory) return
+  if (!location?.directory) return
   const project = canonicalProject(session, current, inventory, location.directory)
   if (!project) return
 
@@ -117,6 +117,7 @@ export function reviewAttentionCandidates(
   const candidates = new Map<string, ReviewAttentionCandidate>()
 
   for (const session of openSessions(sessions, current)) {
+    if (session.pending || !session.server.data?.project || !session.server.data.session) continue
     const candidate = candidateFor(session, current, projectInventory(session, inventories))
     if (candidate) rememberCandidate(candidates, candidate)
   }
