@@ -1196,6 +1196,7 @@ function nativeOutcomeFixture(options: {
   onUpdate?: (input: { sessionID: string; archived: boolean }) => void
   onCancel?: (inboxID: string) => void
   onSynthetic?: (input: unknown) => void
+  beforeTargetLookup?: () => Promise<void>
 }) {
   const entries = options.inbox ?? []
   const loadedLocations = options.loadedLocations ?? []
@@ -1214,15 +1215,18 @@ function nativeOutcomeFixture(options: {
     experimental: { job: { list: async () => [] } },
     server: { info: async () => ({ pid: options.pid ?? 42, version: "2.2.5" }) },
     session: {
-      get: async (input?: { sessionID?: string }) => ({
-        projectID: "project",
-        agent: activeSessions.has(input?.sessionID ?? "") ? "lazers-implementor" : "architect",
-        location: { directory: activeSessions.get(input?.sessionID ?? "") ?? "/project" },
-        time: {
-          ...(archived ? { archived: 1 } : {}),
-          ...(options.updatedAt ? { updated: options.updatedAt() } : {}),
-        },
-      }),
+      get: async (input?: { sessionID?: string }) => {
+        await options.beforeTargetLookup?.()
+        return {
+          projectID: "project",
+          agent: activeSessions.has(input?.sessionID ?? "") ? "lazers-implementor" : "architect",
+          location: { directory: activeSessions.get(input?.sessionID ?? "") ?? "/project" },
+          time: {
+            ...(archived ? { archived: 1 } : {}),
+            ...(options.updatedAt ? { updated: options.updatedAt() } : {}),
+          },
+        }
+      },
       active: async () => {
         if (options.activeInventoryUnavailable)
           throw new Error("Active execution inventory unavailable")
@@ -1416,14 +1420,33 @@ test("native selected source-message reads are authenticated, bounded and privac
 
 test("actionable notifications use the authenticated native client with durable ownership", async () => {
   let received: unknown
-  const { host } = nativeOutcomeFixture({ onSynthetic: (input) => (received = input) })
-  await host.notify({
+  const lookupStarted = Promise.withResolvers<void>()
+  const targetLookup = Promise.withResolvers<void>()
+  const { host } = nativeOutcomeFixture({
+    beforeTargetLookup: async () => {
+      lookupStarted.resolve()
+      await targetLookup.promise
+    },
+    onSynthetic: (input) => (received = input),
+  })
+  const input = {
     sessionID: "ses_owner",
     id: "msg_durable",
     text: "Review accepted artifact now",
     resume: true,
     metadata: ownership,
+  }
+  let current = true
+  const pending = host.notify(input, () => {
+    if (!current) throw new Error("Review action replaced during target lookup")
   })
+  await lookupStarted.promise
+  current = false
+  targetLookup.resolve()
+  await expect(pending).rejects.toThrow("Review action replaced")
+  expect(received).toBeUndefined()
+  current = true
+  await host.notify(input)
   expect(received).toEqual({
     sessionID: "ses_owner",
     id: "msg_durable",

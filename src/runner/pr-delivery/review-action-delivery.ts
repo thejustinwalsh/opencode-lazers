@@ -129,12 +129,18 @@ export async function deliverReviewAction(
   try {
     lease?.assertCurrent()
     signal.throwIfAborted()
-    await runtime.host.notify({
-      sessionID: session.id,
-      id: `msg_lazers_review_${action.id}`,
-      text: notificationText(action),
-      resume: shouldResume(action, session),
-    })
+    await runtime.host.notify(
+      {
+        sessionID: session.id,
+        id: `msg_lazers_review_${action.id}`,
+        text: notificationText(action),
+        resume: shouldResume(action, session),
+      },
+      () => {
+        lease?.assertCurrent()
+        signal.throwIfAborted()
+      },
+    )
     lease?.assertCurrent()
     signal.throwIfAborted()
     if (action.kind === "checkFailed") runtime.onCheckDelivered?.(action.id, session.id)

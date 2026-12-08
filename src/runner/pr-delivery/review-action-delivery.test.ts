@@ -66,19 +66,23 @@ function action(kind: PrReviewAction["kind"]): PrReviewAction {
 function runtime(
   binding: { planID: string; sessionID: string } | undefined,
   current: HostSession | null = session,
-  notify?: (input: {
-    sessionID: string
-    id: string
-    text: string
-    resume: boolean
-  }) => Promise<void>,
+  notify?: (
+    input: {
+      sessionID: string
+      id: string
+      text: string
+      resume: boolean
+    },
+    beforeSubmit?: () => void,
+  ) => Promise<void>,
 ) {
   const notices: Array<{ sessionID: string; id: string; text: string; resume: boolean }> = []
   const host = {
     session: async () => current,
     notify:
       notify ??
-      (async (input: (typeof notices)[number]) => {
+      (async (input: (typeof notices)[number], beforeSubmit?: () => void) => {
+        beforeSubmit?.()
         notices.push(input)
       }),
   } as unknown as RunnerHost
@@ -180,4 +184,33 @@ test("a lost native acknowledgement remains retryable with the same message ID",
     "msg_lazers_review_action-1",
     "msg_lazers_review_action-1",
   ])
+})
+
+test("a lease lost during native target lookup prevents the Architect wake", async () => {
+  const lookupStarted = Promise.withResolvers<void>()
+  const finishLookup = Promise.withResolvers<void>()
+  const submitted: Array<{ sessionID: string; id: string; text: string; resume: boolean }> = []
+  const fixture = runtime(
+    { planID: "plan-1", sessionID: session.id },
+    session,
+    async (input, beforeSubmit) => {
+      lookupStarted.resolve()
+      await finishLookup.promise
+      beforeSubmit?.()
+      submitted.push(input)
+    },
+  )
+  let current = true
+  const lease = {
+    signal: new AbortController().signal,
+    assertCurrent() {
+      if (!current) throw new Error("Review action lease was lost")
+    },
+  }
+  const pending = deliverReviewAction(fixture.value, action("feedback"), lease.signal, lease)
+  await lookupStarted.promise
+  current = false
+  finishLookup.resolve()
+  expect(await pending).toBe("retry")
+  expect(submitted).toHaveLength(0)
 })
