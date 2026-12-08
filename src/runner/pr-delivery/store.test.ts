@@ -364,26 +364,19 @@ test("delivery accepts a merged intermediate-base PR after its stack disappears 
       },
     }),
   )
-  const retargeted = store.observe(
-    projectDirectory,
-    targetID,
-    observation({
-      defaultBranch: "main",
-      landedParent: {
-        number: 11,
-        branch: "feature/base",
-        destination: "main",
-        mergedAt: "2026-12-05T11:00:00Z",
-      },
-    }),
-  )
-  expect(retargeted.expectedBaseBranch).toBe("main")
   const delayed = {
     state: "MERGED" as const,
     base: "feature/base",
     mergedAt: "2026-12-05T12:00:00Z",
     mergeCommit: commit("e"),
     stackStatus: "gone" as const,
+    defaultBranch: "main",
+  }
+  const landedParent = {
+    number: 11,
+    branch: "feature/base",
+    destination: "main",
+    mergedAt: "2026-12-06T12:00:00Z",
   }
   const first = store.observe(
     projectDirectory,
@@ -402,26 +395,35 @@ test("delivery accepts a merged intermediate-base PR after its stack disappears 
       },
     }),
   )
-  expect(first.state).toBe("reconcile")
-  const row = store.observe(
-    projectDirectory,
-    targetID,
-    observation({
-      ...delayed,
-      containment: {
-        status: "checked",
-        contained: true,
-        compareStatus: "ahead",
-        aheadBy: 1,
-        behindBy: 0,
-        mergeCommit: commit("e"),
-        defaultBranch: "main",
-        destinationBranch: "main",
-      },
-    }),
-  )
-  expect(row.state).toBe("merged")
-  expect(row.currentMergedAt).toBe("2026-12-05T12:00:00Z")
+  expect(first).toMatchObject({ state: "reconcile", lastBelowPullRequest: 11 })
+  const contained = observation({
+    ...delayed,
+    landedParent,
+    containment: {
+      status: "checked",
+      contained: true,
+      compareStatus: "ahead",
+      aheadBy: 1,
+      behindBy: 0,
+      mergeCommit: commit("e"),
+      defaultBranch: "main",
+      destinationBranch: "main",
+    },
+  })
+  for (const facts of [
+    { ...contained, landedParent: undefined },
+    { ...contained, landedParent: { ...landedParent, number: 10 } },
+    { ...contained, base: "unrelated" },
+    { ...contained, containment: undefined },
+  ])
+    expect(store.observe(projectDirectory, targetID, facts).state).toBe("reconcile")
+  expect(store.observe(projectDirectory, targetID, contained)).toMatchObject({
+    state: "merged",
+    currentMergedAt: delayed.mergedAt,
+    expectedBaseBranch: "feature/base",
+    nextWakeAt: null,
+    reason: null,
+  })
 })
 
 test("replan adopts an explicitly reviewed base and requires a fresh remote observation", () => {

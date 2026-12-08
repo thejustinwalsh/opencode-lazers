@@ -5,7 +5,12 @@ import {
   stackHostCommand,
   type StackHostCommand,
 } from "../stack-watch/host.ts"
-import type { PrDeliveryContainment, PrDeliveryObservation, PrDeliveryStack } from "./store.ts"
+import type {
+  PrDeliveryContainment,
+  PrDeliveryObservation,
+  PrDeliveryStack,
+  readMergeAuthorityIn,
+} from "./store.ts"
 import { observeGithubReview, type GithubReviewFacts } from "./github-review.ts"
 import {
   enrollPullRequest as enrollGithubPullRequest,
@@ -18,14 +23,10 @@ export type PrDeliveryHostInput = {
   remote: string
   repository: string
   pullRequestNumber: number
-  mergeDestination?: {
-    repository: string
-    pullRequestNumber: number
-    branch: string
-    head: string
-    destinationBranch: string
-    stackNumber?: number
-  }
+  mergeDestination?: Pick<
+    NonNullable<ReturnType<typeof readMergeAuthorityIn>>,
+    "repository" | "pullRequestNumber" | "branch" | "head" | "destinationBranch" | "mergeParent"
+  >
   previousParent?: { number: number; branch: string }
   includeDraftReview?: boolean
   includeReview?: boolean
@@ -63,7 +64,7 @@ type RemoteRepository = { full_name?: unknown; default_branch?: unknown }
 type RemoteCompare = { status?: unknown; ahead_by?: unknown; behind_by?: unknown }
 type RemotePullRequest = Awaited<ReturnType<typeof observeRemotePullRequest>>
 
-function mergeDestinationFor(input: PrDeliveryHostInput, remote: RemotePullRequest) {
+function mergeAuthorityFor(input: PrDeliveryHostInput, remote: RemotePullRequest) {
   const authority = input.mergeDestination
   if (remote.state !== "MERGED" || !authority) return
   if (
@@ -73,7 +74,7 @@ function mergeDestinationFor(input: PrDeliveryHostInput, remote: RemotePullReque
     authority.head !== remote.head
   )
     throw new Error("The current pull request no longer matches its authorized merge destination")
-  return authority.destinationBranch
+  return authority
 }
 
 function assertStackMember(
@@ -94,14 +95,12 @@ function assertStackMember(
     throw new Error("GitHub PR and stack observations disagree; re-read before delivery")
 }
 
-async function readLandedParent(
-  command: StackHostCommand,
+function openRetargetParent(
   input: PrDeliveryHostInput,
   defaultBranch: string,
   remote: RemotePullRequest,
   stack: ReturnType<typeof stackForObservation>,
-  signal?: AbortSignal,
-): Promise<PrDeliveryObservation["landedParent"]> {
+) {
   const prior = input.previousParent
   if (
     !prior ||
@@ -111,6 +110,17 @@ async function readLandedParent(
     stack.stack?.members.some((member) => member.number === prior.number && member.mergeCommit)
   )
     return
+  return prior
+}
+
+async function readLandedParent(
+  command: StackHostCommand,
+  input: PrDeliveryHostInput,
+  defaultBranch: string,
+  prior: NonNullable<PrDeliveryHostInput["previousParent"]> | undefined,
+  signal?: AbortSignal,
+): Promise<PrDeliveryObservation["landedParent"]> {
+  if (!prior) return
   const parent = await observeRemotePullRequest(
     { ...input, pullRequest: prior.number },
     command,
@@ -120,7 +130,7 @@ async function readLandedParent(
   const reached = await containmentFor(
     command,
     input,
-    remote.repository,
+    parent.repository,
     defaultBranch,
     parent.state,
     parent.base,
@@ -394,7 +404,7 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         signal,
       )
       const defaultBranch = parseRepository(repositoryValue, repository)
-      const destination = mergeDestinationFor(input, remote)
+      const authority = mergeAuthorityFor(input, remote)
       const observedStack = await observeStack(
         {
           directory: input.directory,
@@ -415,15 +425,19 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         remote.state,
         remote.base,
         remote.mergeCommit ?? null,
-        destination,
+        authority?.destinationBranch,
         signal,
       )
+      const mergeParent = authority?.mergeParent
       const landedParent = await readLandedParent(
         command,
         input,
         defaultBranch,
-        remote,
-        stack,
+        mergeParent?.branch === remote.base &&
+          containment.status === "checked" &&
+          containment.contained
+          ? mergeParent
+          : openRetargetParent(input, defaultBranch, remote, stack),
         signal,
       )
       let reviewProblem: string | undefined

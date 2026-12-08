@@ -91,6 +91,7 @@ function stack(number = 7) {
 
 function commandFor(options: {
   pullRequest?: string
+  parent?: string
   repository?: string
   compare?: string
   stack?: string | null
@@ -100,6 +101,8 @@ function commandFor(options: {
     calls.push([executable, args])
     if (executable === "git") return { code: 0, stdout: remoteURL, stderr: "" }
     const path = args.find((arg) => arg.startsWith("repos/")) ?? ""
+    if (path.endsWith("/pulls/20") && options.parent)
+      return { code: 0, stdout: options.parent, stderr: "" }
     if (path.includes("/pulls/"))
       return { code: 0, stdout: options.pullRequest ?? pullRequest(), stderr: "" }
     if (path.includes("/compare/")) return { code: 0, stdout: options.compare ?? "{}", stderr: "" }
@@ -224,6 +227,21 @@ test("checks a merged PR whose non-default base may have landed in the default b
   const mergeCommit = oid("9")
   const { command, calls } = commandFor({
     stack: null,
+    parent: pullRequest({
+      number: 20,
+      state: "closed",
+      merged_at: "2026-12-06T00:00:00Z",
+      base: {
+        ref: "main",
+        sha: oid("a"),
+        repo: { url: "https://api.github.com/repos/acme/project" },
+      },
+      head: {
+        ref: "feat/base",
+        sha: oid("2"),
+        repo: { url: "https://api.github.com/repos/acme/project" },
+      },
+    }),
     pullRequest: pullRequest({
       state: "closed",
       merged_at: "2026-12-05T00:00:00Z",
@@ -260,6 +278,24 @@ test("checks a merged PR whose non-default base may have landed in the default b
     calls.some(([, args]) =>
       args.some((arg) => arg.includes(`/compare/${mergeCommit}...feat%2Fbase`)),
     ),
+  ).toBe(true)
+  const throughParent = await githubPrDeliveryHost(command).observePullRequest({
+    ...input,
+    mergeDestination: {
+      repository,
+      pullRequestNumber: 21,
+      branch: "feat/task-21",
+      head: oid("1"),
+      destinationBranch: undefined,
+      mergeParent: { number: 20, branch: "feat/base" },
+    },
+  })
+  expect(throughParent).toMatchObject({
+    landedParent: { number: 20, branch: "feat/base", destination: "main" },
+    containment: { status: "checked", contained: true, mergeCommit, destinationBranch: "main" },
+  })
+  expect(
+    calls.some(([, args]) => args.includes(`repos/acme/project/compare/${mergeCommit}...main`)),
   ).toBe(true)
 })
 

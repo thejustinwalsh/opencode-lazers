@@ -394,24 +394,44 @@ export function readMergeAuthorityIn(db: Database, row: PrDeliveryRow) {
   )
     return
   const selected = selectedMergeMemberIn(db, row)
-  // Before the reviewed retarget, a tracked child's own base is still the
-  // intermediate branch. Its containment there cannot prove stack delivery.
-  if (
+  const below = row.currentBelowPullRequest ?? row.lastBelowPullRequest
+  // A child may merge before GitHub retargets it. Until that parent lands,
+  // containment in the child's reviewed base is not delivery to trunk.
+  const mergeParent =
     !selected &&
     row.expectedBaseBranch === row.destinationBaseBranch &&
-    (row.currentBelowPullRequest ?? row.lastBelowPullRequest) !== null &&
+    below !== null &&
     row.observation?.defaultBranch !== row.expectedBaseBranch
-  )
-    return
+      ? { number: below, branch: row.expectedBaseBranch }
+      : undefined
   return {
     repository: row.repository,
     pullRequestNumber: row.pullRequestNumber,
     branch: row.branch,
     head: row.reviewedHead,
-    destinationBranch: selected?.trunk ?? row.expectedBaseBranch,
+    destinationBranch: mergeParent ? undefined : (selected?.trunk ?? row.expectedBaseBranch),
     stackNumber: selected?.number,
     intermediateBase: selected ? selected.base : row.destinationBaseBranch,
+    ...(mergeParent && { mergeParent }),
   }
+}
+
+function landedParentDestination(
+  observation: PrDeliveryObservation,
+  parent: { number: number; branch: string },
+) {
+  const landed = observation.landedParent
+  const trunk = observation.defaultBranch
+  if (
+    trunk &&
+    trunk !== parent.branch &&
+    observation.base === parent.branch &&
+    landed?.number === parent.number &&
+    landed.branch === parent.branch &&
+    landed.destination === trunk &&
+    landed.mergedAt
+  )
+    return trunk
 }
 
 function mergeReachedDestination(observation: PrDeliveryObservation, destination: string) {
@@ -437,14 +457,17 @@ function verifiedMergeIn(db: Database, row: PrDeliveryRow, observation: PrDelive
     return false
   const authority = readMergeAuthorityIn(db, row)
   if (!authority) return false
+  const destination = authority.mergeParent
+    ? landedParentDestination(observation, authority.mergeParent)
+    : authority.destinationBranch
+  if (!destination) return false
   const stack = observation.stack
-  if (stack && stack.trunk !== authority.destinationBranch) return false
+  if (stack && stack.trunk !== destination) return false
   if (stack && authority.stackNumber !== undefined && stack.number !== authority.stackNumber)
     return false
   return (
-    (observation.base === authority.destinationBranch ||
-      observation.base === authority.intermediateBase) &&
-    mergeReachedDestination(observation, authority.destinationBranch)
+    (observation.base === destination || observation.base === authority.intermediateBase) &&
+    mergeReachedDestination(observation, destination)
   )
 }
 
