@@ -350,7 +350,9 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
           mergeDestination.head !== remote.head ||
           (selectedStack && mergeDestination.destinationBranch !== selectedStack.trunk))
       )
-        throw new Error("The current pull request no longer matches its authorized merge destination")
+        throw new Error(
+          "The current pull request no longer matches its authorized merge destination",
+        )
       const observedStack = await observeStack(
         {
           directory: input.directory,

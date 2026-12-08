@@ -191,7 +191,11 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
     await running.tick()
     expect(promotionAttempts.at(-1)).toBe(true)
     repository.atomic((db) => {
-      db.query("INSERT INTO runner_plans VALUES(?,?,?)").run("specialist-plan", directory, "running")
+      db.query("INSERT INTO runner_plans VALUES(?,?,?)").run(
+        "specialist-plan",
+        directory,
+        "running",
+      )
       db.query("INSERT INTO runner_nodes VALUES(?,?,?)").run(
         "specialist-plan",
         "specialist-task",

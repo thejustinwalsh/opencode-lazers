@@ -376,9 +376,7 @@ function authorizedMergedDestinationIn(
   )
     return undefined
   let destination: string | undefined
-  const selectedMember = selected?.members.find(
-    (entry) => entry.number === row.pullRequestNumber,
-  )
+  const selectedMember = selected?.members.find((entry) => entry.number === row.pullRequestNumber)
   if (
     selected &&
     selected.taskID === row.taskID &&
@@ -390,19 +388,19 @@ function authorizedMergedDestinationIn(
     selectedMember.head === row.reviewedHead &&
     (selectedMember.base === undefined || selectedMember.base === row.expectedBaseBranch) &&
     (observation.base === selected.trunk ||
-      (selectedMember.base === row.expectedBaseBranch &&
-        observation.base === selectedMember.base))
+      (selectedMember.base === row.expectedBaseBranch && observation.base === selectedMember.base))
   )
     destination = selected.trunk
   else if (
     target.base_branch === row.expectedBaseBranch &&
     (observation.base === row.expectedBaseBranch ||
-      ((row.currentStackNumber !== null &&
+      (row.currentStackNumber !== null &&
         row.currentStackMembers?.includes(row.pullRequestNumber)) ||
-        (row.lastStackNumber !== null && row.lastStackMembers?.includes(row.pullRequestNumber))))
+      (row.lastStackNumber !== null && row.lastStackMembers?.includes(row.pullRequestNumber)))
   )
     destination = row.expectedBaseBranch
-  if (!destination || (observation.stack && observation.stack.trunk !== destination)) return undefined
+  if (!destination || (observation.stack && observation.stack.trunk !== destination))
+    return undefined
   const containment = observation.containment
   return containment?.status === "checked" &&
     containment.contained &&
@@ -989,11 +987,7 @@ export class PrDeliveryStore {
       const sameReviewedHead = observation.head === reviewedHead
       const headMatchesDelivery = sameReviewedHead || publicationRecovery
       const canSyncBase = stackInfo.validBase && headMatchesDelivery && !identityError
-      const mergedDestination = authorizedMergedDestinationIn(
-        db,
-        row,
-        observation,
-      )
+      const mergedDestination = authorizedMergedDestinationIn(db, row, observation)
       const verifiedMergedContainment = mergedDestination !== undefined
       let actionable =
         identityError ??
@@ -1011,11 +1005,7 @@ export class PrDeliveryStore {
           (!headMatchesDelivery
             ? "Remote pull request head differs from the reviewed head"
             : undefined)
-      if (
-        !actionable &&
-        observation.state === "MERGED" &&
-        !mergedDestination
-      )
+      if (!actionable && observation.state === "MERGED" && !mergedDestination)
         actionable =
           observation.containment?.status === "checked" && !observation.containment.contained
             ? "Merged pull request is not contained by the authorized destination"

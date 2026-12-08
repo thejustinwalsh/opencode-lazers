@@ -96,8 +96,7 @@ function hasOutstandingPrCheckSpecialistIn(
        WHERE type='table' AND name IN ('runner_pr_check_decisions','runner_plans','runner_nodes')`,
     )
     .get()
-  if (schema?.tables !== 3)
-    return false
+  if (schema?.tables !== 3) return false
   return Boolean(
     db
       .query(
@@ -124,15 +123,7 @@ function hasOutstandingPrCheckSpecialistIn(
            AND n.state NOT IN ('failed','cancelled','exhausted','incorporated')
          LIMIT 1`,
       )
-      .get(
-        projectDirectory,
-        targetID,
-        targetID,
-        taskID,
-        pullRequestNumber,
-        taskID,
-        head,
-      ),
+      .get(projectDirectory, targetID, targetID, taskID, pullRequestNumber, taskID, head),
   )
 }
 
@@ -193,9 +184,7 @@ export class PrDeliveryService {
       const selected = readSelectedStackForTargetIn(db, row.projectDirectory, row.targetID)
       const stored = this.targets.targetIn(db, row.targetID)
       const target = stored?.target
-      const member = selected?.members.find(
-        (entry) => entry.number === row.pullRequestNumber,
-      )
+      const member = selected?.members.find((entry) => entry.number === row.pullRequestNumber)
       if (
         !selected ||
         !stored ||
@@ -215,11 +204,7 @@ export class PrDeliveryService {
         target.baseRevision !== row.expectedBaseRevision ||
         stored.observedHead !== row.reviewedHead ||
         !(target.landingTaskID === row.taskID || target.taskIDs.includes(row.taskID)) ||
-        !sameObservedPullRequest(
-          deliveryPullRequest(row),
-          target.pullRequest,
-          row.repository,
-        )
+        !sameObservedPullRequest(deliveryPullRequest(row), target.pullRequest, row.repository)
       )
         return undefined
       return {
@@ -252,11 +237,7 @@ export class PrDeliveryService {
         target.baseRevision !== row.expectedBaseRevision ||
         stored.observedHead !== row.reviewedHead ||
         !(target.landingTaskID === row.taskID || target.taskIDs.includes(row.taskID)) ||
-        !sameObservedPullRequest(
-          deliveryPullRequest(row),
-          target.pullRequest,
-          row.repository,
-        )
+        !sameObservedPullRequest(deliveryPullRequest(row), target.pullRequest, row.repository)
       )
         return undefined
       const destinationBranch = selectedStack?.trunk ?? row.expectedBaseBranch

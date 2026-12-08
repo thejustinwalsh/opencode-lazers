@@ -340,19 +340,14 @@ export function readSelectedStackForTargetIn(
 ): SelectedStackForTarget | undefined {
   if (
     !db
-      .query(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_stack_watch_targets'",
-      )
+      .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_stack_watch_targets'")
       .get()
   )
     return undefined
   const watch = watchForTarget(db, projectDirectory, targetID)
   if (!watch?.selectedTrunk || !watch.selectedMembers?.length) return undefined
   const binding = db
-    .query<
-      { taskID: string | null; pullRequestNumber: number },
-      [string, string]
-    >(
+    .query<{ taskID: string | null; pullRequestNumber: number }, [string, string]>(
       `SELECT task_id AS taskID,pull_request_number AS pullRequestNumber
        FROM runner_stack_watch_targets WHERE watch_id=? AND target_id=? LIMIT 1`,
     )
