@@ -408,9 +408,10 @@ test("a stream the server lost reopens at the reader's window", async () => {
       if (!("slide" in methods)) return methods
       return {
         ...methods,
-        open: (input: never) => {
+        open: async (input: never) => {
+          const frame = await methods.open!(input)
           opened.push((input as { stream: string }).stream)
-          return methods.open!(input)
+          return frame
         },
       }
     },
