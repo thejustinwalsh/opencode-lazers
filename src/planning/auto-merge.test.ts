@@ -330,8 +330,8 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
       directory: "/project",
       action,
       host,
-      command: async (directory, executable, args, signal) => {
-        if (args[0] === "api") return command(directory, executable, args, signal)
+      command: async (directory, executable, args) => {
+        if (args[0] === "api") return command(directory, executable, args)
         calls.push(args)
         enabled = true
         enabledAt = earlierEnable

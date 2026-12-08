@@ -278,7 +278,7 @@ function readyStackReviews(
     const insertAction = db.query(
       "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,due_at) VALUES(?,?,?,?,?)",
     )
-    for (const [taskID, targetID, number, branch, digit] of targets.slice(0, 2)) {
+    for (const [taskID, targetID, number, , digit] of targets.slice(0, 2)) {
       const actionID = `stack-action-${number}`
       const head = digit.repeat(40)
       const base = number === 101 ? "main" : "feat/101"

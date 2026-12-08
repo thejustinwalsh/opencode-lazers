@@ -41,6 +41,8 @@ type StackLandedMember = {
   mergeCommit?: string | null
 }
 
+const MAX_AUTO_MERGE_STACK_MEMBERS = 100
+
 export function installAutoMergeAttentionSchema(db: Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS runner_pr_auto_merge_submissions (
@@ -255,7 +257,6 @@ export function acceptAutoMergeFromReadback(
   repository: TaskRepository,
   submission: AutoMergeSubmission,
   enabledAt: string | null,
-  now = Date.now(),
 ): boolean {
   const observedAt = enabledAt === null ? Number.NaN : Date.parse(enabledAt)
   if (!Number.isFinite(observedAt)) return false
@@ -326,6 +327,8 @@ export function recordAutoMergeStackAttemptsIn(
   members: readonly AutoMergeStackMember[],
   now: number,
 ): void {
+  if (members.length > MAX_AUTO_MERGE_STACK_MEMBERS)
+    throw new Error("The automatic stack merge exceeds the retained member limit")
   const sources: AutoMergeSubmission[] = []
   for (const member of members) {
     const targets = db
@@ -427,6 +430,8 @@ export function acceptAutoMergeStackIn(
   members: readonly StackLandedMember[],
   now: number,
 ): number {
+  if (members.length > MAX_AUTO_MERGE_STACK_MEMBERS)
+    throw new Error("The automatic stack merge exceeds the retained member limit")
   const submissions = db
     .query<
       {
@@ -437,15 +442,18 @@ export function acceptAutoMergeStackIn(
         head: string
         state: string
       },
-      [string, string, string]
+      [string, string, string, number]
     >(
       `SELECT target_id AS targetID,action_id AS actionID,task_id AS taskID,
               pull_request_number AS pullRequestNumber,head,submission_state AS state
-       FROM runner_pr_auto_merge_submissions
-       WHERE project_directory=? AND repository=? AND operation_action_id=?
-         AND submission_state IN ('attempted','submitted') AND confirmed_at IS NULL`,
+        FROM runner_pr_auto_merge_submissions
+        WHERE project_directory=? AND repository=? AND operation_action_id=?
+          AND submission_state IN ('attempted','submitted') AND confirmed_at IS NULL
+        LIMIT ?`,
     )
-    .all(projectDirectory, repository, operationActionID)
+    .all(projectDirectory, repository, operationActionID, MAX_AUTO_MERGE_STACK_MEMBERS + 1)
+  if (submissions.length > MAX_AUTO_MERGE_STACK_MEMBERS)
+    throw new Error("The automatic stack merge exceeds the retained member limit")
   let confirmed = 0
   for (const row of submissions) {
     const member = members.find(
