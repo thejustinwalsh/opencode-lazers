@@ -8,10 +8,8 @@ export type ReviewAttentionCandidate = {
   location: { directory: string; workspaceID?: string }
 }
 
-type SessionProject = { id: string; projectID: string; agent?: string }
 type ProjectInventory = {
   projects: ReturnType<SessionRef["server"]["data"]["project"]["list"]>
-  sessions: readonly SessionProject[]
 }
 
 function normalizedPath(path: string) {
@@ -52,7 +50,6 @@ function projectInventory(
   if (!inventory) {
     inventory = {
       projects: session.server.data.project.list(),
-      sessions: session.server.data.session.list(),
     }
     inventories.set(session.server.id, inventory)
   }
@@ -65,7 +62,7 @@ function canonicalProject(
   inventory: ProjectInventory,
   directory: string,
 ): string | undefined {
-  const sessionInfo = inventory.sessions.find((item) => item.id === session.id)
+  const sessionInfo = session.server.data.session.get(session.id)
   if (!sessionInfo?.agent) return
 
   const mountedRoot = mountedProject(session, current)

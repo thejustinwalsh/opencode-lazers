@@ -64,12 +64,13 @@ test("review-attention candidates use current and inactive tabs, not worktree hi
     data: {
       project: { list: () => projects },
       session: {
-        list: () => [
-          { id: "active-default", projectID: "default", agent: "architect" },
-          { id: "worktree-default", projectID: "default", agent: "implementor" },
-          { id: "inactive", projectID: "inactive", agent: "architect" },
-          { id: "0-unbound", projectID: "default" },
-        ],
+        get: (id: string) =>
+          [
+            { id: "active-default", projectID: "default", agent: "architect" },
+            { id: "worktree-default", projectID: "default", agent: "implementor" },
+            { id: "inactive", projectID: "inactive", agent: "architect" },
+            { id: "0-unbound", projectID: "default" },
+          ].find((session) => session.id === id),
       },
     },
   }
@@ -166,11 +167,12 @@ test("review-attention polls each live project once, persists deliveries, and st
     data: {
       project: { list: () => projects },
       session: {
-        list: () => [
-          { id: "default-a", projectID: "default", agent: "architect" },
-          { id: "default-b", projectID: "default", agent: "implementor" },
-          { id: "inactive", projectID: "inactive", agent: "architect" },
-        ],
+        get: (id: string) =>
+          [
+            { id: "default-a", projectID: "default", agent: "architect" },
+            { id: "default-b", projectID: "default", agent: "implementor" },
+            { id: "inactive", projectID: "inactive", agent: "architect" },
+          ].find((session) => session.id === id),
       },
     },
   }
