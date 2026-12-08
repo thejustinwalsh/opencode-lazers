@@ -568,11 +568,14 @@ export const CommandInput = z
       .min(1)
       .max(200)
       .optional()
-      .describe("Reviewed local base branch for integration-target."),
+      .describe("Reviewed immediate base branch for integration-target."),
     targetBaseRevision: z
       .string()
       .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
-      .optional(),
+      .optional()
+      .describe(
+        "Full base commit ID. For a new GitHub target without targetPullRequest, read the exact remote ref with git ls-remote --heads <remote> refs/heads/<base-branch>. Use the local ref for a local target or an explicitly linked same-repository parent not yet published. Preserve the recorded base when updating a target; targetPullRequest uses GitHub's PR comparison.",
+      ),
     targetTaskIDs: z
       .array(z.uuid())
       .min(1)

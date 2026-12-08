@@ -46,6 +46,10 @@ export class GitObservations {
         throw new Error(`Git returned an invalid remote branch ${remote}/${branch}`)
       return [objectID]
     })
+    if (matches.length === 0)
+      throw new Error(
+        `Remote ${remote} does not advertise ${ref}. Verify the remote and ref with git ls-remote --heads. If the parent branch was deleted after merge, review and select the new base before retrying; do not use a local ref.`,
+      )
     if (matches.length !== 1)
       throw new Error(`Could not read exactly one remote branch ${remote}/${branch}`)
     return matches[0]!

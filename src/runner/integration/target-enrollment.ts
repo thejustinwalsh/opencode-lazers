@@ -73,7 +73,7 @@ export function enrollmentBaseHead(input: {
   targets: CodeReviewIntegrationTargetStore
   planBody: string
   command: CommandInput
-}): string {
+}): { head: string; remote?: string } {
   const {
     db,
     projectDirectory,
@@ -99,6 +99,8 @@ export function enrollmentBaseHead(input: {
     !existing &&
     (!parent || parentIsPublished(db, projectDirectory, parent))
   )
-    return obs.remoteBranch(directory, remote, branch)
-  return obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(branch)}^{commit}`])
+    return { head: obs.remoteBranch(directory, remote, branch), remote }
+  return {
+    head: obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(branch)}^{commit}`]),
+  }
 }

@@ -534,7 +534,7 @@ test("GitHub target enrollment uses the current remote base while local targets 
       },
       "owner",
     ),
-  ).rejects.toThrow("Selected target base is stale")
+  ).rejects.toThrow("Selected target base is stale; use git ls-remote --heads")
   expect(new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(staleBranch)).toBe(
     undefined,
   )
@@ -550,7 +550,7 @@ test("GitHub target enrollment uses the current remote base while local targets 
       },
       "owner",
     ),
-  ).rejects.toThrow("Could not read exactly one remote branch github/main")
+  ).rejects.toThrow("Remote github does not advertise refs/heads/main")
   expect(new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(staleBranch)).toBe(
     undefined,
   )

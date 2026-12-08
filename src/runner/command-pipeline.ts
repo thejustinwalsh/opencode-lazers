@@ -725,21 +725,21 @@ export class CommandPipeline {
     const head =
       published?.head ??
       obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(targetBranch)}^{commit}`])
-    const baseBranchHead =
-      published?.baseHead ??
-      enrollmentBaseHead({
-        db,
-        projectDirectory: this.store.repository.projectDirectory,
-        obs,
-        directory,
-        branch: baseBranch,
-        remote,
-        repository,
-        existing: !!existing,
-        targets: targetStore,
-        planBody: plan.body,
-        command,
-      })
+    const baseBranchHead = published?.baseHead
+      ? { head: published.baseHead }
+      : enrollmentBaseHead({
+          db,
+          projectDirectory: this.store.repository.projectDirectory,
+          obs,
+          directory,
+          branch: baseBranch,
+          remote,
+          repository,
+          existing: !!existing,
+          targets: targetStore,
+          planBody: plan.body,
+          command,
+        })
     const resolvedBaseRevision =
       published?.baseHead ??
       obs.git(directory, ["rev-parse", "--verify", `${baseRevision}^{commit}`])
