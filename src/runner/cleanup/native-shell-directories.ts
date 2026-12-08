@@ -30,6 +30,7 @@ function workingDirectories(payload: unknown): string[] {
 export function nativeShellWorkingDirectories(
   service: NativeServiceRequest,
   fetchRequest: FetchRequest = fetch,
+  stockInventory?: () => Promise<string[]>,
 ) {
   const base = new URL(service.baseUrl)
   if (!base.pathname.endsWith("/")) base.pathname += "/"
@@ -46,6 +47,7 @@ export function nativeShellWorkingDirectories(
     })
     if (response.status !== 200) {
       await response.body?.cancel()
+      if (response.status === 404 && stockInventory) return stockInventory()
       throw new Error(
         `Native daemon shell directory inventory is unavailable (HTTP ${response.status})`,
       )

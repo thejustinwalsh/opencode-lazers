@@ -4,6 +4,7 @@ import { WORKTREE_CREATION_KINDS } from "../runner/cleanup/worktree-kinds.ts"
 const TRACKED_COLUMNS: Record<string, readonly string[]> = {
   runner_plans: ["id", "project_directory", "state", "revision", "owner", "artifact"],
   runner_effects: ["id", "plan_id", "kind", "state", "payload", "receipt"],
+  runner_commit_handoffs: ["attempt_id", "checked_workspace", "retired_workspaces"],
   runner_attempts: [
     "id",
     "plan_id",
@@ -26,13 +27,13 @@ const TABLES = Object.keys(TRACKED_COLUMNS)
 const creationKinds = WORKTREE_CREATION_KINDS.map((kind) => `'${kind}'`).join(",")
 
 /** Install revisions for the durable facts cleanup actually reads, not every project observation. */
-export function ensureCleanupRevisions(db: Database) {
+export function ensureCleanupRevisions(db: Database, tables: readonly string[] = TABLES) {
   db.exec(`CREATE TABLE IF NOT EXISTS cleanup_revisions (
     project_directory TEXT NOT NULL, plan_id TEXT NOT NULL, revision INTEGER NOT NULL,
     PRIMARY KEY(project_directory,plan_id)
   )`)
 
-  for (const table of TABLES) {
+  for (const table of tables) {
     const tracked = new Set(TRACKED_COLUMNS[table])
     const columns = db
       .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
@@ -99,6 +100,11 @@ function plansForRow(table: string, row: string): string[] {
       `SELECT p.project_directory,p.id AS plan_id FROM runner_attempts a
        JOIN runner_plans p ON p.id=a.plan_id
        WHERE p.project_directory=${row}.project_directory AND a.task_id=${row}.id`,
+    ]
+  if (table === "runner_commit_handoffs")
+    return [
+      `SELECT p.project_directory,p.id AS plan_id FROM runner_attempts a
+      JOIN runner_plans p ON p.id=a.plan_id WHERE a.id=${row}.attempt_id`,
     ]
   if (table === "runner_adoption_checks")
     return [

@@ -1125,10 +1125,9 @@ export class WorktreeCleanup {
           ),
         ]
         for (const candidate of candidates) {
+          let run: WorktreeCleanupRun | undefined
           try {
             const previous = this.removalEffect(plan.id, candidate)
-            if (this.isCanonicalOrPlanHome(plan.id, candidate))
-              throw new Error("Preserve the project or plan home checkout")
             if (previous?.state === "completed") {
               if (existsSync(candidate))
                 throw new Error(
@@ -1136,7 +1135,7 @@ export class WorktreeCleanup {
                 )
               continue
             }
-            const run: WorktreeCleanupRun = {
+            run = {
               plan,
               workspace: candidate,
               fence,
@@ -1158,9 +1157,12 @@ export class WorktreeCleanup {
               retryFacts: undefined,
               removalStarted: false,
             }
-            await this.retireVerificationCheckout(run, async () => {
+            if (this.isCanonicalOrPlanHome(plan.id, candidate))
+              throw new Error("Preserve the project or plan home checkout")
+            const current = run
+            await this.retireVerificationCheckout(current, async () => {
               const head = await gitAsync(candidate, ["rev-parse", "HEAD"])
-              run.retainedHead = await retainVerificationHeads(candidate, handoff.handoff_id, {
+              current.retainedHead = await retainVerificationHeads(candidate, handoff.handoff_id, {
                 head,
                 checkedCommit:
                   candidate === handoff.checked_workspace ? handoff.checked_commit : null,
@@ -1168,6 +1170,7 @@ export class WorktreeCleanup {
               return head
             })
           } catch (error) {
+            if (run) await this.recordCleanupFailure(run, error)
             blockers.set(candidate, errorText(error))
           }
         }

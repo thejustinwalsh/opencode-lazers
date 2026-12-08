@@ -191,7 +191,6 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
     let handoffs: Array<{
       input_id: string
       source_head: string
-      selected_commit: string
       checked_commit: string | null
       final_commit: string | null
       commit_message: string | null
@@ -199,10 +198,20 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       excluded_paths: string
       checked_workspace: string | null
     }>
+    let checkedCheckout: { input_id: string; checked_commit: string; checked_workspace: string }
     try {
       const before = database
-        .query<{ input_id: string; state: string; result: string }, [string]>(
-          "SELECT r.input_id,r.state,r.result FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id WHERE a.task_id=? AND r.assignment_id=a.message_id",
+        .query<
+          {
+            attempt_id: string
+            assignment_id: string
+            input_id: string
+            state: string
+            result: string
+          },
+          [string]
+        >(
+          "SELECT r.attempt_id,r.assignment_id,r.input_id,r.state,r.result FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id WHERE a.task_id=? AND r.assignment_id=a.message_id",
         )
         .get(taskID)!
       expect(before.state).toBe("submitted")
@@ -243,6 +252,26 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
           )
           .get(before.input_id),
       ).toEqual({ n: 2 })
+      // Only this Git observation needs the live checkout. Settlement can retire it.
+      const liveHandoff = database
+        .query<
+          { checked_commit: string | null; checked_workspace: string | null },
+          [string, string, string]
+        >(
+          "SELECT checked_commit,checked_workspace FROM runner_commit_handoffs WHERE attempt_id=? AND assignment_id=? AND input_id=?",
+        )
+        .get(before.attempt_id, before.assignment_id, before.input_id)
+      if (!liveHandoff?.checked_workspace || !liveHandoff.checked_commit)
+        throw new Error("The passing check has no live checked workspace or commit")
+      const workspace = liveHandoff.checked_workspace
+      const head = (await $`git -C ${workspace} rev-parse HEAD`.text()).trim()
+      expect(head).toBe(liveHandoff.checked_commit)
+      expect(await $`git -C ${workspace} status --porcelain`.text()).toBe("")
+      checkedCheckout = {
+        input_id: before.input_id,
+        checked_commit: head,
+        checked_workspace: workspace,
+      }
       finalReply.settle({ kind: "text", text: "The scoped receipt is written." })
       await client.experimental.session.wait({ sessionID: worker })
       plan = await waitFor(
@@ -269,21 +298,9 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         )
         .all(planID)
       handoffs = database
-        .query<
-          {
-            input_id: string
-            source_head: string
-            selected_commit: string
-            checked_commit: string | null
-            final_commit: string | null
-            commit_message: string | null
-            selected_paths: string
-            excluded_paths: string
-            checked_workspace: string | null
-          },
-          [string]
-        >(
-          "SELECT input_id,source_head,selected_commit,checked_commit,final_commit,commit_message,selected_paths,excluded_paths,checked_workspace FROM runner_commit_handoffs WHERE attempt_id=(SELECT id FROM runner_attempts WHERE plan_id=? LIMIT 1) ORDER BY rowid",
+        .query<(typeof handoffs)[number], [string]>(
+          `SELECT h.input_id,h.source_head,h.checked_commit,h.final_commit,h.commit_message,h.selected_paths,h.excluded_paths,h.checked_workspace
+           FROM runner_commit_handoffs h JOIN runner_attempts a ON a.id=h.attempt_id WHERE a.plan_id=?`,
         )
         .all(planID)
       attempts = database
@@ -336,21 +353,16 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
     if (!handoff) throw new Error("The accepted route has no durable commit handoff")
     const sourceWorkspace = attempts[0]?.workspace
     const artifact = attempts[0]?.artifact
-    const checkedCommit = handoff.checked_commit
-    const checkedWorkspace = handoff.checked_workspace
     if (typeof sourceWorkspace !== "string")
       throw new Error("The accepted attempt has no workspace")
     if (typeof artifact !== "string") throw new Error("The accepted attempt has no final commit")
-    if (typeof checkedCommit !== "string") throw new Error("The route has no checked commit")
-    if (typeof checkedWorkspace !== "string") throw new Error("The route has no checked workspace")
     const selectedPaths = JSON.parse(handoff.selected_paths) as unknown
     const excludedPaths = JSON.parse(handoff.excluded_paths) as unknown
     expect(handoff).toMatchObject({
+      ...checkedCheckout,
       source_head: attempts[0]!.base_commit,
-      checked_commit: checkedCommit,
       final_commit: artifact,
       commit_message: "feat(test): write the native receipt",
-      checked_workspace: checkedWorkspace,
     })
     expect(selectedPaths).toEqual([RECEIPT_PATH])
     expect(excludedPaths).toEqual([])
@@ -381,8 +393,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       processCleanup: { state: "settled" },
     })
     const finalTreeRef = `${String(artifact)}^{tree}`
-    const checkedTreeRef = `${String(checkedCommit)}^{tree}`
-    expect((await $`git -C ${checkedWorkspace} rev-parse HEAD`).text().trim()).toBe(checkedCommit)
+    const checkedTreeRef = `${checkedCheckout.checked_commit}^{tree}`
     const [finalTree, checkedTree] = await Promise.all([
       $`git -C ${fixture.root} rev-parse ${finalTreeRef}`.text(),
       $`git -C ${fixture.root} rev-parse ${checkedTreeRef}`.text(),
@@ -483,7 +494,6 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
     expect(nativeWorktrees).toContainEqual(expect.objectContaining({ directory: sourceWorkspace }))
     const workspaceStatus = await $`git -C ${sourceWorkspace} status --porcelain`.text()
     expect(workspaceStatus).toContain(`?? ${RECEIPT_PATH}`)
-    expect((await $`git -C ${checkedWorkspace} status --porcelain`).text()).toBe("")
     // The source checkout intentionally retains the selected worker edit; reconcile only this
     // scenario-owned disposable file after proving the isolated checked workspace is clean.
     rmSync(`${sourceWorkspace}/${RECEIPT_PATH}`)

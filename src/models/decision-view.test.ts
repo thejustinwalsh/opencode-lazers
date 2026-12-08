@@ -11,7 +11,7 @@ import {
   modelPointsSource,
   modelViewSource,
 } from "../streams/sources/models.ts"
-import { acquireSharedConnection, TaskRepository } from "../storage.ts"
+import { acquireSharedConnection, TaskRepository, waitForWriteLock } from "../storage.ts"
 import type { BenchmarkRoute } from "./benchmark-baseline.ts"
 import { seedEvidenceCorpus } from "./candidate.fixture.ts"
 import { ensureModelCandidatesSchema, refreshModelCandidates } from "./candidate-store.ts"
@@ -33,6 +33,7 @@ import {
   buildDecisionView,
   DecisionViewRequestSchema,
   type DecisionViewCall,
+  type DecisionViewRequest,
   type DecisionViewResult,
 } from "./decision-view-build.ts"
 import {
@@ -499,6 +500,9 @@ test("an unchanged identity computes nothing, and a rewrite of the same rows wri
   expect(again.write).toMatchObject({ written: 0, deleted: 0 })
 })
 
+const openFixtureView = (views: DecisionViews, request: DecisionViewRequest) =>
+  waitForWriteLock(() => views.open(fixture.projectDirectory, request), { deadlineMs: 5_000 })
+
 test("view lifecycle: building → ready; idle sweep drops; a stream on a dropped view rebuilds it", async () => {
   const calls: DecisionViewCall[] = []
   const views = new DecisionViews(
@@ -514,7 +518,7 @@ test("view lifecycle: building → ready; idle sweep drops; a stream on a droppe
   const shared = acquireSharedConnection(fixture.path)
   try {
     const request = { filters: filtersOf("systems", "testing"), basis: null, taskID: null }
-    const viewID = views.open(fixture.projectDirectory, request)
+    const viewID = await openFixtureView(views, request)
     const state = () =>
       shared.db
         .query<{ state: string; entry_count: number }, [number]>(
@@ -530,7 +534,7 @@ test("view lifecycle: building → ready; idle sweep drops; a stream on a droppe
     expect(row!.entry_count).toBeGreaterThan(0)
     expect(views.writes.get(viewID)!.transactions).toBeGreaterThan(0)
     // A second open with nothing changed: the worker answers unchanged, nothing is written.
-    views.open(fixture.projectDirectory, request)
+    await openFixtureView(views, request)
     await views.settle()
     expect(calls.at(-1)!.known).not.toBeNull()
 
@@ -549,7 +553,7 @@ test("view lifecycle: building → ready; idle sweep drops; a stream on a droppe
       .get(viewID)!.n
     expect(rows).toBe(0)
     // The next open creates and builds it again.
-    const again = views.open(fixture.projectDirectory, request)
+    const again = await openFixtureView(views, request)
     await views.settle()
     expect(
       shared.db
@@ -614,7 +618,7 @@ test("idle: an open view with no revision or evidence change asks the worker not
   )
   const shared = acquireSharedConnection(fixture.path)
   try {
-    views.open(fixture.projectDirectory, {
+    await openFixtureView(views, {
       filters: filtersOf(null, "bug-repair"),
       basis: null,
       taskID: null,
@@ -668,7 +672,7 @@ test("a price refresh reaches a held view: an evidence write rebuilds it, even p
   )
   const shared = acquireSharedConnection(fixture.path)
   try {
-    const viewID = views.open(fixture.projectDirectory, {
+    const viewID = await openFixtureView(views, {
       filters: filtersOf(null, null),
       basis: null,
       taskID: null,
@@ -802,7 +806,7 @@ test("a stream closed while its view is building aborts the build: nothing is wr
       )
       .get(viewID)!
   try {
-    const viewID = views.open(fixture.projectDirectory, request)
+    const viewID = await openFixtureView(views, request)
     for (let i = 0; i < 100 && !calls.length; i++) await Bun.sleep(5)
     expect(calls).toHaveLength(1)
     // The stream closes mid-build: the worker's call is aborted and its result is never written.
@@ -823,7 +827,7 @@ test("a stream closed while its view is building aborts the build: nothing is wr
     // A reopen builds it at once and writes its rows.
     gate = Promise.withResolvers<void>()
     gate.resolve()
-    expect(views.open(fixture.projectDirectory, request)).toBe(viewID)
+    expect(await openFixtureView(views, request)).toBe(viewID)
     await views.settle()
     expect(calls).toHaveLength(2)
     expect(views.writes.has(viewID)).toBe(true)
