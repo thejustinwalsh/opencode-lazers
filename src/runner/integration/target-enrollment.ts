@@ -1,9 +1,15 @@
+import type { Database } from "bun:sqlite"
 import type { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import { githubRepositoryFromRemote } from "../../projects/github-remote.ts"
 import type { GitObservations } from "../git-observations.ts"
+import { readPrDeliveryIn } from "../pr-delivery/store.ts"
 import { PlanInput, type CommandInput } from "../schema.ts"
 import { reviewedParentForTask } from "./stack-parent.ts"
 import { localTargetRef } from "./target-ref.ts"
+
+type IntegrationParent = NonNullable<
+  ReturnType<CodeReviewIntegrationTargetStore["targetByBranch"]>
+>["target"]
 
 export function enrollmentRepository(obs: GitObservations, directory: string, remote: string) {
   const remoteNames = obs
@@ -28,24 +34,36 @@ export function enrollmentRepository(obs: GitObservations, directory: string, re
   return repository
 }
 
-function usesPlannedParent(
+function linkedParent(
   targets: CodeReviewIntegrationTargetStore,
   planBody: string,
   command: CommandInput,
   repository: string,
   branch: string,
-): boolean {
+): IntegrationParent | undefined {
   const parent = targets.targetByBranch(branch)?.target
-  if (!parent?.landingTaskID || parent.repository !== repository) return false
+  if (!parent?.landingTaskID || parent.repository !== repository) return undefined
   const plan = PlanInput.parse(JSON.parse(planBody))
+  const linked = command.targetTaskIDs?.some(
+    (taskID) => reviewedParentForTask(plan, taskID) === parent.landingTaskID,
+  )
+  return linked ? parent : undefined
+}
+
+function parentIsPublished(
+  db: Database,
+  projectDirectory: string,
+  parent: NonNullable<ReturnType<typeof linkedParent>>,
+): boolean {
   return (
-    command.targetTaskIDs?.some(
-      (taskID) => reviewedParentForTask(plan, taskID) === parent.landingTaskID,
-    ) ?? false
+    parent.pullRequest?.number != null ||
+    readPrDeliveryIn(db, projectDirectory, parent.id) !== undefined
   )
 }
 
 export function enrollmentBaseHead(input: {
+  db: Database
+  projectDirectory: string
   obs: GitObservations
   directory: string
   branch: string
@@ -56,14 +74,30 @@ export function enrollmentBaseHead(input: {
   planBody: string
   command: CommandInput
 }): string {
-  const { obs, directory, branch, remote, repository, existing, targets, planBody, command } = input
-  // A planned stack can enroll before its parent is published. Only the
-  // explicitly linked, same-repository parent supplies that local base.
+  const {
+    db,
+    projectDirectory,
+    obs,
+    directory,
+    branch,
+    remote,
+    repository,
+    existing,
+    targets,
+    planBody,
+    command,
+  } = input
+  const parent =
+    repository && !existing
+      ? linkedParent(targets, planBody, command, repository, branch)
+      : undefined
+  // A linked parent stays local until it has a published PR. Once published,
+  // always read its live remote ref; a missing ref must not fall back locally.
   if (
     remote &&
     repository &&
     !existing &&
-    !usesPlannedParent(targets, planBody, command, repository, branch)
+    (!parent || parentIsPublished(db, projectDirectory, parent))
   )
     return obs.remoteBranch(directory, remote, branch)
   return obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(branch)}^{commit}`])

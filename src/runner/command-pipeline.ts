@@ -728,6 +728,8 @@ export class CommandPipeline {
     const baseBranchHead =
       published?.baseHead ??
       enrollmentBaseHead({
+        db,
+        projectDirectory: this.store.repository.projectDirectory,
         obs,
         directory,
         branch: baseBranch,

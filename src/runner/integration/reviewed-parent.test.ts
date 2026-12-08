@@ -12,8 +12,25 @@ import { RunnerStore } from "../store.ts"
 import { taskHandoff } from "../task-handoff.ts"
 import { serveTestGitHubRemote } from "./test-github-remote.ts"
 import { git } from "../artifacts.ts"
+import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
+import { installPrDelivery } from "../pr-delivery/store.ts"
 
 useRuntimeFixtureCleanup()
+
+function commitOn(directory: string, parent: string, message: string): string {
+  return git(directory, [
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit-tree",
+    git(directory, ["rev-parse", `${parent}^{tree}`]),
+    "-p",
+    parent,
+    "-m",
+    message,
+  ])
+}
 
 test("an explicitly reviewed parent uses the local integration path before PR enrollment", async () => {
   const f = fixture({
@@ -519,4 +536,88 @@ test("a child in a second plan dispatches from its open reviewed parent PR targe
   }))
   expect(handoffs.parent?.stackRelations?.reviewedChildTaskIDs).toContain(child.id)
   expect(handoffs.child?.stackRelations?.reviewedParentTaskID).toBe(parent.task_id)
+})
+
+test("a published parent enrolls its child from the live remote ref and cannot fall back when missing", async () => {
+  const f = fixture({
+    delayed: true,
+    reviewedParents: [[0, 1]],
+    taskFiles: [
+      { name: "parent", path: "parent.txt" },
+      { name: "child", path: "child.txt" },
+    ],
+  })
+  const planID = f.receipt.planID
+  const parent = f.tasks[0]!
+  const child = f.tasks[1]!
+  const parentBranch = "feature/published-parent"
+  const childBranch = "feature/published-child"
+  const bareRemote = `${f.root}/.git/github.git`
+  const remoteParentHead = commitOn(f.root, f.base, "Advance the published parent remotely")
+  const childHead = commitOn(f.root, remoteParentHead, "Add the child's target head")
+
+  git(f.root, ["init", "--bare", "--initial-branch=main", bareRemote])
+  git(f.root, ["push", bareRemote, `${f.base}:refs/heads/main`])
+  git(f.root, ["remote", "add", "github", "https://github.com/example/lazers.git"])
+  serveTestGitHubRemote(f.root, bareRemote)
+  git(f.root, ["branch", parentBranch, f.base])
+  git(f.root, ["branch", childBranch, childHead])
+  const parentTargetCommand = {
+    requestID: "enroll-published-parent",
+    planID,
+    action: "integration-target" as const,
+    targetBranch: parentBranch,
+    expectedTargetHead: f.base,
+    targetBaseBranch: "main",
+    targetBaseRevision: f.base,
+    targetTaskIDs: [parent.id],
+    targetRemote: "github",
+    landingTaskID: parent.id,
+    reason: "Bind the parent landing to its published PR.",
+  }
+  await f.runtime.command(parentTargetCommand, "owner")
+  const targets = new CodeReviewIntegrationTargetStore(f.repository)
+  const target = targets.targetByBranch(parentBranch)!.target
+  const pullRequest = {
+    id: "PR_published_parent",
+    number: 59,
+    url: "https://github.com/example/lazers/pull/59",
+    title: "Published parent",
+  }
+  f.repository.atomic((db) => targets.bindPullRequestIn(db, target.id, pullRequest))
+  installPrDelivery(f.repository)
+
+  git(f.root, ["push", bareRemote, `${remoteParentHead}:refs/heads/${parentBranch}`])
+  git(f.root, ["push", bareRemote, `:refs/heads/${parentBranch}`])
+  const childTargetCommand = {
+    requestID: "enroll-child-with-missing-parent-ref",
+    planID,
+    action: "integration-target" as const,
+    targetBranch: childBranch,
+    expectedTargetHead: childHead,
+    targetBaseBranch: parentBranch,
+    targetBaseRevision: remoteParentHead,
+    targetTaskIDs: [child.id],
+    targetRemote: "github",
+    landingTaskID: child.id,
+    reason: "Bind the child to the published parent PR.",
+  }
+  await expect(f.runtime.command(childTargetCommand, "owner")).rejects.toThrow(
+    `Could not read exactly one remote branch github/${parentBranch}`,
+  )
+  expect(targets.targetByBranch(childBranch)).toBeUndefined()
+
+  git(f.root, ["push", bareRemote, `${remoteParentHead}:refs/heads/${parentBranch}`])
+  await f.runtime.command(
+    { ...childTargetCommand, requestID: "enroll-child-from-live-parent-ref" },
+    "owner",
+  )
+  expect(targets.targetByBranch(childBranch)).toMatchObject({
+    target: {
+      baseBranch: parentBranch,
+      baseRevision: remoteParentHead,
+      remote: "github",
+      repository: "github.com/example/lazers",
+    },
+  })
 })
