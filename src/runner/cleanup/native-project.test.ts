@@ -204,6 +204,20 @@ test("native integrated-worker retirement accepts project-ID drift only for the 
     await host.retireIntegratedWorker!(input)
     expect(archived).toBe(true)
 
+    archived = false
+    client.shellWorkingDirectories = async () => [join(workspace, "detached")]
+    await expect(
+      host.retireIntegratedWorker!({ ...input, stillRetired: () => true }),
+    ).rejects.toThrow("daemon shell")
+    expect(archived).toBe(false)
+    client.shellWorkingDirectories = async () => []
+    await expect(
+      host.retireIntegratedWorker!({ ...input, stillRetired: () => false }),
+    ).rejects.toThrow("current task assignment")
+    expect(archived).toBe(false)
+    await host.retireIntegratedWorker!({ ...input, stillRetired: () => true })
+    expect(archived).toBe(true)
+
     assignment.policy = JSON.stringify({ agent: input.agentID })
     archived = false
     activateDuringProjectLookup = true

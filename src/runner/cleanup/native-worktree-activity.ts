@@ -47,8 +47,29 @@ function pathInside(path: string, directory: string) {
   )
 }
 
-function shellCwdInside(cwd: string, { target, physicalTarget }: NativeLocations) {
+function shellCwdInside(
+  cwd: string,
+  { target, physicalTarget }: Pick<NativeLocations, "target" | "physicalTarget">,
+) {
   return pathInside(cwd, target) || pathInside(physicalPath(cwd), physicalTarget)
+}
+
+async function daemonShellDirectories(
+  client: NativeInboxClient,
+  location: Pick<NativeLocations, "target" | "physicalTarget">,
+) {
+  if (!client.shellWorkingDirectories)
+    throw new Error("Native daemon shell directory inventory is unavailable")
+  return (await client.shellWorkingDirectories())
+    .filter((cwd) => shellCwdInside(cwd, location))
+    .sort()
+}
+
+export function daemonShellsInWorkspace(client: NativeInboxClient, directory: string) {
+  return daemonShellDirectories(client, {
+    target: resolve(directory),
+    physicalTarget: physicalPath(directory),
+  })
 }
 
 function physicalPath(path: string) {
@@ -436,11 +457,7 @@ async function observeOnce(
   ])
   // Location inventories miss daemon pipes that outlive an evicted origin.
   // Read the host-wide inventory last in each sample; an empty location list is not proof.
-  if (!client.shellWorkingDirectories)
-    throw new Error("Native daemon shell directory inventory is unavailable")
-  const daemonDirectories = (await client.shellWorkingDirectories())
-    .filter((cwd) => shellCwdInside(cwd, locations))
-    .sort()
+  const daemonDirectories = await daemonShellDirectories(client, locations)
   const blockers = activityBlockers(activeSessions, workers, locationActivity)
   if (daemonDirectories.length) blockers.push("native daemon shell is running in the worktree")
   return {
