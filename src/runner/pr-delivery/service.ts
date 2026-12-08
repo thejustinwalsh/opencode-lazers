@@ -132,6 +132,10 @@ export class PrDeliveryService {
     this.options.commentJudge = judge
   }
 
+  get signal(): AbortSignal {
+    return this.lifetime.signal
+  }
+
   async reconcileTaskPR(targetID: string, signal?: AbortSignal): Promise<PrDeliveryRow> {
     if (this.stopped) throw new Error("PR delivery reconciliation is stopped")
     signal?.throwIfAborted()
@@ -462,7 +466,10 @@ export class PrDeliveryService {
         this.options.deliverReviewAction,
         this.options.onReviewAction,
         this.options.commentJudge,
-      )
+      ).catch((error: unknown) => {
+        const signal = this.lifetime.signal
+        if (!signal.aborted || error !== signal.reason) throw error
+      })
     return targetIDs.length
   }
 

@@ -1197,6 +1197,7 @@ function finishReviewActionClaim(
   lease: PrReviewActionLease & { dispose(): void },
 ) {
   try {
+    if (lease.signal.aborted) return
     repository.atomic((db) => {
       if (!reviewActionClaimCurrentIn(db, action, owner, claim.lease_until, now(), false)) return
       db.query(
@@ -1270,6 +1271,7 @@ export async function deliverDueReviewActions(
   beforeDeliver?: ReviewActionPreparation,
   judge?: CommentJudge,
 ) {
+  signal.throwIfAborted()
   const project = repository.projectDirectory
   const claimedAt = now()
   const leaseUntil = claimedAt + leaseMs
@@ -1285,6 +1287,7 @@ export async function deliverDueReviewActions(
       .all(owner, leaseUntil, project, claimedAt, claimedAt),
   )
   for (const claim of claims) {
+    signal.throwIfAborted()
     let action: PrReviewAction
     try {
       action = JSON.parse(claim.action_json) as PrReviewAction
