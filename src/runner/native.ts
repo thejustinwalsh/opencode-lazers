@@ -56,9 +56,14 @@ import {
 } from "./cleanup/native-project.ts"
 import { observeNativeWorktreeActivity } from "./cleanup/native-worktree-activity.ts"
 import { sameCanonicalProjectDirectory } from "./cleanup/canonical-ownership.ts"
-import { shareNewWorktree } from "./worktree-cow.ts"
-import { stockShellWorkingDirectories } from "./cleanup/stock-shell-directories.ts"
 import { nativeShellWorkingDirectories } from "./cleanup/native-shell-directories.ts"
+import { stockShellWorkingDirectories } from "./cleanup/stock-shell-directories.ts"
+import {
+  observeNativeProjectRevision,
+  prepareNativeNoStartCachePlan,
+  seedNativeTaskWorktreeCache,
+  type NativeNoStartCachePlan,
+} from "./native-worktree-cache.ts"
 
 export type NativeInboxEndpoint = NonNullable<Awaited<ReturnType<typeof Service.discover>>>
 export type NativeInboxClient = {
@@ -82,6 +87,7 @@ export type NativeInboxClient = {
   shellWorkingDirectories?(): Promise<string[]>
   debug: Pick<ReturnType<typeof OpenCode.make>["debug"], "location">
   project?: Pick<ReturnType<typeof OpenCode.make>["project"], "list">
+  worktree?: Pick<ReturnType<typeof OpenCode.make>["worktree"], "list">
 }
 export type NativeInboxDependencies = {
   discover: typeof Service.discover
@@ -1112,6 +1118,28 @@ export function nativeHost(
     await runNative(client, () => assertNativeProcess(ctx, client, dependencies))
     return runNative(client, () => projectCanonicalDirectory(client, projectID))
   }
+  const readNativeProjectRevision = (client: NativeInboxClient) =>
+    observeNativeProjectRevision({
+      projectID: ctx.location.project.id,
+      projectDirectory: repository.projectDirectory,
+      assertNativeProcess: () =>
+        runNative(client, () => assertNativeProcess(ctx, client, dependencies)),
+      readProjects: () => {
+        if (typeof client.project?.list !== "function")
+          throw new Error("Native project inventory is unavailable")
+        return runNative(client, () => client.project!.list({ archived: true }))
+      },
+    })
+  const registeredGitWorktree = async (client: NativeInboxClient, directory: string) => {
+    if (typeof client.worktree?.list !== "function") return false
+    const trees = await runNative(client, () =>
+      client.worktree!.list({ projectID: ctx.location.project.id }),
+    )
+    return (
+      Array.isArray(trees) &&
+      trees.some((tree) => tree.directory === directory && tree.strategy === "git")
+    )
+  }
   const mappings = new ModelMappingStore(repository)
   /** The host's message list over the shared native connection, for cursor reads. */
   const messages: HostMessageClient = {
@@ -1156,6 +1184,16 @@ export function nativeHost(
         directory: AbsolutePath.make(dirname(input.directory)),
         name: basename(input.directory),
       }
+      const cachePlan: NativeNoStartCachePlan<NativeInboxClient> | undefined =
+        await prepareNativeNoStartCachePlan({
+          sourceDirectory: create.from,
+          directory: create.directory,
+          branch: create.branch,
+          repository,
+          pluginOption: ctx.options?.worktreeCopyOnWrite,
+          getClient: connectedClient,
+          readRevision: readNativeProjectRevision,
+        })
       let operation: ReturnType<typeof ctx.worktree.create>
       try {
         operation = ctx.worktree.create(create)
@@ -1167,24 +1205,14 @@ export function nativeHost(
       const exit = await Effect.runPromiseExit(operation)
       if (Exit.isSuccess(exit)) {
         const directory = exit.value.directory
-        await shareNewWorktree(
-          repository.projectDirectory,
+        await seedNativeTaskWorktreeCache({
+          plan: cachePlan,
           directory,
-          ctx.options?.worktreeCopyOnWrite,
-          async () => {
-            const client = await connectedClient()
-            const [projects, trees] = await Promise.all([
-              client.project?.list(),
-              Effect.runPromise(ctx.worktree.list({ projectID: create.projectID })),
-            ])
-            const project = projects?.find((entry) => entry.id === create.projectID)
-            return Boolean(
-              project &&
-              !project.commands?.start?.trim() &&
-              trees.some((tree) => tree.directory === directory && tree.strategy === "git"),
-            )
-          },
-        )
+          repository,
+          pluginOption: ctx.options?.worktreeCopyOnWrite,
+          registeredGitWorktree,
+          readRevision: readNativeProjectRevision,
+        })
         return directory
       }
       const [reason] = exit.cause.reasons

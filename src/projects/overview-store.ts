@@ -8,7 +8,7 @@ import type { TaskRepository } from "../storage.ts"
 import { projectNameFor } from "./registry.ts"
 import { canonicalPath } from "./scope.ts"
 import { projectSetupSummaryIn } from "./setup/summary.ts"
-import { GLOBAL_SCOPE } from "./setting-schemas.ts"
+import { GLOBAL_SCOPE, worktreeCopyOnWriteOption } from "./setting-schemas.ts"
 import {
   globalSettingsIn,
   projectSettingsIn,
@@ -187,23 +187,64 @@ export function ensureProjectOverviewSchema(repository: TaskRepository) {
 export type ProjectsDefaults = {
   global?: Partial<GlobalSettings>
   project?: Partial<ProjectSettings>
+  byProject?: Record<string, Partial<ProjectSettings>>
 }
 
 /** The plugin-option defaults of settings never set, from the plugin options. */
-export function projectsDefaultsOf(options: Record<string, unknown>): ProjectsDefaults {
+export function projectsDefaultsOf(
+  options: Record<string, unknown>,
+  projectKey?: string,
+): ProjectsDefaults {
+  const worktreeCopyOnWrite = worktreeCopyOnWriteOption(options.worktreeCopyOnWrite)
+  const spendCeilingTokens =
+    typeof options.workerSpendCeilingTokens === "number" && options.workerSpendCeilingTokens > 0
+      ? options.workerSpendCeilingTokens
+      : undefined
   return {
-    global: {},
-    project:
-      typeof options.workerSpendCeilingTokens === "number" && options.workerSpendCeilingTokens > 0
-        ? { spendCeilingTokens: options.workerSpendCeilingTokens }
-        : {},
+    ...(projectKey
+      ? {}
+      : { global: {}, project: spendCeilingTokens ? { spendCeilingTokens } : {} }),
+    ...(projectKey && spendCeilingTokens ? { project: { spendCeilingTokens } } : {}),
+    ...(projectKey
+      ? {
+          byProject: {
+            [projectKey]: { worktreeCopyOnWrite: worktreeCopyOnWrite?.enabled ?? false },
+          },
+        }
+      : {}),
   }
 }
 
-/** The defaults the stored settings were resolved with; one service process per database. */
-const defaultsKey = Symbol.for("lazers.project-overview.defaults.v1")
-const host = globalThis as typeof globalThis & { [defaultsKey]?: ProjectsDefaults }
-const defaults = () => host[defaultsKey] ?? {}
+/** Defaults observed from each canonical project, scoped to its LAZERS installation database. */
+const defaultsKey = Symbol.for("lazers.project-overview.defaults.v2")
+const host = globalThis as typeof globalThis & { [defaultsKey]?: Map<string, ProjectsDefaults> }
+const defaultsByDatabase = () => (host[defaultsKey] ??= new Map())
+const defaults = (databasePath: string): ProjectsDefaults =>
+  defaultsByDatabase().get(canonicalPath(databasePath)) ?? {}
+
+export function projectsDefaultsFor(
+  repository: Pick<TaskRepository, "path">,
+  fallback: ProjectsDefaults = {},
+): ProjectsDefaults {
+  const observed = defaults(repository.path)
+  return {
+    global: { ...fallback.global, ...observed.global },
+    project: { ...fallback.project, ...observed.project },
+    byProject: { ...fallback.byProject, ...observed.byProject },
+  }
+}
+
+export function projectSettingsDefaultsFor(
+  repository: Pick<TaskRepository, "path">,
+  key: string,
+  fallback: ProjectsDefaults = {},
+): Partial<ProjectSettings> {
+  const resolved = projectsDefaultsFor(repository, fallback)
+  return {
+    ...resolved.project,
+    ...resolved.byProject?.[key],
+  }
+}
 
 type PauseRow = { reason: string; by: string; updated_at: number }
 const pauseOf = (db: Database, scope: string) =>
@@ -246,7 +287,7 @@ function setupOverviewFields(
 }
 
 /** Recompute one stored row from the source tables, in the caller's transaction. */
-function refreshOverview(db: Database, ref: string, settingsDefaults = defaults()) {
+function refreshOverview(db: Database, ref: string, settingsDefaults = defaults(db.filename)) {
   const pause = pauseOf(db, ref)
   const paused = {
     paused: Number(Boolean(pause)),
@@ -299,7 +340,12 @@ function refreshOverview(db: Database, ref: string, settingsDefaults = defaults(
     ...paused,
     architect_contact: Number(Boolean(contact)),
     architect_contact_reason: contact?.reason ?? null,
-    settings: JSON.stringify(projectSettingsIn(db, ref, defaults().project)),
+    settings: JSON.stringify(
+      projectSettingsIn(db, ref, {
+        ...settingsDefaults.project,
+        ...settingsDefaults.byProject?.[ref],
+      }),
+    ),
     ...setupOverviewFields(db, {
       key: ref,
       code: project.code,
@@ -312,8 +358,10 @@ function refreshOverview(db: Database, ref: string, settingsDefaults = defaults(
 /** Rows per drain transaction: three live projects; a unit of work, not a cap. */
 const DRAIN_BUDGET = 50
 
-const drainOverview = (db: Database) =>
-  drainQueue(db, QUEUE, refreshOverview, { budget: DRAIN_BUDGET })
+const drainOverview = (db: Database, settingsDefaults = defaults(db.filename)) =>
+  drainQueue(db, QUEUE, (connection, ref) => refreshOverview(connection, ref, settingsDefaults), {
+    budget: DRAIN_BUDGET,
+  })
 
 function queueEverything(db: Database) {
   db.query(`INSERT OR REPLACE INTO ${QUEUE}(ref) VALUES(?)`).run(GLOBAL_SCOPE)
@@ -326,23 +374,48 @@ function queueEverything(db: Database) {
  * transaction.
  */
 export function setProjectOverviewDefaults(repository: TaskRepository, next: ProjectsDefaults) {
-  if (JSON.stringify(host[defaultsKey]) === JSON.stringify(next)) {
+  const database = canonicalPath(repository.path)
+  const previous = defaults(database)
+  const merged: ProjectsDefaults = {
+    global: next.global ?? previous.global,
+    project: next.project ?? previous.project,
+    byProject: { ...previous.byProject, ...next.byProject },
+  }
+  const sharedChanged =
+    JSON.stringify({ global: previous.global, project: previous.project }) !==
+    JSON.stringify({ global: merged.global, project: merged.project })
+  const changedProjects = Object.keys(next.byProject ?? {}).filter(
+    (key) => JSON.stringify(previous.byProject?.[key]) !== JSON.stringify(merged.byProject?.[key]),
+  )
+  if (!sharedChanged && !changedProjects.length) {
     const stale = repository.read((db) => {
       const row = db
         .query<{ settings: string }, []>("SELECT settings FROM project_global WHERE id=1")
         .get()
-      return row?.settings !== JSON.stringify(globalSettingsIn(db, next.global))
+      return row?.settings !== JSON.stringify(globalSettingsIn(db, merged.global))
     })
-    if (stale) repository.atomic((db) => refreshOverview(db, GLOBAL_SCOPE))
+    if (stale) repository.atomic((db) => refreshOverview(db, GLOBAL_SCOPE, merged))
     return
   }
   repository.atomic((db) => {
-    queueEverything(db)
-    drainOverview(db)
-    refreshOverview(db, GLOBAL_SCOPE, next)
+    if (sharedChanged) {
+      queueEverything(db)
+      drainOverview(db, merged)
+      refreshOverview(db, GLOBAL_SCOPE, merged)
+    } else {
+      const update = db.query(`UPDATE ${QUEUE} SET next_at=0,attempts=0,error=NULL WHERE ref=?`)
+      const insert = db.query(
+        `INSERT INTO ${QUEUE}(ref) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM ${QUEUE} WHERE ref=?)`,
+      )
+      for (const key of changedProjects) {
+        update.run(key)
+        insert.run(key, key)
+      }
+      drainOverview(db, merged)
+    }
   })
   // Recorded once written: a busy database leaves the next call to write them.
-  host[defaultsKey] = next
+  defaultsByDatabase().set(database, merged)
 }
 
 /**

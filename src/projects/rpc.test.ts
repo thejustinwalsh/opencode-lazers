@@ -56,7 +56,12 @@ test("list returns every project with checkouts, loaded state, pause and setting
     loaded: true,
     pause: null,
     architectContact: null,
-    settings: { limit: null, weight: 1, spendCeilingTokens: null },
+    settings: {
+      limit: null,
+      weight: 1,
+      spendCeilingTokens: null,
+      worktreeCopyOnWrite: false,
+    },
   })
   expect(alpha!.checkouts).toEqual([f.a.projectDirectory])
   expect(beta!.loaded).toBe(false)
@@ -99,6 +104,46 @@ test("unpausing wakes the scheduler", async () => {
   expect(wakes).toBe(0)
   ops.setPause({ kind: "project", key: f.keyA }, false, "")
   expect(wakes).toBe(1)
+})
+
+test("changing project worktree copy-on-write reloads the native strategy", async () => {
+  const f = await fixture()
+  let handlers: Record<string, (input: never) => Effect.Effect<unknown>> | undefined
+  const reloads: number[] = []
+  const ctx = {
+    rpc: {
+      register: (_definition: unknown, registered: Record<string, unknown>) => {
+        handlers = registered as typeof handlers
+        return Effect.succeed({ events: { emit: () => Effect.void }, dispose: () => {} })
+      },
+    },
+  }
+  await Effect.runPromise(
+    Effect.scoped(
+      registerProjects(ctx as never, f.a, {
+        loaded: () => [],
+        projectID: "opencode-a",
+        reloadWorktreeStrategies: async () => {
+          reloads.push(reloads.length + 1)
+        },
+      }),
+    ),
+  )
+  const setSetting = (name: string, value: unknown) =>
+    Effect.runPromise(
+      handlers!.setSetting!({
+        scope: { kind: "project", key: f.keyA },
+        name,
+        value,
+      } as never),
+    )
+
+  expect(await setSetting("worktreeCopyOnWrite", true)).toEqual({ ok: true })
+  expect(reloads).toEqual([1])
+  expect(await setSetting("worktreeCopyOnWrite", false)).toEqual({ ok: true })
+  expect(reloads).toEqual([1, 2])
+  expect(await setSetting("planningAutoDispatch", false)).toEqual({ ok: true })
+  expect(reloads).toEqual([1, 2])
 })
 
 test("a code edit is stored; invalid and taken codes are refused and keep the old code", async () => {
@@ -168,11 +213,13 @@ test("structured and boolean settings save through the RPC and list back", async
   expect(global("decisionModel", external)).toEqual({ ok: true })
   expect(global("decisionSlicer", "whole")).toEqual({ ok: true })
   expect(project("planningAutoDispatch", false)).toEqual({ ok: true })
+  expect(project("worktreeCopyOnWrite", true)).toEqual({ ok: true })
   expect(f.ops.list().globalSettings).toMatchObject({
     decisionModel: external,
     decisionSlicer: "whole",
   })
   expect(f.ops.list().projects[0]!.settings.planningAutoDispatch).toBe(false)
+  expect(f.ops.list().projects[0]!.settings.worktreeCopyOnWrite).toBe(true)
   expect(global("decisionModel", { kind: "external" })).toMatchObject({
     ok: false,
     refusal: "SETTING_INVALID",
@@ -181,6 +228,11 @@ test("structured and boolean settings save through the RPC and list back", async
     ok: false,
     refusal: "SETTING_INVALID",
   })
+  expect(project("worktreeCopyOnWrite", "yes")).toMatchObject({
+    ok: false,
+    refusal: "SETTING_INVALID",
+  })
+  expect(f.ops.list().projects[0]!.settings.worktreeCopyOnWrite).toBe(true)
   expect(global("decisionModel", null)).toEqual({ ok: true })
   expect(f.ops.list().globalSettings.decisionModel).toEqual({ kind: "architect" })
 })

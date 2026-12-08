@@ -146,6 +146,26 @@ export function loadedProjectDirectories(databasePath?: string): string[] {
     .map((entry) => entry.projectDirectory)
 }
 
+/** Live canonical contexts in this datastore, excluding cores served only by linked checkouts. */
+export function canonicalProjectContexts<X extends object>(
+  databasePath: string,
+  matches: (directory: string) => boolean,
+) {
+  const database = canonical(databasePath)
+  const contexts: X[] = []
+  for (const entry of registry().entries.values()) {
+    const path = entry.projectDirectory
+    const hub = entry.hub as CapabilityHub<X>
+    if (
+      entry.databasePath === database &&
+      hub.providerDirectories?.().includes(path) &&
+      matches(path)
+    )
+      contexts.push(hub.contextAt(path))
+  }
+  return contexts
+}
+
 /** Canonical live plugin locations, distinct from the project roots they share a core under. */
 export function loadedProjectProviderDirectories(databasePath?: string): string[] {
   const expectedDatabase = databasePath === undefined ? undefined : canonical(databasePath)

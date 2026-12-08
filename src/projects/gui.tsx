@@ -585,6 +585,28 @@ export function setupProjects(ctx: Ctx) {
       </Ui.SettingsRow>
     )
 
+    const WorktreeCopyOnWriteSwitch = (props: { project: ProjectView }) => (
+      <Ui.SettingsRow
+        title={
+          <SettingLabel
+            child
+            name="Share tracked files in worktrees"
+            hint={`in ${props.project.name}`}
+          />
+        }
+        description="Select LAZERS’ Git strategy for new worktrees and clone eligible tracked files before the start command. This replaces other registered strategies while enabled. Cache seeding is limited to no-start task worktrees."
+      >
+        <Ui.Switch
+          label={`Share tracked files in worktrees for ${props.project.name}`}
+          hideLabel
+          checked={props.project.settings.worktreeCopyOnWrite}
+          onChange={(on) =>
+            void setSetting({ kind: "project", key: props.project.key }, "worktreeCopyOnWrite", on)
+          }
+        />
+      </Ui.SettingsRow>
+    )
+
     return (
       <>
         <Ui.SettingsSection
@@ -637,6 +659,7 @@ export function setupProjects(ctx: Ctx) {
                 <RepositoryReviewRow project={project} />
                 <VerificationGroup ctx={ctx} project={project} transport={transport} />
                 <PlanningSwitch project={project} />
+                <WorktreeCopyOnWriteSwitch project={project} />
               </>
             )}
           </For>
