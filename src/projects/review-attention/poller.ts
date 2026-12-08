@@ -26,7 +26,7 @@ const timers: ReviewAttentionTimerDriver = {
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 }
 
-export function reviewAttentionCandidateKey(candidate: ReviewAttentionCandidate) {
+function candidateKey(candidate: ReviewAttentionCandidate) {
   return JSON.stringify([candidate.server, candidate.project])
 }
 
@@ -41,7 +41,7 @@ function bindingKey(candidate: ReviewAttentionCandidate) {
 function normalizeCandidates(candidates: readonly ReviewAttentionCandidate[]) {
   const byKey = new Map<string, ReviewAttentionCandidate>()
   for (const candidate of candidates) {
-    const key = reviewAttentionCandidateKey(candidate)
+    const key = candidateKey(candidate)
     const previous = byKey.get(key)
     if (!previous || bindingKey(candidate).localeCompare(bindingKey(previous)) < 0)
       byKey.set(key, candidate)
@@ -70,7 +70,7 @@ export function createReviewAttentionPoller<Action extends ReviewAttentionAction
   const queued = new Set<string>()
 
   const currentByKey = () =>
-    new Map(current.map((candidate) => [reviewAttentionCandidateKey(candidate), candidate]))
+    new Map(current.map((candidate) => [candidateKey(candidate), candidate]))
   const clearTimer = () => {
     if (timer === undefined) return
     timerDriver.clearTimeout(timer)
@@ -85,31 +85,44 @@ export function createReviewAttentionPoller<Action extends ReviewAttentionAction
   }
   const isEligible = (candidate: ReviewAttentionCandidate) => {
     if (disposed || options.signal.aborted || stopped.signal.aborted) return false
-    const latest = currentByKey().get(reviewAttentionCandidateKey(candidate))
+    const latest = currentByKey().get(candidateKey(candidate))
     return latest !== undefined && bindingKey(latest) === bindingKey(candidate)
+  }
+  const notifyAction = async (action: Action, candidate: ReviewAttentionCandidate) => {
+    if (seen.has(action.id) || !isEligible(candidate)) return
+    try {
+      await options.notify(action, candidate)
+    } catch {
+      return
+    }
+    seen.add(action.id)
+    persistSeen()
+  }
+  const notifyActions = async (
+    actions: readonly Action[] | undefined,
+    candidate: ReviewAttentionCandidate,
+    signal: AbortSignal,
+  ) => {
+    for (const action of actions ?? []) {
+      if (signal.aborted) return
+      await notifyAction(action, candidate)
+    }
+  }
+  const pollCandidate = async (candidate: ReviewAttentionCandidate, signal: AbortSignal) => {
+    if (!isEligible(candidate)) return
+    let actions: readonly Action[] | undefined
+    try {
+      actions = await options.query(candidate, signal)
+    } catch {
+      return
+    }
+    if (!signal.aborted) await notifyActions(actions, candidate, signal)
   }
   const poll = async (candidates: readonly ReviewAttentionCandidate[], signal: AbortSignal) => {
     refreshSeen()
     for (const candidate of candidates) {
-      if (!isEligible(candidate)) continue
-      let actions: readonly Action[] | undefined
-      try {
-        actions = await options.query(candidate, signal)
-      } catch {
-        if (signal.aborted) return
-        continue
-      }
       if (signal.aborted) return
-      for (const action of actions ?? []) {
-        if (seen.has(action.id) || !isEligible(candidate)) continue
-        try {
-          await options.notify(action, candidate)
-        } catch {
-          continue
-        }
-        seen.add(action.id)
-        persistSeen()
-      }
+      await pollCandidate(candidate, signal)
     }
   }
 
@@ -124,7 +137,7 @@ export function createReviewAttentionPoller<Action extends ReviewAttentionAction
     if (disposed || batch.length === 0) return
     clearTimer()
     if (running) {
-      for (const candidate of batch) queued.add(reviewAttentionCandidateKey(candidate))
+      for (const candidate of batch) queued.add(candidateKey(candidate))
       return
     }
 
@@ -167,11 +180,9 @@ export function createReviewAttentionPoller<Action extends ReviewAttentionAction
   return {
     observe(candidates: readonly ReviewAttentionCandidate[]) {
       if (disposed) return
-      const previousKeys = new Set(current.map(reviewAttentionCandidateKey))
+      const previousKeys = new Set(current.map(candidateKey))
       current = normalizeCandidates(candidates)
-      const added = current.filter(
-        (candidate) => !previousKeys.has(reviewAttentionCandidateKey(candidate)),
-      )
+      const added = current.filter((candidate) => !previousKeys.has(candidateKey(candidate)))
       if (current.length === 0) clearTimer()
       if (added.length > 0) run(added)
     },

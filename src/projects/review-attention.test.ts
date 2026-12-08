@@ -153,7 +153,7 @@ function fakeTimers() {
 }
 
 async function settle() {
-  for (let index = 0; index < 8; index++) await Promise.resolve()
+  for (let index = 0; index < 32; index++) await Promise.resolve()
 }
 
 test("review-attention polls each live project once, persists deliveries, and stops on teardown", async () => {
