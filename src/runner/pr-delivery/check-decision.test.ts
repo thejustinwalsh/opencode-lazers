@@ -137,19 +137,44 @@ for (const [outcome, role] of [
     expect(await call({ outcome })).toEqual(reply)
   })
 
-test("the missing decision reminder only follows the original settled Architect alert", async () => {
-  const { f, action } = failedCheck()
+function reminderFixture() {
+  const fixture = failedCheck()
+  const { f, action } = fixture
   f.store.atomic((db) =>
     db
       .query("UPDATE runner_pr_check_decisions SET notified_session='owner' WHERE action_id=?")
       .run(action.id),
   )
   const owner = f.sessions.get("owner")!
-  owner.turn = { state: "completed", inputID: "msg_lazers_review_" + action.id }
+  const turn = { state: "completed" as const, inputID: "msg_lazers_review_" + action.id }
+  owner.turn = turn
+  return { ...fixture, owner, turn }
+}
+
+test("the missing decision reminder only follows the original settled Architect alert", async () => {
+  const { f, action, owner, turn } = reminderFixture()
   owner.pendingForms = 1
   expect(await remindPrCheck(f.runtime, "owner")).toBe(false)
   owner.pendingForms = 0
   expect(await remindPrCheck(f.runtime, "owner")).toBe(true)
-  owner.turn.inputID = "msg_lazers_check_reminder_" + action.id
+  expect(f.notifications).toMatchObject([
+    { sessionID: "owner", id: "msg_lazers_check_reminder_" + action.id, resume: true },
+  ])
+  turn.inputID = "msg_lazers_check_reminder_" + action.id
   expect(await remindPrCheck(f.runtime, "owner")).toBe(false)
+})
+
+test("a PR check decision resolved during target lookup cannot enqueue a reminder", async () => {
+  const { f, action, call } = reminderFixture()
+  const notify = f.runtime.host.notify
+  f.runtime.host.notify = async (input, beforeSubmit) => {
+    // Resolve the decision while native notify would be awaiting target lookup.
+    await call({ outcome: "request-verification" })
+    beforeSubmit?.()
+    await notify(input)
+  }
+  expect(await remindPrCheck(f.runtime, "owner")).toBe(false)
+  expect(f.notifications.some(({ id }) => id === "msg_lazers_check_reminder_" + action.id)).toBe(
+    false,
+  )
 })

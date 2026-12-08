@@ -196,6 +196,7 @@ test("a real verification barrier does not block same-project dispatch, cancella
   const f = fixture({
     delayed: true,
     independent: true,
+    useProjectVerificationDefaults: true,
     taskFiles: [{ name: "a", path: "a.txt" }],
     checkCommand: (name, _path, root) =>
       name === "a"
