@@ -34,6 +34,7 @@ import type { Database } from "bun:sqlite"
 import { installTaskPhases } from "./task-phase.ts"
 import { installCommitHandoffSchema } from "./commit-handoff-store.ts"
 import { ensureRoutedCompletionColumns } from "./routed-completion.ts"
+import { installSessionRetirement } from "./cleanup/session-retirement.ts"
 import { schemaModules } from "../database-schema.ts"
 import {
   retireHumanEvidenceGate,
@@ -1577,6 +1578,7 @@ export class RunnerStore {
     ensureTaskEventsSchema(repository)
     ensureNativeCallDisplaySchema(repository)
     ensureSchedulerStatusSchema(repository)
+    installSessionRetirement(repository)
   }
   atomic<T>(run: (db: Database) => T): T {
     return this.repository.atomic((db) => {

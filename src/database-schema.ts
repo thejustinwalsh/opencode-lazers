@@ -388,6 +388,11 @@ export const schemaModules = {
     source: "src/progress/native-call-display.ts",
     tables: ["native_tool_call_display"],
   },
+  "worker-session-retirement": {
+    generation: 1,
+    source: "src/runner/cleanup/session-retirement.ts",
+    tables: ["runner_session_retirements"],
+  },
   "scheduler-status": {
     generation: 1,
     source: "src/runner/scheduler-status.ts",
