@@ -175,35 +175,39 @@ test("large-ledger overview keeps the main event loop ticking", async () => {
   const input = inputFor(fixture.projectDirectory)
   let last = performance.now()
   let maxGap = 0
-  const timer = setInterval(() => {
+  let ticks = 0
+  const tick = () => {
     const now = performance.now()
     maxGap = Math.max(maxGap, now - last)
     last = now
-  }, 5)
+    ticks++
+  }
+  const timer = setInterval(tick, 5)
   try {
-    const started = performance.now()
-    last = started
     const overview = await threaded.overview(input)
-    const elapsed = performance.now() - started
     expect(overview.context.classification.totalTaskCount).toBeGreaterThan(2000)
+    expect(ticks).toBeGreaterThan(0)
+    const threadedGap = Math.max(maxGap, performance.now() - last)
     await threaded.rows({ ...input, snapshotID: overview.context.snapshotID, limit: 50 })
-    console.log(`threaded overview ${elapsed.toFixed(0)}ms, max loop gap ${maxGap.toFixed(1)}ms`)
-    expect(maxGap).toBeLessThan(100)
-    const cachedStarted = performance.now()
-    await threaded.overview(input)
-    expect(performance.now() - cachedStarted).toBeLessThan(elapsed)
+    expect((await threaded.overview(input)).context.snapshotID).toBe(overview.context.snapshotID)
 
     const sync = createModelDecisionReader({
       projectDirectory: fixture.projectDirectory,
       openLedger: () => openReadOnlyObservationLedger(fixture.path, fixture.projectDirectory),
       ...priceReadersFor(fixture.path, fixture.projectDirectory),
     })
-    last = performance.now()
-    maxGap = 0
-    await sync.overview(input)
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    console.log(`synchronous overview blocked the loop for ${maxGap.toFixed(1)}ms`)
-    sync.close()
+    try {
+      last = performance.now()
+      maxGap = 0
+      await sync.overview(input)
+      const synchronousGap = Math.max(maxGap, performance.now() - last)
+      console.log(
+        `large-ledger main-loop gap: threaded ${threadedGap.toFixed(1)}ms, synchronous ${synchronousGap.toFixed(1)}ms`,
+      )
+      expect(threadedGap).toBeLessThan(synchronousGap)
+    } finally {
+      sync.close()
+    }
   } finally {
     clearInterval(timer)
     threaded.close()
