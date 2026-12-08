@@ -206,13 +206,37 @@ test("observes current PR facts and ordered stack neighbors from the remote", as
       repo: { url: "https://api.github.com/repos/acme/project" },
     },
   })
-  const mergedHost = commandFor({ pullRequest: mergedPullRequest })
-  await expect(
-    githubPrDeliveryHost(mergedHost.command).observePullRequest({
-      ...input,
-      mergeDestination: { ...staleAuthority, destinationBranch: "main" },
-    }),
-  ).rejects.toThrow("authorized merge destination")
+  const mergedHost = commandFor({ pullRequest: mergedPullRequest, stack: null })
+  const host = githubPrDeliveryHost(mergedHost.command)
+  const observed = await host.observePullRequest({
+    ...input,
+    mergeDestination: { ...staleAuthority, destinationBranch: "release" },
+  })
+  expect(observed).toMatchObject({
+    authoritative: true,
+    state: "MERGED",
+    head: currentHead,
+    mergedAt: "2026-12-05T00:00:00Z",
+    mergeCommit: oid("9"),
+  })
+  expect(
+    mergedHost.calls.some(([, args]) =>
+      args.includes(`repos/acme/project/compare/${oid("9")}...release`),
+    ),
+  ).toBe(false)
+
+  for (const mismatch of [
+    { repository: "github.com/acme/other" },
+    { pullRequestNumber: 20 },
+    { branch: "feat/other" },
+  ]) {
+    await expect(
+      host.observePullRequest({
+        ...input,
+        mergeDestination: { ...staleAuthority, ...mismatch, destinationBranch: "release" },
+      }),
+    ).rejects.toThrow("authorized merge destination")
+  }
 })
 
 test("confirms a standalone PR only when stack discovery returns no stack", async () => {

@@ -70,10 +70,11 @@ function mergeAuthorityFor(input: PrDeliveryHostInput, remote: RemotePullRequest
   if (
     authority.repository !== remote.repository ||
     authority.pullRequestNumber !== remote.number ||
-    authority.branch !== remote.branch ||
-    authority.head !== remote.head
+    authority.branch !== remote.branch
   )
     throw new Error("The current pull request no longer matches its authorized merge destination")
+  // Keep the merge facts for reconciliation, without borrowing authority from the reviewed head.
+  if (authority.head !== remote.head) return
   return authority
 }
 
