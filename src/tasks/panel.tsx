@@ -1276,6 +1276,7 @@ export function TasksSurface(props: {
                 <a
                   class="lazers-tasks-row-pr"
                   data-status={pr().status}
+                  data-pr-color={pr().color}
                   href={pr().url}
                   aria-label={pr().label}
                   title={pr().label}
@@ -2108,6 +2109,7 @@ export function TasksSurface(props: {
   return (
     <div
       class="lazers-tasks"
+      data-appearance={ctx.appearance.mode()}
       ref={(element) => {
         root = element
       }}

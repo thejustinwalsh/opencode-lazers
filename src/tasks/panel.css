@@ -20,6 +20,17 @@
   --task-tone-warning: var(--icon-warning-active, var(--icon-warning-base));
   --task-tone-success: var(--icon-success-active, var(--icon-success-base));
   --task-tone-critical: var(--icon-critical-base);
+  /* GitHub Primer pull-request foregrounds; the hue is independent of the host theme. */
+  --task-pr-draft: #59636e;
+  --task-pr-open: #1a7f37;
+  --task-pr-closed: #d1242f;
+  --task-pr-merged: #8250df;
+}
+.lazers-tasks[data-appearance="dark"] {
+  --task-pr-draft: #9198a1;
+  --task-pr-open: #3fb950;
+  --task-pr-closed: #f85149;
+  --task-pr-merged: #ab7df8;
 }
 .lazers-tasks button,
 .lazers-tasks input {
@@ -298,14 +309,20 @@
 .lazers-tasks-row-pr:is(:hover, :focus-visible) {
   background: var(--surface-base-hover);
 }
-.lazers-tasks-row-pr:is([data-status="Open"], [data-status="Ready to merge"]) {
-  color: var(--task-tone-success);
+.lazers-tasks-row-pr[data-pr-color="draft"]:is(:link, :visited, :hover, :focus, :active) {
+  color: var(--task-pr-draft);
 }
-.lazers-tasks-row-pr:is([data-status="Closed"], [data-status="Checks failed"]) {
-  color: var(--task-tone-critical);
+.lazers-tasks-row-pr[data-pr-color="open"]:is(:link, :visited, :hover, :focus, :active) {
+  color: var(--task-pr-open);
 }
-.lazers-tasks-row-pr[data-status="Merged"] {
-  color: var(--v2-purple-500, #9469d6);
+.lazers-tasks-row-pr[data-pr-color="closed"]:is(:link, :visited, :hover, :focus, :active) {
+  color: var(--task-pr-closed);
+}
+.lazers-tasks-row-pr[data-pr-color="merged"]:is(:link, :visited, :hover, :focus, :active) {
+  color: var(--task-pr-merged);
+}
+.lazers-tasks-row-pr[data-pr-color="neutral"]:is(:link, :visited, :hover, :focus, :active) {
+  color: var(--task-pr-draft);
 }
 
 /* Done when: a muted label over a list of 16px square checkboxes with one 10px rhythm. */
