@@ -12,6 +12,14 @@ import { StackControls } from "./stack-tool.ts"
 import { stackHostCommand } from "../runner/stack-watch/host.ts"
 import type { PrDeliveryHost } from "../runner/pr-delivery/host.ts"
 import type { StackHostCommand } from "../runner/stack-watch/host.ts"
+import {
+  acceptAutoMergeFromReadback,
+  acceptAutoMergeSubmission,
+  cancelAutoMergeSubmissionIn,
+  ownsAutoMergeSubmission,
+  recordAutoMergeAttempt,
+  type AutoMergeSubmission,
+} from "../runner/pr-delivery/auto-merge-attention.ts"
 
 type AutoMergeInput = {
   repository: TaskRepository
@@ -41,6 +49,17 @@ function currentFacts(context: AutoMergeContext) {
     ),
     watch: readReviewWatchIn(db, context.repository.projectDirectory, context.target.id),
   }))
+}
+
+function submissionFor(context: AutoMergeContext): AutoMergeSubmission {
+  return {
+    actionID: context.action.id,
+    taskID: context.action.taskID,
+    targetID: context.action.targetID,
+    repository: context.target.repository!,
+    pullRequestNumber: context.action.pullRequestNumber,
+    head: context.action.head,
+  }
 }
 
 function reviewActionIsCurrent(
@@ -116,7 +135,14 @@ async function mergeStackedReviewAction(
     },
   )
   assertLeaseCurrent(context)
-  if (result.status === "merge-requested") return "submitted"
+  if (result.status === "merge-requested") {
+    return result.merge.submittedMembers.some(
+      (member) =>
+        member.number === context.action.pullRequestNumber && member.head === context.action.head,
+    )
+      ? "submitted"
+      : "retry"
+  }
   if (result.status !== "unavailable" || !result.standalone) return "manual"
   return "retry"
 }
@@ -144,7 +170,26 @@ async function mergeStandaloneReviewAction(
   const review = observed.review
   if (!review || !matchesStandaloneReview(context, beforeObservation, observed, pullRequest.number))
     return "retry"
-  if (review.autoMergeEnabled === true) return "submitted"
+  const submission = submissionFor(context)
+  if (review.autoMergeEnabled === true) {
+    if (ownsAutoMergeSubmission(context.repository, submission)) return "submitted"
+    return acceptAutoMergeFromReadback(
+      context.repository,
+      submission,
+      review.autoMergeEnabledAt ?? null,
+    )
+      ? "submitted"
+      : "manual"
+  }
+  if (review.autoMergeEnabled !== false) return "retry"
+  context.repository.atomic((db) =>
+    cancelAutoMergeSubmissionIn(
+      db,
+      context.repository.projectDirectory,
+      context.target.id,
+      context.action.head,
+    ),
+  )
   if (review.autoMergeAllowed !== true) return "manual"
   return submitStandaloneMerge(context, host, pullRequest.number, observed)
 }
@@ -156,6 +201,7 @@ function matchesStandaloneReview(
   pullRequestNumber: number,
 ) {
   return (
+    observed.authoritative === true &&
     observed.state === "OPEN" &&
     observed.draft === false &&
     observed.stackStatus === "standalone" &&
@@ -164,7 +210,8 @@ function matchesStandaloneReview(
     observed.head === context.action.head &&
     observed.base === beforeObservation.watch!.base &&
     (observed.baseRevision ?? null) === beforeObservation.watch!.baseRevision &&
-    observed.review?.head === context.action.head
+    observed.review?.head === context.action.head &&
+    observed.review.complete === true
   )
 }
 
@@ -174,6 +221,26 @@ async function submitStandaloneMerge(
   pullRequestNumber: number,
   observed: Awaited<ReturnType<PrDeliveryHost["observePullRequest"]>>,
 ): Promise<"submitted" | "manual" | "retry"> {
+  if (!refreshMergeReadyAction(context, observed)) return "retry"
+  assertLeaseCurrent(context)
+  const method = await mergeMethod(context)
+  assertLeaseCurrent(context)
+  if (!method) return "manual"
+  if (
+    new CodeReviewIntegrationTargetStore(context.repository).targetForTask(context.action.taskID)
+      ?.target.mergePolicy !== "auto"
+  )
+    return "manual"
+  const current = currentFacts(context)
+  if (current.delivery?.state !== "standalone" || !reviewActionIsCurrent(context, current))
+    return "retry"
+  return issueStandaloneAutoMerge(context, host, pullRequestNumber, method)
+}
+
+function refreshMergeReadyAction(
+  context: AutoMergeContext,
+  observed: Awaited<ReturnType<PrDeliveryHost["observePullRequest"]>>,
+): boolean {
   const refreshed = context.repository.atomic((db) => {
     const delivery = new PrDeliveryStore(context.repository).read(
       context.repository.projectDirectory,
@@ -189,22 +256,21 @@ async function submitStandaloneMerge(
     )
     return readReviewWatchIn(db, context.repository.projectDirectory, context.target.id)
   })
-  if (!refreshed || refreshed.actionID !== context.action.id || refreshed.state !== "mergeReady")
-    return "retry"
-  assertLeaseCurrent(context)
-  const method = await mergeMethod(context)
-  assertLeaseCurrent(context)
-  if (!method) return "manual"
-  if (
-    new CodeReviewIntegrationTargetStore(context.repository).targetForTask(context.action.taskID)
-      ?.target.mergePolicy !== "auto"
+  return Boolean(
+    refreshed && refreshed.actionID === context.action.id && refreshed.state === "mergeReady",
   )
-    return "manual"
-  const current = currentFacts(context)
-  if (current.delivery?.state !== "standalone" || !reviewActionIsCurrent(context, current))
-    return "retry"
+}
+
+async function issueStandaloneAutoMerge(
+  context: AutoMergeContext,
+  host: PrDeliveryHost,
+  pullRequestNumber: number,
+  method: "merge" | "squash" | "rebase",
+): Promise<"submitted" | "manual" | "retry"> {
+  const submission = submissionFor(context)
+  if (!recordAutoMergeAttempt(context.repository, submission)) return "manual"
   assertLeaseCurrent(context)
-  await context.command(
+  const submitted = await context.command(
     context.directory,
     "gh",
     [
@@ -220,7 +286,26 @@ async function submitStandaloneMerge(
     ],
     context.signal,
   )
+  if (submitted.code === 0)
+    return acceptAcknowledgedAutoMerge(context, submission) ? "submitted" : "retry"
+  return reconcileStandaloneAutoMergeReadback(context, host, pullRequestNumber, submission)
+}
+
+function acceptAcknowledgedAutoMerge(
+  context: AutoMergeContext,
+  submission: AutoMergeSubmission,
+): boolean {
+  const accepted = acceptAutoMergeSubmission(context.repository, submission)
   assertLeaseCurrent(context)
+  return accepted
+}
+
+async function reconcileStandaloneAutoMergeReadback(
+  context: AutoMergeContext,
+  host: PrDeliveryHost,
+  pullRequestNumber: number,
+  submission: AutoMergeSubmission,
+): Promise<"submitted" | "manual" | "retry"> {
   const after = await host.observePullRequest(
     {
       directory: context.directory,
@@ -232,7 +317,29 @@ async function submitStandaloneMerge(
     context.signal,
   )
   assertLeaseCurrent(context)
-  if (after.state === "MERGED" || after.review?.autoMergeEnabled === true) return "submitted"
+  const afterFacts = currentFacts(context)
+  if (
+    !reviewActionIsCurrent(context, afterFacts) ||
+    !matchesStandaloneReview(context, afterFacts, after, pullRequestNumber)
+  )
+    return "retry"
+  if (after.review?.autoMergeEnabled === false)
+    context.repository.atomic((db) =>
+      cancelAutoMergeSubmissionIn(
+        db,
+        context.repository.projectDirectory,
+        context.target.id,
+        context.action.head,
+      ),
+    )
+  if (after.review?.autoMergeEnabled === true)
+    return acceptAutoMergeFromReadback(
+      context.repository,
+      submission,
+      after.review.autoMergeEnabledAt ?? null,
+    )
+      ? "submitted"
+      : "manual"
   return "retry"
 }
 

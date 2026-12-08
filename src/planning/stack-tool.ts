@@ -25,6 +25,10 @@ import { feedbackResponses } from "../runner/pr-delivery/feedback-responses.ts"
 import { readReviewConversation } from "../runner/pr-delivery/github-review.ts"
 import { acknowledgePrFeedback } from "../runner/pr-delivery/review-watch.ts"
 import type { PrReviewActionLease } from "../runner/pr-delivery/review-watch.ts"
+import {
+  markAutoMergeStackSubmittedIn,
+  recordAutoMergeStackAttemptsIn,
+} from "../runner/pr-delivery/auto-merge-attention.ts"
 
 const targetSelection = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("whole") }),
@@ -112,6 +116,7 @@ export type StackMergeResult = {
   targetID: string
   selection: StackSelection
   status: "started" | "queued" | "merged"
+  submittedMembers: Array<{ number: number; head: string }>
   snapshot?: StackSnapshot
 }
 
@@ -511,6 +516,17 @@ export class StackControls {
             "The selected prefix predates destination tracking; select it again before merging.",
         }
       const selectedTrunk = watch.selectedTrunk
+      const automaticActionID = actionLease ? input.actionID : undefined
+      const submittedMembers = approved.filter(
+        (selected) =>
+          current.snapshot.members.find((member) => member.number === selected.number)?.state ===
+          "OPEN",
+      )
+      if (!submittedMembers.some((member) => member.number === pullRequestNumber))
+        return {
+          status: "unavailable",
+          reason: "The automatic merge target is not an open member of the selected prefix.",
+        }
       if (this.reconcileTaskPR) {
         const reconciliationIssue = await this.reconcileSelectedMergeMembers(
           target.repository,
@@ -546,7 +562,7 @@ export class StackControls {
           signal,
           beforeSubmit: () => {
             actionLease?.assertCurrent()
-            this.repository.atomic(() => {
+            this.repository.atomic((db) => {
               this.watches.claimMerge(
                 this.repository.projectDirectory,
                 target.id,
@@ -555,7 +571,22 @@ export class StackControls {
                   through: watch.selectedThrough,
                   trunk: selectedTrunk,
                   members: approved,
+                  ...(automaticActionID && { autoMergeActionID: automaticActionID }),
                 },
+                claimID,
+              )
+              if (automaticActionID)
+                recordAutoMergeStackAttemptsIn(
+                  db,
+                  this.repository.projectDirectory,
+                  target.repository!,
+                  automaticActionID,
+                  submittedMembers,
+                  Date.now(),
+                )
+              this.watches.beginMergeSubmission(
+                this.repository.projectDirectory,
+                target.id,
                 claimID,
               )
               // If acquiring the claim outlasted the review lease, roll it back before any CLI call.
@@ -568,7 +599,16 @@ export class StackControls {
         },
         this.command,
       )
-      actionLease?.assertCurrent()
+      if (automaticActionID)
+        this.repository.atomic((db) =>
+          markAutoMergeStackSubmittedIn(
+            db,
+            this.repository.projectDirectory,
+            target.repository!,
+            automaticActionID,
+            submittedMembers,
+          ),
+        )
       this.watches.finishMerge(
         this.repository.projectDirectory,
         target.id,
@@ -577,10 +617,12 @@ export class StackControls {
         null,
       )
       submitted = false
+      actionLease?.assertCurrent()
       const merge: StackMergeResult = {
         targetID: target.id,
         selection,
         status: "started",
+        submittedMembers: submittedMembers.map(({ number, head }) => ({ number, head })),
         ...(merged ? { snapshot: merged } : {}),
       }
       await this.reconcileSubmittedMerge(target.id, signal, actionLease)

@@ -124,11 +124,31 @@ const ReviewAttentionAction = z.strictObject({
   taskID: z.string().min(1),
   pullRequestNumber: z.int().positive(),
   pullRequestURL: z.string().url(),
-  kind: z.enum(["humanReviewReady", "mergeReady", "feedback", "reviewSetup", "checkFailed"]),
+  kind: z.enum([
+    "humanReviewReady",
+    "mergeReady",
+    "autoMergeCompleted",
+    "feedback",
+    "reviewSetup",
+    "checkFailed",
+  ]),
   brief: z.string().min(1),
 })
+const AutoMergeCompletionPage = z.strictObject({
+  items: z.array(
+    z.strictObject({
+      sequence: z.int().positive(),
+      action: ReviewAttentionAction,
+    }),
+  ),
+  nextCursor: z.int().nonnegative().nullable(),
+})
 const ReviewAttention = z.union([
-  z.strictObject({ ok: z.literal(true), actions: z.array(ReviewAttentionAction) }),
+  z.strictObject({
+    ok: z.literal(true),
+    actions: z.array(ReviewAttentionAction),
+    autoMergeCompletions: AutoMergeCompletionPage,
+  }),
   z.strictObject({ ok: z.literal(false), refusal: Refusal, message: z.string() }),
 ])
 export type SetupStatusView = z.infer<typeof SetupStatus>
@@ -283,7 +303,10 @@ export const Projects = Rpc.define({
     dismissSetup: { input: z.strictObject({ key: z.string().min(1) }), output: Outcome },
     resumeSetupNotice: { input: z.strictObject({ key: z.string().min(1) }), output: Outcome },
     reviewAttention: {
-      input: z.strictObject({ sessionID: z.string().min(1).max(200) }),
+      input: z.strictObject({
+        sessionID: z.string().min(1).max(200),
+        completionCursor: z.int().nonnegative().optional(),
+      }),
       output: ReviewAttention,
     },
     /** `value: null` clears the stored value, so the plugin option or built-in default applies. */

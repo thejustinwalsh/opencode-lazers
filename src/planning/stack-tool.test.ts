@@ -262,6 +262,250 @@ function remoteStackDiscovery(mergedThrough: number, top: number) {
   return JSON.stringify([JSON.parse(remoteStack(mergedThrough, top))])
 }
 
+function readyStackReviews(
+  repository: TaskRepository,
+  targets: readonly (readonly [string, string, number, string, string])[],
+  mergePolicy: "auto" | "manual",
+): { actionID: string; targetID: string } {
+  const top = targets[1]!
+  repository.atomic((db) => {
+    const update = db.query(
+      "UPDATE code_review_integration_targets SET merge_policy=? WHERE target_id=?",
+    )
+    const insertWatch = db.query(
+      "INSERT INTO runner_pr_review_watches(project_directory,target_id,snapshot) VALUES(?,?,?)",
+    )
+    const insertAction = db.query(
+      "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,due_at) VALUES(?,?,?,?,?)",
+    )
+    for (const [taskID, targetID, number, , digit] of targets.slice(0, 2)) {
+      const actionID = `stack-action-${number}`
+      const head = digit.repeat(40)
+      const base = number === 101 ? "main" : "feat/101"
+      const pullRequestURL = `https://github.com/acme/project/pull/${number}`
+      update.run(mergePolicy, targetID)
+      insertWatch.run(
+        "/project",
+        targetID,
+        JSON.stringify({
+          state: "mergeReady",
+          head,
+          base,
+          baseRevision: "a".repeat(40),
+          observedAt: 1,
+          openedAt: 1,
+          brief: "ready",
+          actionID,
+          actionKey: `ready-${number}`,
+          acknowledged: {},
+          items: {},
+          reviewers: [],
+          approvals: [],
+        }),
+      )
+      insertAction.run(
+        actionID,
+        "/project",
+        targetID,
+        JSON.stringify({
+          id: actionID,
+          projectDirectory: "/project",
+          targetID,
+          taskID,
+          head,
+          pullRequestNumber: number,
+          pullRequestURL,
+          kind: "mergeReady",
+          brief: "ready",
+        }),
+        1,
+      )
+    }
+  })
+  return { actionID: `stack-action-${top[2]}`, targetID: top[1] }
+}
+
+test("an automatic stack claim attributes every exact enrolled member and recovers its full landed prefix", async () => {
+  const { repository, targets } = stackControlFixture()
+  installPrDelivery(repository)
+  const [taskID, , topNumber] = targets[1]!
+  const owner = readyStackReviews(repository, targets, "auto")
+  const command: StackHostCommand = async (_directory, executable, args) => {
+    if (executable === "git")
+      return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
+    if (args.some((arg) => arg.includes("/stacks/102")))
+      return { code: 1, stdout: "", stderr: "HTTP 404" }
+    if (args.includes("stack") && args.includes("merge"))
+      return { code: 1, stdout: "", stderr: "connection lost after GitHub accepted the request" }
+    return {
+      code: 0,
+      stdout: args.some((arg) => arg.endsWith("/stacks"))
+        ? remoteStackDiscovery(0, 105)
+        : remoteStack(0, 105),
+      stderr: "",
+    }
+  }
+  const controls = new StackControls(
+    repository,
+    "project",
+    "/project",
+    command,
+    undefined,
+    undefined,
+    undefined,
+    createStackReviewGate(repository, "/project"),
+  )
+  const watches = new StackWatchStore(repository)
+  expect(
+    (
+      await controls.call(
+        { action: "select", taskID, selection: { kind: "prefix", through: topNumber } },
+        { sessionID: "auto" },
+      )
+    ).status,
+  ).toBe("selected")
+  const lease = { signal: new AbortController().signal, assertCurrent() {} }
+  const result = await controls.call(
+    {
+      action: "merge",
+      taskID,
+      mergeMethod: "merge",
+      authorized: true,
+      actionID: owner.actionID,
+    },
+    { sessionID: "runtime-review-watch", reviewActionLease: lease },
+  )
+  expect(result).toMatchObject({
+    status: "unavailable",
+    reason: "connection lost after GitHub accepted the request",
+  })
+  expect(watches.readMergeClaim("/project", owner.targetID)).toMatchObject({
+    state: "pending",
+    autoMergeActionID: owner.actionID,
+  })
+  expect(
+    repository.read((db) =>
+      db
+        .query<
+          { pull_request_number: number; submission_state: string; operation_action_id: string },
+          [string, string]
+        >(
+          `SELECT pull_request_number,submission_state,operation_action_id
+           FROM runner_pr_auto_merge_submissions
+           WHERE project_directory=? AND operation_action_id=? ORDER BY pull_request_number`,
+        )
+        .all("/project", owner.actionID),
+    ),
+  ).toEqual([
+    {
+      pull_request_number: 101,
+      submission_state: "attempted",
+      operation_action_id: owner.actionID,
+    },
+    {
+      pull_request_number: 102,
+      submission_state: "attempted",
+      operation_action_id: owner.actionID,
+    },
+  ])
+  const landedAt = "2026-12-08T15:00:00Z"
+  expect(
+    watches.resolveSubmittedMerge("/project", owner.targetID, [
+      {
+        repository: "github.com/acme/project",
+        number: 101,
+        url: "https://github.com/acme/project/pull/101",
+        state: "MERGED",
+        draft: false,
+        branch: "feat/101",
+        base: "main",
+        head: "1".repeat(40),
+        mergedAt: landedAt,
+        mergeCommit: "a".repeat(40),
+      },
+      {
+        repository: "github.com/acme/project",
+        number: 102,
+        url: "https://github.com/acme/project/pull/102",
+        state: "MERGED",
+        draft: false,
+        branch: "feat/102",
+        base: "feat/101",
+        head: "2".repeat(40),
+        mergedAt: landedAt,
+        mergeCommit: "b".repeat(40),
+      },
+    ]),
+  ).toBe(true)
+  const completions = repository.read((db) =>
+    db
+      .query<{ action_json: string }, [string]>(
+        `SELECT action_json FROM runner_pr_auto_merge_completions
+         WHERE project_directory=? ORDER BY sequence`,
+      )
+      .all("/project")
+      .map((row) => JSON.parse(row.action_json) as { pullRequestNumber: number }),
+  )
+  expect(completions.map(({ pullRequestNumber }) => pullRequestNumber)).toEqual([101, 102])
+})
+
+test("a successful manual stack route does not create automatic-merge attribution", async () => {
+  const { repository, targets } = stackControlFixture()
+  installPrDelivery(repository)
+  const [taskID, , topNumber] = targets[1]!
+  const owner = readyStackReviews(repository, targets, "manual")
+  const command: StackHostCommand = async (_directory, executable, args) => {
+    if (executable === "git")
+      return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
+    if (args.some((arg) => arg.includes("/stacks/102")))
+      return { code: 1, stdout: "", stderr: "HTTP 404" }
+    return {
+      code: 0,
+      stdout: args.some((arg) => arg.endsWith("/stacks"))
+        ? remoteStackDiscovery(0, 105)
+        : remoteStack(0, 105),
+      stderr: "",
+    }
+  }
+  const controls = new StackControls(
+    repository,
+    "project",
+    "/project",
+    command,
+    undefined,
+    undefined,
+    undefined,
+    createStackReviewGate(repository, "/project"),
+  )
+  expect(
+    (
+      await controls.call(
+        { action: "select", taskID, selection: { kind: "prefix", through: topNumber } },
+        { sessionID: "architect" },
+      )
+    ).status,
+  ).toBe("selected")
+  expect(
+    (
+      await controls.call(
+        { action: "merge", taskID, mergeMethod: "merge", authorized: true },
+        { sessionID: "architect" },
+      )
+    ).status,
+  ).toBe("merge-requested")
+  expect(new StackWatchStore(repository).readMergeClaim("/project", owner.targetID)).toMatchObject({
+    autoMergeActionID: null,
+    state: "submitted",
+  })
+  expect(
+    repository.read((db) =>
+      db
+        .query("SELECT 1 FROM runner_pr_auto_merge_submissions WHERE project_directory=?")
+        .get("/project"),
+    ),
+  ).toBeFalsy()
+})
+
 afterEach(() => {
   for (const repository of integrationRepositories.splice(0)) repository.close()
   for (const path of integrationPaths.splice(0)) rmSync(path, { recursive: true, force: true })

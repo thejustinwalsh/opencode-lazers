@@ -15,6 +15,14 @@ const AttentionState = Schema.Struct({
       sessionID: Schema.String,
     }),
   ),
+  completionCursors: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        key: Schema.String,
+        sequence: Schema.Number,
+      }),
+    ),
+  ),
 })
 export type ReviewAttentionAction = Extract<ReviewAttentionView, { ok: true }>["actions"][number]
 
@@ -23,10 +31,15 @@ export function reviewAttentionNotice(action: ReviewAttentionAction) {
     title:
       action.kind === "mergeReady"
         ? `PR #${action.pullRequestNumber} ready to merge`
-        : action.kind === "humanReviewReady"
-          ? `PR #${action.pullRequestNumber} ready for human review`
-          : `PR #${action.pullRequestNumber} needs attention`,
-    description: `${action.brief} Open the task to inspect the current GitHub state.`,
+        : action.kind === "autoMergeCompleted"
+          ? `PR #${action.pullRequestNumber} merged automatically`
+          : action.kind === "humanReviewReady"
+            ? `PR #${action.pullRequestNumber} ready for human review`
+            : `PR #${action.pullRequestNumber} needs attention`,
+    description:
+      action.kind === "autoMergeCompleted"
+        ? `${action.brief} Open the task to inspect the completed merge.`
+        : `${action.brief} Open the task to inspect the current GitHub state.`,
   }
 }
 
@@ -52,8 +65,13 @@ export async function notifyReviewAttention(
 export function registerReviewAttention(ctx: Ctx): void {
   const state = ctx.storage.store("review-attention", {
     schema: AttentionState,
-    initial: { raised: [], locations: [] },
+    initial: { raised: [], locations: [], completionCursors: [] },
   })
+  type PollState = {
+    raised: Set<string>
+    remembered: Map<string, { server: string; directory: string; sessionID: string }>
+    completionCursors: Map<string, number>
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   let polling = false
   const locations = () => {
@@ -85,48 +103,97 @@ export function registerReviewAttention(ctx: Ctx): void {
     }
     return result
   }
+  const persist = ({ raised, remembered, completionCursors }: PollState) =>
+    state.update((draft) => {
+      draft.raised = [...raised].slice(-2_000)
+      draft.locations = [...remembered.values()].slice(-64)
+      draft.completionCursors = [...completionCursors].map(([key, sequence]) => ({
+        key,
+        sequence,
+      }))
+    })
+  const notifyActions = async (
+    actions: ReviewAttentionAction[],
+    candidate: AttentionSession & { directory: string },
+    pollState: PollState,
+  ) => {
+    for (const action of actions) {
+      if (pollState.raised.has(action.id)) continue
+      await notifyReviewAttention(ctx, action, candidate)
+      pollState.raised.add(action.id)
+      persist(pollState)
+    }
+  }
+  const notifyCompletions = async (
+    page: Extract<ReviewAttentionView, { ok: true }>["autoMergeCompletions"],
+    candidate: AttentionSession & { directory: string },
+    key: string,
+    pollState: PollState,
+  ) => {
+    for (const item of page.items) {
+      if (!pollState.raised.has(item.action.id)) {
+        await notifyReviewAttention(ctx, item.action, candidate)
+        pollState.raised.add(item.action.id)
+      }
+      pollState.completionCursors.set(key, item.sequence)
+      persist(pollState)
+    }
+    const cursor = pollState.completionCursors.get(key) ?? 0
+    if (page.nextCursor !== null && page.nextCursor > cursor) {
+      pollState.completionCursors.set(key, page.nextCursor)
+      persist(pollState)
+    }
+  }
+  const pollLocation = async (
+    candidate: AttentionSession & { directory: string },
+    pollState: PollState,
+  ) => {
+    try {
+      const server = ctx.servers.get(candidate.server)
+      if (!server) return
+      const key = `${candidate.server}\n${candidate.directory}`
+      const result = await server.client.rpc(Projects).reviewAttention(
+        {
+          sessionID: candidate.sessionID,
+          completionCursor: pollState.completionCursors.get(key) ?? 0,
+        },
+        {
+          location: { directory: candidate.directory },
+          signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(5_000)]),
+        },
+      )
+      pollState.remembered.set(key, candidate)
+      if (!result.ok) return
+      await notifyActions(result.actions, candidate, pollState)
+      await notifyCompletions(result.autoMergeCompletions, candidate, key, pollState)
+    } catch {
+      if (ctx.signal.aborted) return
+    }
+  }
+  const pollLocations = async () => {
+    const candidates = locations()
+    if (!state.value || !candidates.length) return
+    const pollState: PollState = {
+      raised: new Set(state.value.raised),
+      completionCursors: new Map(
+        (state.value.completionCursors ?? []).map(({ key, sequence }) => [key, sequence]),
+      ),
+      remembered: new Map(
+        state.value.locations.map((location) => [
+          `${location.server}\n${location.directory}`,
+          location,
+        ]),
+      ),
+    }
+    for (const candidate of candidates) await pollLocation(candidate, pollState)
+    persist(pollState)
+  }
   const poll = async () => {
     if (polling || ctx.signal.aborted) return
     clearTimeout(timer)
     polling = true
     try {
-      const candidates = locations()
-      if (state.value && candidates.length) {
-        const raised = new Set(state.value.raised)
-        const remembered = new Map(
-          state.value.locations.map((location) => [
-            `${location.server}\n${location.directory}`,
-            location,
-          ]),
-        )
-        for (const candidate of candidates) {
-          try {
-            const server = ctx.servers.get(candidate.server)
-            if (!server) continue
-            const result = await server.client.rpc(Projects).reviewAttention(
-              { sessionID: candidate.sessionID },
-              {
-                location: { directory: candidate.directory },
-                signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(5_000)]),
-              },
-            )
-            const key = `${candidate.server}\n${candidate.directory}`
-            remembered.set(key, candidate)
-            if (!result.ok) continue
-            for (const action of result.actions) {
-              if (raised.has(action.id)) continue
-              await notifyReviewAttention(ctx, action, candidate)
-              raised.add(action.id)
-            }
-          } catch {
-            if (ctx.signal.aborted) return
-          }
-        }
-        state.update((draft) => {
-          draft.raised = [...raised].slice(-2_000)
-          draft.locations = [...remembered.values()].slice(-64)
-        })
-      }
+      await pollLocations()
     } finally {
       polling = false
       if (!ctx.signal.aborted) timer = setTimeout(() => void poll(), POLL_MS)

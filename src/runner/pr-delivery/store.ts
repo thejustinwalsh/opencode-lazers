@@ -8,6 +8,11 @@ import { schemaModules } from "../../database-schema.ts"
 import type { TaskRepository } from "../../storage.ts"
 import { prDeliveryTransition, type PrDeliveryState } from "./machine.ts"
 import { readSelectedStackForTargetIn } from "../stack-watch/store.ts"
+import {
+  cancelAutoMergeSubmissionIn,
+  confirmAutoMergeIn,
+  installAutoMergeAttentionSchema,
+} from "./auto-merge-attention.ts"
 
 const MAX_STACK_MEMBERS = 100
 
@@ -474,6 +479,37 @@ function verifiedMergeIn(db: Database, row: PrDeliveryRow, observation: PrDelive
   )
 }
 
+function observeAutoMergeAttentionIn(
+  db: Database,
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+  verifiedMergedContainment: boolean,
+  now: number,
+): void {
+  if (
+    observation.state === "OPEN" &&
+    observation.review?.complete &&
+    observation.review.head === observation.head &&
+    observation.review.autoMergeEnabled === false
+  )
+    cancelAutoMergeSubmissionIn(db, row.projectDirectory, row.targetID, observation.head)
+  if (!verifiedMergedContainment) return
+  confirmAutoMergeIn(
+    db,
+    {
+      projectDirectory: row.projectDirectory,
+      targetID: row.targetID,
+      repository: observation.repository,
+      pullRequestNumber: observation.pullRequestNumber,
+      pullRequestURL: observation.pullRequestURL ?? row.pullRequestURL,
+      head: observation.head,
+      mergedAt: observation.mergedAt,
+      mergeCommit: observation.mergeCommit ?? null,
+    },
+    now,
+  )
+}
+
 function unverifiedMergeReason(row: PrDeliveryRow, observation: PrDeliveryObservation) {
   if (observation.containment?.status === "checked" && !observation.containment.contained)
     return "Merged pull request is not contained by the authorized destination"
@@ -791,6 +827,7 @@ export function installPrDeliverySchema(db: Database): void {
       UPDATE runner_pr_check_workspaces SET next_cleanup_at=0,check_pid=0 WHERE next_cleanup_at IS NULL`)
   }
   db.exec(reviewDDL)
+  installAutoMergeAttentionSchema(db)
   db.exec(`INSERT OR IGNORE INTO runner_pr_check_decisions(project_directory,target_id,action_id,action_json)
     SELECT project_directory,target_id,id,action_json FROM runner_pr_review_actions
     WHERE json_extract(action_json,'$.kind')='checkFailed'`)
@@ -1053,6 +1090,7 @@ export class PrDeliveryStore {
       const headMatchesDelivery = sameReviewedHead || publicationRecovery
       const canSyncBase = stackInfo.validBase && headMatchesDelivery && !identityError
       const verifiedMergedContainment = verifiedMergeIn(db, row, observation)
+      observeAutoMergeAttentionIn(db, row, observation, verifiedMergedContainment, now)
       let actionable =
         identityError ??
         observation.rewriteFailure?.reason ??
