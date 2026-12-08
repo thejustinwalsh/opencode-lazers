@@ -62,7 +62,7 @@ export function createReviewAttentionPoller<Action extends ReviewAttentionAction
   const timerDriver = options.timers ?? timers
   const intervalMs = options.intervalMs ?? POLL_MS
   const stopped = new AbortController()
-  const seen = new Set(options.readSeen() ?? [])
+  let seen = new Set<string>()
   let current: ReviewAttentionCandidate[] = []
   let timer: unknown
   let running = false
@@ -75,9 +75,6 @@ export function createReviewAttentionPoller<Action extends ReviewAttentionAction
     if (timer === undefined) return
     timerDriver.clearTimeout(timer)
     timer = undefined
-  }
-  const refreshSeen = () => {
-    for (const id of options.readSeen() ?? []) seen.add(id)
   }
   const persistSeen = () => {
     const next = [...seen].slice(-MAX_SEEN_ACTIONS)
@@ -119,7 +116,7 @@ export function createReviewAttentionPoller<Action extends ReviewAttentionAction
     if (!signal.aborted) await notifyActions(actions, candidate, signal)
   }
   const poll = async (candidates: readonly ReviewAttentionCandidate[], signal: AbortSignal) => {
-    refreshSeen()
+    seen = new Set(options.readSeen() ?? [])
     for (const candidate of candidates) {
       if (signal.aborted) return
       await pollCandidate(candidate, signal)
