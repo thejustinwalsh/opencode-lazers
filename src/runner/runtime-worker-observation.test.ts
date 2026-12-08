@@ -683,14 +683,26 @@ test("a recorded tool call is progress: the window restarts from the newest prog
   const { f, clock, interrupts, attempt } = await stallFixture(60_000)
   clock.now += 50_000
   await f.runtime.tick()
-  f.runtime.progress.recordToolBefore({
-    agent: "lazers-implementor",
-    sessionID: attempt.session_id,
-    callID: "call-progress",
-    messageID: "msg-progress",
-    tool: "shell",
-  })
-  const recordedAt = Date.now()
+  const assignment = f.runtime.progress.assignmentForSession(attempt.session_id)!
+  const realDateNow = Date.now
+  try {
+    Date.now = () => clock.now
+    f.runtime.progress.recordToolHook({
+      agent: assignment.agentID,
+      sessionID: attempt.session_id,
+      callID: "call-progress",
+      messageID: "msg-progress",
+      tool: "shell",
+      status: "completed",
+    })
+  } finally {
+    Date.now = realDateNow
+  }
+  const progress = f.store
+    .progressFacts([attempt.id])
+    .find((row) => row.call_id === "call-progress")
+  expect(progress).toMatchObject({ source: "tool-hook", kind: "tool" })
+  const recordedAt = progress!.at
   clock.now = recordedAt + 59_000
   await f.runtime.tick()
   expect(interrupts).toEqual([])
