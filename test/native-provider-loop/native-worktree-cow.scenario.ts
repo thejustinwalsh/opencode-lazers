@@ -379,19 +379,6 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
         await chmod(hook, 0o755)
         return hook
       }
-      const referenceHookLog = join(fixture.state, "reference-transaction-hook.log")
-      const installReferenceTransactionHook = async () => {
-        const hook = (
-          await $`git -C ${root} rev-parse --path-format=absolute --git-path hooks/reference-transaction`.text()
-        ).trim()
-        await mkdir(dirname(hook), { recursive: true })
-        await writeFile(
-          hook,
-          `#!/bin/sh\nset -eu\nprintf '%s\\n' "$PWD" >> ${shellQuote(referenceHookLog)}\n`,
-        )
-        await chmod(hook, 0o755)
-        return hook
-      }
       for (const name of ["post-checkout", "post-index-change"]) {
         const hook = await installSelfRemovingHook(name)
         const unsafe = await nativeCreate(`unsafe-${name}`)
@@ -406,7 +393,16 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
         expect(await Bun.file(hook).exists()).toBe(false)
       }
 
-      const referenceHook = await installReferenceTransactionHook()
+      const referenceHookLog = join(fixture.state, "reference-transaction-hook.log")
+      const referenceHook = (
+        await $`git -C ${root} rev-parse --path-format=absolute --git-path hooks/reference-transaction`.text()
+      ).trim()
+      await mkdir(dirname(referenceHook), { recursive: true })
+      await writeFile(
+        referenceHook,
+        `#!/bin/sh\nset -eu\nprintf '%s\\n' "$PWD" >> ${shellQuote(referenceHookLog)}\n`,
+      )
+      await chmod(referenceHook, 0o755)
       const unsafeReference = await nativeCreate("unsafe-reference-transaction")
       const referenceHookDirectories = (await readFile(referenceHookLog, "utf8")).trim().split("\n")
       expect(referenceHookDirectories).toContain(root)
@@ -421,20 +417,6 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
       })
 
       await client.project.update({ projectID: project.id, commands: { start: "" } })
-      await installSelfRemovingHook("post-index-change")
-      const unsafeTask = await host.worktree({
-        directory: join(worktreeRoot, "unsafe-task"),
-        base: requestedRef,
-      })
-      expect(await readFile(join(unsafeTask, "checkout-hook-ran"), "utf8")).toBe("hook")
-      expect(await Bun.file(join(unsafeTask, "build/deps/value")).exists()).toBe(false)
-      await unlink(join(unsafeTask, "checkout-hook-ran"))
-      await client.worktree.remove({
-        projectID: project.id,
-        directory: unsafeTask,
-        force: false,
-      })
-
       await writeFile(referenceHookLog, "")
       const unsafeReferenceTask = await host.worktree({
         directory: join(worktreeRoot, "unsafe-reference-task"),
@@ -450,6 +432,21 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
         force: false,
       })
       await unlink(referenceHook)
+
+      // Test the self-removing hook independently of the persistent reference hook.
+      await installSelfRemovingHook("post-index-change")
+      const unsafeTask = await host.worktree({
+        directory: join(worktreeRoot, "unsafe-task"),
+        base: requestedRef,
+      })
+      expect(await readFile(join(unsafeTask, "checkout-hook-ran"), "utf8")).toBe("hook")
+      expect(await Bun.file(join(unsafeTask, "build/deps/value")).exists()).toBe(false)
+      await unlink(join(unsafeTask, "checkout-hook-ran"))
+      await client.worktree.remove({
+        projectID: project.id,
+        directory: unsafeTask,
+        force: false,
+      })
 
       await linkedCheckoutWriter(
         root,
