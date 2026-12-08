@@ -66,6 +66,8 @@ export type StreamContext = {
   projectDirectory: string
   /** Present only for the explicit server-client operator stream method. */
   operatorScope?: OperatorScope
+  /** Recheck a pending admission before a delayed source write. */
+  assertOpenCurrent?(): void
   /** Every OpenCode project id known to share a project with `id`; always includes `id`. */
   projectIds(id: string): string[]
   /** Rejects unless the caller's session may read this project. */

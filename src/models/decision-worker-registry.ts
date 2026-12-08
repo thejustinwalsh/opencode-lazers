@@ -158,8 +158,14 @@ export function acquireDecisionWorker(
       }
     },
     openView(projectDirectory, request) {
-      current.owner.touch(projectDirectory)
-      return current.views.open(projectDirectory, request)
+      const viewID = current.views.open(projectDirectory, request)
+      try {
+        current.owner.touch(projectDirectory)
+      } catch (error) {
+        current.views.release(viewID)
+        throw error
+      }
+      return viewID
     },
     ensureCandidates(projectDirectory) {
       current.candidates.ensure(projectDirectory)

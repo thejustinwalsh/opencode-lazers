@@ -1522,6 +1522,16 @@ export class RunnerStore {
         if (previousGeneration < 34) backfillReviewedParentRefs(db)
       },
     )
+    if (
+      !repository.read((db) =>
+        db
+          .query(
+            "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='cleanup_revision_runner_commit_handoffs_INSERT'",
+          )
+          .get(),
+      )
+    )
+      repository.atomic((db) => ensureCleanupRevisions(db, ["runner_commit_handoffs"]))
     installPrioritySchema(repository)
     // Not generation-gated: existing databases lack these and large tables build off-thread.
     // The build starts after the outer commit. A synchronous failure surfaces where the activation

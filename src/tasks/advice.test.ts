@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -301,32 +302,75 @@ test("concurrent writers serialize expected-revision compare-and-append", async 
   const script = `
     import { TaskRepository } from ${JSON.stringify(storageModule)};
     import { recordTaskAdvice } from ${JSON.stringify(adviceModule)};
+    import { guardedWrite } from ${JSON.stringify(new URL("./observed-revisions.ts", import.meta.url).href)};
     const [path, taskID, requestID, finding] = process.argv.slice(1);
-    const repository = new TaskRepository(path, "/project");
-    const receipt = recordTaskAdvice(repository, {
-      taskID, specRevision: 1, requestID, expectedRevision: 0,
-      findings: [finding], implementationAdvice: ["Commit only against the expected advice revision."], references: []
-    }, { sessionID: requestID, agent: "architect" });
+    const repository = new TaskRepository(path, "/project", { deferSchemaInstallation: true });
+    let signalled = false;
+    const receipt = await repository.retryBusy(() => {
+      try {
+        return guardedWrite(
+          repository,
+          { sessionID: requestID, taskID, kind: "advice", recordKey: "advice" },
+          (expectedRevision) => recordTaskAdvice(repository, {
+            taskID, specRevision: 1, requestID, expectedRevision,
+            findings: [finding], implementationAdvice: ["Commit only against the expected advice revision."], references: []
+          }, { sessionID: requestID, agent: "architect" })
+        );
+      } catch (error) {
+        if (!signalled && error.code === "SQLITE_BUSY") {
+          signalled = true;
+          process.send("busy");
+        }
+        throw error;
+      }
+    });
     console.log(JSON.stringify(receipt));
     repository.close();
   `
-  const processes = ["concurrent-advice-a", "concurrent-advice-b"].map((requestID) =>
-    Bun.spawn([process.execPath, "-e", script, path, task.id, requestID, requestID], {
+  const lock = new Database(path, { strict: true })
+  lock.exec("BEGIN IMMEDIATE")
+  const contenders = ["concurrent-advice-a", "concurrent-advice-b"].map((requestID) => {
+    const busy = Promise.withResolvers<void>()
+    const child = Bun.spawn([process.execPath, "-e", script, path, task.id, requestID, requestID], {
       stdout: "pipe",
       stderr: "pipe",
-    }),
-  )
-  const receipts = await Promise.all(
-    processes.map(async (process) => {
-      const [output, error, status] = await Promise.all([
-        new Response(process.stdout).text(),
-        new Response(process.stderr).text(),
-        process.exited,
-      ])
-      expect(status, error).toBe(0)
-      return JSON.parse(output.trim()) as { status: string }
-    }),
-  )
+      timeout: 15_000,
+      ipc(message: unknown) {
+        if (message === "busy") busy.resolve()
+      },
+    })
+    return { child, busy: busy.promise }
+  })
+  const results = contenders.map(async ({ child }) => {
+    const [output, error, status] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    expect(status, error).toBe(0)
+    return JSON.parse(output.trim()) as { status: string }
+  })
+  const collected = Promise.all(results)
+  let receipts: { status: string }[]
+  try {
+    // Observe contention inside both guarded writes, not just child startup under the lock.
+    await Promise.race([
+      Promise.all(contenders.map(({ busy }) => busy)),
+      collected.then(() => {
+        throw new Error("Advice writers exited without both reporting SQLite contention")
+      }),
+    ])
+    lock.exec("COMMIT")
+    receipts = await collected
+  } finally {
+    try {
+      lock.exec("ROLLBACK")
+    } catch {
+      // The transaction was committed above, or already closed.
+    }
+    lock.close()
+    await Promise.allSettled(results)
+  }
   expect(receipts.map((receipt) => receipt.status).sort()).toEqual(["conflict", "recorded"])
   expect(taskAdviceSnapshot(repository, task.id)?.history).toHaveLength(1)
 })
