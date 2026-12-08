@@ -1,7 +1,5 @@
 # User controls
 
-Use these controls in the published v0.1.0 release.
-
 ## Architect
 
 Select **Architect** from OpenCode Desktop's agent list. Describe the feature or change you want. Architect plans the work and requests runtime dispatch when the plan has enough detail.
