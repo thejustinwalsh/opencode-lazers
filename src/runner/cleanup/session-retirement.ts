@@ -5,8 +5,9 @@ import type { TaskRuntime } from "../runtime.ts"
 import { WORKTREE_CLEANUP_FALLBACK_MS, errorText } from "../runtime-helpers.ts"
 import { attemptWorkerAgent } from "../worker-agent.ts"
 
-const terminal = "('accepted','failed','cancelled')"
-const eligible = `p.state='integrated' AND a.state IN ${terminal}`
+const retiredAttempt =
+  "a.state IN ('accepted','failed','exhausted','cancelled') AND a.session_id NOT GLOB 'lazers-takeover:*'"
+const eligible = `p.state='integrated' AND ${retiredAttempt}`
 
 export function installSessionRetirement(repository: TaskRepository) {
   const module = schemaModules["worker-session-retirement"]
@@ -20,7 +21,7 @@ export function installSessionRetirement(repository: TaskRepository) {
       CREATE TRIGGER runner_session_retire_on_integration AFTER UPDATE OF state ON runner_plans
       WHEN NEW.state='integrated' AND OLD.state<>NEW.state BEGIN
         INSERT OR IGNORE INTO runner_session_retirements(attempt_id,project_directory)
-        SELECT id,NEW.project_directory FROM runner_attempts WHERE plan_id=NEW.id AND state IN ${terminal};
+        SELECT a.id,NEW.project_directory FROM runner_attempts a WHERE a.plan_id=NEW.id AND ${retiredAttempt};
       END;
       INSERT INTO runner_session_retirements(attempt_id,project_directory)
       SELECT a.id,p.project_directory FROM runner_plans p JOIN runner_attempts a ON a.plan_id=p.id WHERE ${eligible};

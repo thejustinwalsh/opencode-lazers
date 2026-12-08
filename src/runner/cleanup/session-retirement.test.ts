@@ -27,6 +27,7 @@ test("an upgraded integrated plan archives its idle worker after the checkout is
     )
     db.query("UPDATE runner_plans SET state='integrated' WHERE id=?").run(plan)
     db.query("UPDATE runner_attempts SET state='failed' WHERE id=?").run(held.id)
+    db.query("UPDATE runner_attempts SET state='exhausted' WHERE id=?").run(ready.id)
     db.query(
       "UPDATE runner_task_phases SET phase='available',session_id=NULL,operation_id=NULL WHERE plan_id=?",
     ).run(plan)
