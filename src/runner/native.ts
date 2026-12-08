@@ -54,7 +54,10 @@ import {
   nativeWorkerIdentityMatches,
   projectCanonicalDirectory,
 } from "./cleanup/native-project.ts"
-import { observeNativeWorktreeActivity } from "./cleanup/native-worktree-activity.ts"
+import {
+  daemonShellsInWorkspace,
+  observeNativeWorktreeActivity,
+} from "./cleanup/native-worktree-activity.ts"
 import { sameCanonicalProjectDirectory } from "./cleanup/canonical-ownership.ts"
 import { nativeShellWorkingDirectories } from "./cleanup/native-shell-directories.ts"
 import { stockShellWorkingDirectories } from "./cleanup/stock-shell-directories.ts"
@@ -1555,6 +1558,13 @@ export function nativeHost(
       await runNative(client, () => assertNativeProcess(ctx, client, dependencies))
       await runNative(client, async () => {
         const read = () => client.session.get({ sessionID: Session.ID.make(input.sessionID) })
+        if (input.stillRetired) {
+          const session = await read().catch((error: unknown) => {
+            if (isMissingNativeSession(error, input.sessionID)) return null
+            throw error
+          })
+          if (!session || session.time.archived !== undefined) return
+        }
         const observe = async () => {
           const session = await read()
           const projectMatches = await nativeProjectMatches(
@@ -1563,10 +1573,13 @@ export function nativeHost(
             input.projectID,
             session.projectID,
           )
-          const [active, inventory] = await Promise.all([
+          const [active, inventory, daemonShells] = await Promise.all([
             activeSessionLineage(client, input.sessionID, input.workspace),
             workerObservation(client, input.sessionID, input.workspace),
+            input.stillRetired ? daemonShellsInWorkspace(client, input.workspace) : [],
           ])
+          if (daemonShells.length)
+            throw new Error("Native daemon shell is running in the worker workspace")
           const after = await read()
           if (
             !nativeWorkerIdentityMatches(session, input, after, projectMatches) ||
@@ -1578,8 +1591,11 @@ export function nativeHost(
           return session
         }
         const before = await observe()
-        if (before.time.archived === undefined)
+        if (before.time.archived === undefined) {
+          if (input.stillRetired && !input.stillRetired())
+            throw new Error("Worker has a current task assignment")
           await client.session.update({ sessionID: input.sessionID, archived: true })
+        }
         const after = await observe()
         if (
           after.time.archived === undefined ||

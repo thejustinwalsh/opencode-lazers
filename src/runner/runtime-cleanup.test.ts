@@ -1031,6 +1031,7 @@ test.each([false, true])(
         workspace: attempt.workspace,
         sessionID: attempt.session_id,
       })
+      if (input.stillRetired && worker.archived) return
       retired.push(input.sessionID)
       worker.archived = true
     }

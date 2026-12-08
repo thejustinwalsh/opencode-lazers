@@ -78,6 +78,7 @@ import { RetainedRepairPreparation } from "./retained-repair-preparation.ts"
 import { RetainedVerificationPreparation } from "./retained-verification-preparation.ts"
 import { RetainedRepairRecords } from "./retained-repair-records.ts"
 import { AdoptionExecution } from "./adoption-execution.ts"
+import { retireNextWorkerSession } from "./cleanup/session-retirement.ts"
 import { WorktreeCleanup } from "./worktree-cleanup.ts"
 import { OutcomeDelivery } from "./outcome-delivery.ts"
 import { RecoveryBundles } from "./recovery-bundle.ts"
@@ -2127,6 +2128,8 @@ export class TaskRuntime {
         this.worktreeCleanup.retireFinishedCheckout(fence),
       )
       if (checkoutCleanupDelay !== undefined) this.wakeScheduler?.(checkoutCleanupDelay)
+      const retirementDelay = await retireNextWorkerSession(this, fence, this.now())
+      if (retirementDelay !== undefined) this.wakeScheduler?.(retirementDelay)
       // Stale failed or held work is handed to an Architect as one bundle, then delivered below.
       await sectionAsync("tick:recoveryBundle", async () => {
         // Each step stands alone: one that fails is recorded and the rest still run.

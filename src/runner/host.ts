@@ -241,6 +241,7 @@ export interface RunnerHost {
   waitForSession?(sessionID: string): Promise<void>
   /** Retire an already integrated worker after observing its current native inventory. */
   retireIntegratedWorker?(input: {
+    stillRetired?(): boolean
     projectID: string
     attemptID: string
     agentID: WorkerAgent
