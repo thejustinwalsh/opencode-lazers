@@ -14,6 +14,8 @@ Open **Tasks** from the session panel menu, or run `/lz-tasks`. Choose **This se
 
 The list is flat and ordered by priority; a task's priority number is in its details. Use the chevron to expand a task's dependencies in place. The glyph at the end of a row is its state: an outlined check is accepted, and the filled green check is integrated. **All** lists open work first, then accepted, integrated, failed and cancelled tasks.
 
+On a collapsed row with an attached GitHub PR, its icon appears beside the task-state glyph. Hover to see the PR number and status—**Merged**, **Closed**, **Checks failed**, **Draft**, **Ready to merge**, **Open**, or **Attached**—or click to open that PR in the system browser without expanding the row.
+
 Select a task to review its objective, done-when checklist, dependencies, worker activity, checks, and result below the divider. Changing the filter keeps the selection. The panel offers **Start** only when a plan can start under the runtime's rules.
 
 ## Radar and Trajectory
