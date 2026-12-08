@@ -174,6 +174,46 @@ function mergeClaimIn(
   }
 }
 
+function landedStackMemberMatches(
+  saved: SelectedStackMember,
+  trunk: string,
+  byNumber: ReadonlyMap<number, PullRequestSnapshot>,
+): boolean {
+  const actual = byNumber.get(saved.number)
+  if (
+    !actual ||
+    actual.state !== "MERGED" ||
+    !actual.mergedAt ||
+    actual.branch !== saved.branch ||
+    actual.head !== saved.head ||
+    !saved.base
+  )
+    return false
+  if (actual.base === saved.base) return true
+  if (actual.base !== trunk || saved.predecessor === null || saved.predecessor === undefined)
+    return false
+  const predecessor = byNumber.get(saved.predecessor)
+  return predecessor?.state === "MERGED" && Boolean(predecessor.mergedAt)
+}
+
+function exactLandedStackChain(
+  claim: StackMergeClaim,
+  observations: readonly PullRequestSnapshot[],
+): boolean {
+  const trunk = claim.trunk
+  if (!trunk || observations.length !== claim.members.length) return false
+  const byNumber = new Map(observations.map((observation) => [observation.number, observation]))
+  const authorizedChain = claim.members.every((saved, index) => {
+    const predecessor = index === 0 ? null : claim.members[index - 1]?.number
+    const expectedBase = index === 0 ? trunk : claim.members[index - 1]?.branch
+    return saved.predecessor === predecessor && saved.base === expectedBase
+  })
+  return (
+    authorizedChain &&
+    claim.members.every((saved) => landedStackMemberMatches(saved, trunk, byNumber))
+  )
+}
+
 function watchForClaimTarget(db: Database, projectDirectory: string, targetID: string) {
   const claim = db
     .query<{ repository: string; stackNumber: number }, [string, string]>(
@@ -885,35 +925,8 @@ export class StackWatchStore {
       const claim = mergeClaimIn(db, projectDirectory, watch.repository, watch.stackNumber)
       if (!claim || claim.state === "hold") return false
       if (claim.autoMergeActionID && claim.state === "claimed") return false
-      if (!claim.trunk || observations.length !== claim.members.length) return false
-      const byNumber = new Map(observations.map((observation) => [observation.number, observation]))
-      const authorizedChain = claim.members.every((saved, index) => {
-        const predecessor = index === 0 ? null : claim.members[index - 1]?.number
-        const expectedBase = index === 0 ? claim.trunk : claim.members[index - 1]?.branch
-        return saved.predecessor === predecessor && saved.base === expectedBase
-      })
-      if (!authorizedChain) return false
-      const landed =
-        claim.members.every((saved) => {
-          const actual = byNumber.get(saved.number)
-          if (!actual || actual.state !== "MERGED" || !actual.mergedAt) return false
-          if (actual.branch !== saved.branch || actual.head !== saved.head) return false
-          if (!saved.base) return false
-          if (actual.base === saved.base) return true
-          return (
-            actual.base === claim.trunk &&
-            saved.predecessor !== null &&
-            saved.predecessor !== undefined &&
-            byNumber.get(saved.predecessor)?.state === "MERGED" &&
-            Boolean(byNumber.get(saved.predecessor)?.mergedAt)
-          )
-        }) &&
-        claim.members.every(
-          (saved, index) =>
-            saved.predecessor === (index === 0 ? null : claim.members[index - 1]?.number),
-        )
-      if (!landed) return false
-      if (claim.autoMergeActionID && claim.state !== "claimed")
+      if (!exactLandedStackChain(claim, observations)) return false
+      if (claim.autoMergeActionID)
         acceptAutoMergeStackIn(
           db,
           projectDirectory,
