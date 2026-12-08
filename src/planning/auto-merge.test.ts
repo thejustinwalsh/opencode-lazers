@@ -106,6 +106,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   })
   const calls: string[][] = []
   let enabled = false
+  let enabledAt: string | null = null
   let allowed = true
   let observedBase = "main"
   let observedBaseRevision = "b".repeat(40)
@@ -131,6 +132,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
         mergeStateStatus: "CLEAN",
         autoMergeAllowed: allowed,
         autoMergeEnabled: enabled,
+        autoMergeEnabledAt: enabledAt,
         requestedUsers: [],
         requestedBots: [],
         requestedTeams: [],
@@ -155,6 +157,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
         stderr: "",
       }
     enabled = true
+    enabledAt = new Date(Date.now() + 1_000).toISOString()
     return { code: 0, stdout: "", stderr: "" }
   }
   const controls = {
@@ -297,6 +300,58 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   expect(calls.map((args) => args[0])).toEqual(["api"])
   calls.length = 0
   delivery.observe("/project", targetID, standalone)
+  enabled = true
+  enabledAt = new Date(Date.now() - 60_000).toISOString()
+  expect(
+    await autoMergeReviewAction({
+      repository,
+      controls,
+      directory: "/project",
+      action,
+      host,
+      command,
+    }),
+  ).toBe("manual")
+  expect(calls).toEqual([])
+  expect(
+    repository.read((db) =>
+      db
+        .query("SELECT 1 FROM runner_pr_auto_merge_submissions WHERE project_directory=?")
+        .get("/project"),
+    ),
+  ).toBeFalsy()
+  enabled = false
+  enabledAt = null
+  const earlierEnable = new Date(Date.now() - 60_000).toISOString()
+  expect(
+    await autoMergeReviewAction({
+      repository,
+      controls,
+      directory: "/project",
+      action,
+      host,
+      command: async (directory, executable, args, signal) => {
+        if (args[0] === "api") return command(directory, executable, args, signal)
+        calls.push(args)
+        enabled = true
+        enabledAt = earlierEnable
+        return { code: 1, stdout: "", stderr: "auto-merge request was not accepted" }
+      },
+    }),
+  ).toBe("manual")
+  expect(
+    repository.read((db) =>
+      db
+        .query<{ submission_state: string }, [string, string]>(
+          `SELECT submission_state FROM runner_pr_auto_merge_submissions
+           WHERE project_directory=? AND target_id=?`,
+        )
+        .get("/project", targetID),
+    ),
+  ).toEqual({ submission_state: "attempted" })
+  enabled = false
+  enabledAt = null
+  calls.length = 0
   await autoMergeReviewAction({
     repository,
     controls,
@@ -338,6 +393,16 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
     }),
   ).toBe("submitted")
   expect(calls).toEqual([])
+  expect(
+    repository.read((db) =>
+      db
+        .query<{ confirmed_at: number | null; attention_json: string | null }, [string, string]>(
+          `SELECT confirmed_at,attention_json FROM runner_pr_auto_merge_submissions
+           WHERE project_directory=? AND target_id=?`,
+        )
+        .get("/project", targetID),
+    ),
+  ).toEqual({ confirmed_at: null, attention_json: null })
   enabled = false
   allowed = false
   expect(
@@ -464,8 +529,304 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   expect(calls.filter((args) => args[0] === "pr")).toHaveLength(1)
   expect(storedAction).toEqual({ disposition: "submitted", due_at: null, attempts: 1 })
   expect(notifications).toBe(0)
+  const mergeCommit = "c".repeat(40)
+  const mergedReadback = {
+    ...standalone,
+    state: "MERGED" as const,
+    mergedAt: "2026-12-08T15:00:00Z",
+    mergeCommit,
+    containment: {
+      status: "checked" as const,
+      contained: true,
+      compareStatus: "ahead" as const,
+      aheadBy: 1,
+      behindBy: 0,
+      mergeCommit,
+      defaultBranch: "main",
+      destinationBranch: "main",
+    },
+  }
+  expect(delivery.observe("/project", targetID, mergedReadback).state).toBe("merged")
+  const completions = () =>
+    repository.read((db) =>
+      db
+        .query<{ attention_json: string }, [string, string]>(
+          `SELECT attention_json FROM runner_pr_auto_merge_submissions
+           WHERE project_directory=? AND target_id=? AND attention_json IS NOT NULL`,
+        )
+        .all("/project", targetID)
+        .map((row) => JSON.parse(row.attention_json)),
+    )
+  expect(completions()).toMatchObject([
+    {
+      kind: "autoMergeCompleted",
+      pullRequestNumber: 1,
+      pullRequestURL: "https://github.com/acme/project/pull/1",
+    },
+  ])
+  delivery.observe("/project", targetID, { ...mergedReadback, now: 101 })
+  expect(completions()).toHaveLength(1)
   repository.close()
   rmSync(root, { recursive: true, force: true })
+})
+
+test("a claimed standalone attempt recovers a lost acknowledgement from exact GitHub readback after restart", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lazers-auto-merge-recovery-"))
+  const database = join(root, "tasks.sqlite")
+  let repository = new TaskRepository(database, "/project")
+  const targetID = crypto.randomUUID()
+  const taskID = crypto.randomUUID()
+  const actionID = "recover-action"
+  const head = "d".repeat(40)
+  const base = "e".repeat(40)
+  const action = {
+    id: actionID,
+    projectDirectory: "/project",
+    targetID,
+    taskID,
+    head,
+    pullRequestNumber: 8,
+    pullRequestURL: "https://github.com/acme/project/pull/8",
+    kind: "mergeReady" as const,
+    brief: "ready",
+  }
+  let enabled = false
+  let enabledAt: string | null = null
+  const calls: string[][] = []
+  const host = {
+    observePullRequest: async () => ({
+      authoritative: true,
+      repository: "github.com/acme/project",
+      pullRequestNumber: 8,
+      pullRequestURL: action.pullRequestURL,
+      branch: "feat/recovery",
+      head,
+      base: "main",
+      baseRevision: base,
+      state: "OPEN" as const,
+      draft: false,
+      mergedAt: null,
+      stackStatus: "standalone" as const,
+      review: {
+        head,
+        authorLogin: null,
+        decision: "APPROVED" as const,
+        mergeable: "MERGEABLE" as const,
+        mergeStateStatus: "CLEAN",
+        autoMergeAllowed: true,
+        autoMergeEnabled: enabled,
+        autoMergeEnabledAt: enabledAt,
+        requestedUsers: [],
+        requestedTeams: [],
+        requestedBots: [],
+        reviews: [],
+        threads: [],
+        comments: [],
+        checks: [],
+        complete: true,
+      },
+    }),
+  }
+  const command = async (_directory: string, _executable: "git" | "gh", args: string[]) => {
+    calls.push(args)
+    if (args[0] === "api")
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          allow_squash_merge: false,
+          allow_merge_commit: true,
+          allow_rebase_merge: false,
+        }),
+        stderr: "",
+      }
+    enabled = true
+    enabledAt = new Date(Date.now() + 1_000).toISOString()
+    throw new Error("lost acknowledgement after GitHub accepted the request")
+  }
+  const controls = { call: async () => ({ status: "unavailable" }) } as never
+  const install = () => {
+    installPrDelivery(repository)
+    repository.atomic((db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS code_review_integration_targets(
+        project_directory TEXT NOT NULL,target_id TEXT NOT NULL,project_id TEXT NOT NULL,
+        branch TEXT NOT NULL,base_branch TEXT NOT NULL,base_revision TEXT NOT NULL,
+        remote_name TEXT,repository TEXT,landing_task_id TEXT,merge_policy TEXT,stack_policy TEXT,
+        review_policy_json TEXT,pull_request_json TEXT,observed_head TEXT NOT NULL,
+        created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,
+        PRIMARY KEY(project_directory,target_id));
+        CREATE TABLE IF NOT EXISTS code_review_integration_target_tasks(
+          project_directory TEXT,target_id TEXT,task_id TEXT,ordinal INTEGER
+        );
+      `)
+      db.query(
+        `INSERT INTO code_review_integration_targets VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).run(
+        "/project",
+        targetID,
+        "project",
+        "feat/recovery",
+        "main",
+        base,
+        "github",
+        "github.com/acme/project",
+        taskID,
+        "auto",
+        "independent",
+        null,
+        JSON.stringify({ id: "PR_8", number: 8, url: action.pullRequestURL, title: null }),
+        head,
+        1,
+        1,
+      )
+      db.query("INSERT INTO code_review_integration_target_tasks VALUES(?,?,?,?)").run(
+        "/project",
+        targetID,
+        taskID,
+        0,
+      )
+      db.query(
+        "INSERT INTO runner_pr_review_watches(project_directory,target_id,snapshot) VALUES(?,?,?)",
+      ).run(
+        "/project",
+        targetID,
+        JSON.stringify({
+          state: "mergeReady",
+          head,
+          base: "main",
+          baseRevision: base,
+          observedAt: 1,
+          openedAt: 1,
+          brief: "ready",
+          actionID,
+          actionKey: JSON.stringify([head, base, "mergeReady", null]),
+          acknowledged: {},
+          items: {},
+          reviewers: [],
+        }),
+      )
+      db.query(
+        "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,due_at) VALUES(?,?,?,?,?)",
+      ).run(actionID, "/project", targetID, JSON.stringify(action), 1)
+    })
+  }
+  try {
+    install()
+    const delivery = new PrDeliveryStore(repository)
+    delivery.bind({
+      projectDirectory: "/project",
+      taskID,
+      targetID,
+      remote: "github",
+      repository: "github.com/acme/project",
+      pullRequestID: "PR_8",
+      pullRequestNumber: 8,
+      pullRequestURL: action.pullRequestURL,
+      branch: "feat/recovery",
+      baseBranch: "main",
+      baseRevision: base,
+      reviewedHead: head,
+    })
+    delivery.observe("/project", targetID, {
+      repository: "github.com/acme/project",
+      pullRequestNumber: 8,
+      pullRequestURL: action.pullRequestURL,
+      branch: "feat/recovery",
+      head,
+      base: "main",
+      baseRevision: base,
+      state: "OPEN",
+      draft: false,
+      mergedAt: null,
+      authoritative: true,
+      stackStatus: "standalone",
+    })
+    await expect(
+      autoMergeReviewAction({
+        repository,
+        controls,
+        directory: "/project",
+        action,
+        host,
+        command,
+      }),
+    ).rejects.toThrow("lost acknowledgement")
+    expect(
+      repository.read((db) =>
+        db
+          .query<{ submission_state: string }, [string, string]>(
+            `SELECT submission_state FROM runner_pr_auto_merge_submissions
+             WHERE project_directory=? AND target_id=?`,
+          )
+          .get("/project", targetID),
+      ),
+    ).toEqual({ submission_state: "attempted" })
+    repository.close()
+    repository = new TaskRepository(database, "/project")
+    installPrDelivery(repository)
+    const callsBeforeRecovery = calls.length
+    expect(
+      await autoMergeReviewAction({
+        repository,
+        controls,
+        directory: "/project",
+        action,
+        host,
+        command,
+      }),
+    ).toBe("submitted")
+    expect(calls).toHaveLength(callsBeforeRecovery)
+    expect(
+      repository.read((db) =>
+        db
+          .query<{ submission_state: string }, [string, string]>(
+            `SELECT submission_state FROM runner_pr_auto_merge_submissions
+             WHERE project_directory=? AND target_id=?`,
+          )
+          .get("/project", targetID),
+      ),
+    ).toEqual({ submission_state: "submitted" })
+    const reopenedDelivery = new PrDeliveryStore(repository)
+    const mergeCommit = "f".repeat(40)
+    expect(
+      reopenedDelivery.observe("/project", targetID, {
+        repository: "github.com/acme/project",
+        pullRequestNumber: 8,
+        pullRequestURL: action.pullRequestURL,
+        branch: "feat/recovery",
+        head,
+        base: "main",
+        baseRevision: base,
+        state: "MERGED",
+        draft: false,
+        mergedAt: "2026-12-08T15:00:00Z",
+        mergeCommit,
+        authoritative: true,
+        stackStatus: "standalone",
+        containment: {
+          status: "checked",
+          contained: true,
+          compareStatus: "ahead",
+          aheadBy: 1,
+          behindBy: 0,
+          mergeCommit,
+          defaultBranch: "main",
+          destinationBranch: "main",
+        },
+      }).state,
+    ).toBe("merged")
+    expect(
+      repository.read((db) =>
+        db
+          .query<{ count: number }, [string]>(
+            "SELECT count(*) AS count FROM runner_pr_auto_merge_completions WHERE project_directory=?",
+          )
+          .get("/project"),
+      ),
+    ).toEqual({ count: 1 })
+  } finally {
+    repository.close()
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test("feedback actions never enter the auto-merge path", async () => {

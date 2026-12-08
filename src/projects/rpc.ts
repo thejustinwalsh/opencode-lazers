@@ -309,11 +309,18 @@ export function projectsOperations(
         }
       }
     },
-    async reviewAttention(sessionID: string): Promise<ReviewAttentionView> {
+    async reviewAttention(sessionID: string, completionCursor = 0): Promise<ReviewAttentionView> {
       const project = await setupProject(sessionID)
       if ("ok" in project) return project
-      const actions: Extract<ReviewAttentionView, { ok: true }>["actions"] = repository.read((db) =>
-        db
+      const rows = repository.read((db) => {
+        const completed = db
+          .query<{ sequence: number; action_json: string }, [string, number]>(
+            `SELECT sequence,action_json FROM runner_pr_auto_merge_completions
+             WHERE project_directory=? AND sequence>?
+             ORDER BY sequence LIMIT 100`,
+          )
+          .all(repository.projectDirectory, completionCursor)
+        const current = db
           .query<{ action_json: string }, [string]>(
             `SELECT action_json FROM runner_pr_review_actions
              WHERE project_directory=?
@@ -341,49 +348,69 @@ export function projectsOperations(
                          AND disposition IS NULL
                      )
                    )
-                 )
-               )
-             ORDER BY rowid LIMIT 100`,
+                )
+              )
+              ORDER BY rowid LIMIT 100`,
           )
           .all(repository.projectDirectory)
-          .flatMap((row) => {
-            try {
-              const value = JSON.parse(row.action_json) as Record<string, unknown>
-              if (
-                typeof value.id !== "string" ||
-                typeof value.projectDirectory !== "string" ||
-                typeof value.targetID !== "string" ||
-                typeof value.taskID !== "string" ||
-                !Number.isSafeInteger(value.pullRequestNumber) ||
-                typeof value.pullRequestURL !== "string" ||
-                ![
-                  "humanReviewReady",
-                  "mergeReady",
-                  "feedback",
-                  "checkFailed",
-                  "reviewSetup",
-                ].includes(String(value.kind)) ||
-                typeof value.brief !== "string"
-              )
-                return []
-              return [
-                {
-                  id: value.id,
-                  projectDirectory: value.projectDirectory,
-                  targetID: value.targetID,
-                  taskID: value.taskID,
-                  pullRequestNumber: value.pullRequestNumber as number,
-                  pullRequestURL: value.pullRequestURL,
-                  kind: value.kind as (typeof actions)[number]["kind"],
-                  brief: value.brief,
-                },
-              ]
-            } catch {
-              return []
-            }
-          }),
-      )
-      return { ok: true, actions }
+        return { completed, current }
+      })
+      const parseAction = (
+        action_json: string,
+      ): Extract<ReviewAttentionView, { ok: true }>["actions"][number] | undefined => {
+        try {
+          const value = JSON.parse(action_json) as Record<string, unknown>
+          if (
+            typeof value.id !== "string" ||
+            typeof value.projectDirectory !== "string" ||
+            typeof value.targetID !== "string" ||
+            typeof value.taskID !== "string" ||
+            !Number.isSafeInteger(value.pullRequestNumber) ||
+            typeof value.pullRequestURL !== "string" ||
+            ![
+              "humanReviewReady",
+              "mergeReady",
+              "autoMergeCompleted",
+              "feedback",
+              "checkFailed",
+              "reviewSetup",
+            ].includes(String(value.kind)) ||
+            typeof value.brief !== "string"
+          )
+            return undefined
+          return {
+            id: value.id,
+            projectDirectory: value.projectDirectory,
+            targetID: value.targetID,
+            taskID: value.taskID,
+            pullRequestNumber: value.pullRequestNumber as number,
+            pullRequestURL: value.pullRequestURL,
+            kind: value.kind as Extract<
+              ReviewAttentionView,
+              { ok: true }
+            >["actions"][number]["kind"],
+            brief: value.brief,
+          }
+        } catch {
+          return undefined
+        }
+      }
+      const actions = rows.current.flatMap((row) => {
+        const action = parseAction(row.action_json)
+        return action ? [action] : []
+      })
+      const completionItems = rows.completed.flatMap((row) => {
+        const action = parseAction(row.action_json)
+        return action ? [{ sequence: row.sequence, action }] : []
+      })
+      return {
+        ok: true,
+        actions,
+        autoMergeCompletions: {
+          items: completionItems,
+          nextCursor: rows.completed.at(-1)?.sequence ?? null,
+        },
+      }
     },
     dismissSetup(key: string): ProjectsOutcome {
       if (!projectExists(repository, key))
@@ -615,7 +642,8 @@ export function registerProjects(
       Effect.promise(() => operations.startSetup(input.sessionID, input.skillsOnly)),
     dismissSetup: (input) => Effect.sync(() => operations.dismissSetup(input.key)),
     resumeSetupNotice: (input) => Effect.sync(() => operations.resumeSetupNotice(input.key)),
-    reviewAttention: (input) => Effect.promise(() => operations.reviewAttention(input.sessionID)),
+    reviewAttention: (input) =>
+      Effect.promise(() => operations.reviewAttention(input.sessionID, input.completionCursor)),
     saveProfile: (input) =>
       Effect.tryPromise({
         try: () => operations.saveProfile(input),

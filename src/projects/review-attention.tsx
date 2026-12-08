@@ -15,6 +15,14 @@ const AttentionState = Schema.Struct({
       sessionID: Schema.String,
     }),
   ),
+  completionCursors: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        key: Schema.String,
+        sequence: Schema.Number,
+      }),
+    ),
+  ),
 })
 export type ReviewAttentionAction = Extract<ReviewAttentionView, { ok: true }>["actions"][number]
 
@@ -23,10 +31,15 @@ export function reviewAttentionNotice(action: ReviewAttentionAction) {
     title:
       action.kind === "mergeReady"
         ? `PR #${action.pullRequestNumber} ready to merge`
-        : action.kind === "humanReviewReady"
-          ? `PR #${action.pullRequestNumber} ready for human review`
-          : `PR #${action.pullRequestNumber} needs attention`,
-    description: `${action.brief} Open the task to inspect the current GitHub state.`,
+        : action.kind === "autoMergeCompleted"
+          ? `PR #${action.pullRequestNumber} merged automatically`
+          : action.kind === "humanReviewReady"
+            ? `PR #${action.pullRequestNumber} ready for human review`
+            : `PR #${action.pullRequestNumber} needs attention`,
+    description:
+      action.kind === "autoMergeCompleted"
+        ? `${action.brief} Open the task to inspect the completed merge.`
+        : `${action.brief} Open the task to inspect the current GitHub state.`,
   }
 }
 
@@ -52,7 +65,7 @@ export async function notifyReviewAttention(
 export function registerReviewAttention(ctx: Ctx): void {
   const state = ctx.storage.store("review-attention", {
     schema: AttentionState,
-    initial: { raised: [], locations: [] },
+    initial: { raised: [], locations: [], completionCursors: [] },
   })
   let timer: ReturnType<typeof setTimeout> | undefined
   let polling = false
@@ -93,6 +106,9 @@ export function registerReviewAttention(ctx: Ctx): void {
       const candidates = locations()
       if (state.value && candidates.length) {
         const raised = new Set(state.value.raised)
+        const completionCursors = new Map(
+          (state.value.completionCursors ?? []).map(({ key, sequence }) => [key, sequence]),
+        )
         const remembered = new Map(
           state.value.locations.map((location) => [
             `${location.server}\n${location.directory}`,
@@ -103,20 +119,47 @@ export function registerReviewAttention(ctx: Ctx): void {
           try {
             const server = ctx.servers.get(candidate.server)
             if (!server) continue
+            const key = `${candidate.server}\n${candidate.directory}`
+            const persist = () =>
+              state.update((draft) => {
+                draft.raised = [...raised].slice(-2_000)
+                draft.locations = [...remembered.values()].slice(-64)
+                draft.completionCursors = [...completionCursors].map(([cursorKey, sequence]) => ({
+                  key: cursorKey,
+                  sequence,
+                }))
+              })
             const result = await server.client.rpc(Projects).reviewAttention(
-              { sessionID: candidate.sessionID },
+              {
+                sessionID: candidate.sessionID,
+                completionCursor: completionCursors.get(key) ?? 0,
+              },
               {
                 location: { directory: candidate.directory },
                 signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(5_000)]),
               },
             )
-            const key = `${candidate.server}\n${candidate.directory}`
             remembered.set(key, candidate)
             if (!result.ok) continue
             for (const action of result.actions) {
               if (raised.has(action.id)) continue
               await notifyReviewAttention(ctx, action, candidate)
               raised.add(action.id)
+              persist()
+            }
+            const page = result.autoMergeCompletions
+            for (const item of page.items) {
+              if (!raised.has(item.action.id)) {
+                await notifyReviewAttention(ctx, item.action, candidate)
+                raised.add(item.action.id)
+              }
+              completionCursors.set(key, item.sequence)
+              persist()
+            }
+            const cursor = completionCursors.get(key) ?? 0
+            if (page.nextCursor !== null && page.nextCursor > cursor) {
+              completionCursors.set(key, page.nextCursor)
+              persist()
             }
           } catch {
             if (ctx.signal.aborted) return
@@ -125,6 +168,10 @@ export function registerReviewAttention(ctx: Ctx): void {
         state.update((draft) => {
           draft.raised = [...raised].slice(-2_000)
           draft.locations = [...remembered.values()].slice(-64)
+          draft.completionCursors = [...completionCursors].map(([key, sequence]) => ({
+            key,
+            sequence,
+          }))
         })
       }
     } finally {

@@ -52,6 +52,7 @@ export type GithubReviewFacts = {
   mergeStateStatus: string | null
   autoMergeAllowed: boolean | null
   autoMergeEnabled: boolean | null
+  autoMergeEnabledAt?: string | null
   requestedUsers: string[]
   requestedTeams: string[]
   requestedBots: string[]
@@ -226,6 +227,10 @@ function parseGraphQL(value: unknown): Omit<GithubReviewFacts, "checks" | "head"
     }
   })
   const decision = pull.reviewDecision
+  const autoMergeRequest =
+    pull.autoMergeRequest === null || pull.autoMergeRequest === undefined
+      ? null
+      : object(pull.autoMergeRequest, "auto-merge request")
   if (
     decision !== null &&
     decision !== "APPROVED" &&
@@ -244,7 +249,11 @@ function parseGraphQL(value: unknown): Omit<GithubReviewFacts, "checks" | "head"
     mergeStateStatus: text(pull.mergeStateStatus, "merge state", true),
     autoMergeAllowed:
       typeof pull.viewerCanEnableAutoMerge === "boolean" ? pull.viewerCanEnableAutoMerge : null,
-    autoMergeEnabled: pull.autoMergeRequest != null,
+    autoMergeEnabled: autoMergeRequest !== null,
+    autoMergeEnabledAt:
+      autoMergeRequest === null
+        ? null
+        : text(autoMergeRequest.enabledAt, "auto-merge enable time", true),
     requestedUsers: users.sort(),
     requestedTeams: teams.sort(),
     requestedBots: bots.sort(),

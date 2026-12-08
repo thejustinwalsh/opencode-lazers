@@ -35,7 +35,7 @@ test("collects current-head reviews, requested reviewers, threads, conversation 
             mergeable: "MERGEABLE",
             mergeStateStatus: "CLEAN",
             viewerCanEnableAutoMerge: true,
-            autoMergeRequest: null,
+            autoMergeRequest: { enabledAt: "2026-01-01T00:02:00Z" },
             reviewRequests: {
               pageInfo: { hasNextPage: false },
               nodes: [
@@ -137,7 +137,8 @@ test("collects current-head reviews, requested reviewers, threads, conversation 
     decision: "APPROVED",
     mergeable: "MERGEABLE",
     autoMergeAllowed: true,
-    autoMergeEnabled: false,
+    autoMergeEnabled: true,
+    autoMergeEnabledAt: "2026-01-01T00:02:00Z",
     requestedUsers: ["alice"],
     requestedTeams: ["platform"],
   })

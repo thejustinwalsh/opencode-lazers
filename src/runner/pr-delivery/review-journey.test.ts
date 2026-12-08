@@ -858,6 +858,14 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     expect(row.state).toBe("merged")
     expect(row.nextWakeAt).toBeNull()
     expect(wakes.length).toBeGreaterThan(0)
+    const afterManualMerge = await projectsOperations(repository, {
+      sessionOf: async (id) => ({ id, agent: "architect", archived: false }),
+      loaded: () => [directory],
+    }).reviewAttention("owner")
+    expect(
+      afterManualMerge.ok &&
+        afterManualMerge.actions.some((action) => action.kind === "autoMergeCompleted"),
+    ).toBe(false)
   } finally {
     await service.stop()
     repository.close()
