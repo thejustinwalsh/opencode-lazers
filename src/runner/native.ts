@@ -1832,7 +1832,7 @@ export function nativeHost(
     promptIntegrationReview(input) {
       return dispatchTaskInput(input)
     },
-    async notify(input) {
+    async notify(input, beforeSubmit) {
       if (
         input.metadata &&
         (!sameProject(input.metadata.lazersProjectID, ctx.location.project.id) ||
@@ -1843,6 +1843,7 @@ export function nativeHost(
         throw new Error("Native outcome notification has mismatched durable ownership")
       const client = await connectedClient()
       await runNative(client, () => assertArchitectTarget(ctx, client, input.sessionID))
+      beforeSubmit?.()
       await runNative(client, () =>
         client.session.synthetic({
           sessionID: Session.ID.make(input.sessionID),

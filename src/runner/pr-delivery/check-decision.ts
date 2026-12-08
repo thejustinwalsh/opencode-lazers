@@ -185,7 +185,26 @@ export async function completePrCheck(
   return saved
 }
 
-export async function remindPrCheck(runtime: Runtime, sessionID: string) {
+function pendingReminder(runtime: Runtime, sessionID: string, actionID: string) {
+  return runtime.store.read((db) =>
+    db
+      .query<{ action_json: string }, [string, string, string]>(
+        "SELECT action_json FROM runner_pr_check_decisions WHERE project_directory=? AND notified_session=? AND action_id=? AND response IS NULL",
+      )
+      .get(runtime.directory, sessionID, actionID),
+  )
+}
+
+function mayRemind(runtime: Runtime, action: PrReviewAction, sessionID: string) {
+  if (runtime.store.architectContactPaused()) return false
+  const binding = taskBinding(runtime, action.taskID, action.targetID)
+  return binding?.sessionID === sessionID && !runtime.store.effectiveDispatchPause(binding.planID)
+}
+
+const staleReminder = Symbol("PR check reminder no longer eligible")
+
+export async function remindPrCheck(runtime: Runtime, sessionID: string, signal?: AbortSignal) {
+  if (signal?.aborted || runtime.store.architectContactPaused()) return false
   const pending = runtime.store.read((db) =>
     db
       .query(
@@ -193,9 +212,10 @@ export async function remindPrCheck(runtime: Runtime, sessionID: string) {
       )
       .get(runtime.directory, sessionID),
   )
-  if (!pending || runtime.store.architectContactPaused()) return false
+  if (!pending) return false
   const session = await runtime.host.session(sessionID, { messages: true })
   if (
+    signal?.aborted ||
     !session ||
     session.archived ||
     session.agent !== "architect" ||
@@ -207,23 +227,31 @@ export async function remindPrCheck(runtime: Runtime, sessionID: string) {
   const prefix = "msg_lazers_review_"
   const inputID = session.turn.inputID
   if (!inputID?.startsWith(prefix)) return false
-  const row = runtime.store.read((db) =>
-    db
-      .query<{ action_json: string }, [string, string, string]>(
-        "SELECT action_json FROM runner_pr_check_decisions WHERE project_directory=? AND notified_session=? AND action_id=? AND response IS NULL",
-      )
-      .get(runtime.directory, sessionID, inputID.slice(prefix.length)),
-  )
+  const actionID = inputID.slice(prefix.length)
+  const row = pendingReminder(runtime, sessionID, actionID)
   if (!row) return false
   const a: PrReviewAction = JSON.parse(row.action_json)
-  const binding = taskBinding(runtime, a.taskID, a.targetID)
-  if (binding?.sessionID !== sessionID || runtime.store.effectiveDispatchPause(binding.planID))
+  if (!mayRemind(runtime, a, sessionID)) return false
+  try {
+    await runtime.host.notify(
+      {
+        sessionID,
+        id: "msg_lazers_check_reminder_" + a.id,
+        resume: true,
+        text: `The PR #${a.pullRequestNumber} check still needs your decision. Finish through lz-complete-architect-task with taskID ${a.taskID}, actionID ${a.id}, the current published commit, summary and outcome fixed, request-audit or request-verification.`,
+      },
+      () => {
+        if (
+          signal?.aborted ||
+          !pendingReminder(runtime, sessionID, actionID) ||
+          !mayRemind(runtime, a, sessionID)
+        )
+          throw staleReminder
+      },
+    )
+  } catch (error) {
+    if (error !== staleReminder) throw error
     return false
-  await runtime.host.notify({
-    sessionID,
-    id: "msg_lazers_check_reminder_" + a.id,
-    resume: true,
-    text: `The PR #${a.pullRequestNumber} check still needs your decision. Finish through lz-complete-architect-task with taskID ${a.taskID}, actionID ${a.id}, the current published commit, summary and outcome fixed, request-audit or request-verification.`,
-  })
+  }
   return true
 }

@@ -952,7 +952,9 @@ export class TaskRuntime {
     if (!bound)
       return (
         (await this.integrationReviews.checkIdleSubmission(sessionID)) ||
-        (this.prDelivery ? await remindPrCheck(this, sessionID) : false)
+        (!this.stopped && this.prDelivery
+          ? await remindPrCheck(this, sessionID, this.prDelivery.signal)
+          : false)
       )
     if (!JSON.parse(bound.policy).inlineChecks || bound.state !== "running") return
     const worker = await this.host.session(sessionID, { messages: true })

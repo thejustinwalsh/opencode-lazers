@@ -66,19 +66,23 @@ function action(kind: PrReviewAction["kind"]): PrReviewAction {
 function runtime(
   binding: { planID: string; sessionID: string } | undefined,
   current: HostSession | null = session,
-  notify?: (input: {
-    sessionID: string
-    id: string
-    text: string
-    resume: boolean
-  }) => Promise<void>,
+  notify?: (
+    input: {
+      sessionID: string
+      id: string
+      text: string
+      resume: boolean
+    },
+    beforeSubmit?: () => void,
+  ) => Promise<void>,
 ) {
   const notices: Array<{ sessionID: string; id: string; text: string; resume: boolean }> = []
   const host = {
     session: async () => current,
     notify:
       notify ??
-      (async (input: (typeof notices)[number]) => {
+      (async (input: (typeof notices)[number], beforeSubmit?: () => void) => {
+        beforeSubmit?.()
         notices.push(input)
       }),
   } as unknown as RunnerHost
@@ -180,4 +184,45 @@ test("a lost native acknowledgement remains retryable with the same message ID",
     "msg_lazers_review_action-1",
     "msg_lazers_review_action-1",
   ])
+})
+
+test.each([
+  ["lease lost", "feedback", "retry"],
+  ["contact paused", "feedback", "retry"],
+  ["dispatch paused", "feedback", "retry"],
+  ["plan changed", "feedback", "retry"],
+  ["session changed", "feedback", "retry"],
+  ["contact paused", "mergeReady", "retry"],
+  ["dispatch paused", "mergeReady", "delivered"],
+] as const)("%s during native target lookup for %s stays %s", async (change, kind, result) => {
+  const lookupStarted = Promise.withResolvers<void>()
+  const finishLookup = Promise.withResolvers<void>()
+  const submitted: Array<{ sessionID: string; id: string; text: string; resume: boolean }> = []
+  const binding = { planID: "plan-1", sessionID: session.id }
+  const { value } = runtime(binding, session, async (input, beforeSubmit) => {
+    lookupStarted.resolve()
+    await finishLookup.promise
+    beforeSubmit?.()
+    submitted.push(input)
+  })
+  let current = true
+  const lease = {
+    signal: new AbortController().signal,
+    assertCurrent() {
+      if (!current) throw new Error("Review action lease was lost")
+    },
+  }
+  const pending = deliverReviewAction(value, action(kind), lease.signal, lease)
+  await lookupStarted.promise
+  if (change === "lease lost") current = false
+  if (change === "contact paused") value.store.architectContactPaused = () => true
+  if (change === "dispatch paused")
+    value.store.effectiveDispatchPause = () => ({ reason: "Paused", untilPlans: [] })
+  if (change === "plan changed") value.store.read = <T>() => ({ ...binding, planID: "plan-2" }) as T
+  if (change === "session changed")
+    value.store.read = <T>() => ({ ...binding, sessionID: "successor" }) as T
+  finishLookup.resolve()
+  expect(await pending).toBe(result)
+  if (result === "retry") expect(submitted).toHaveLength(0)
+  else expect(submitted).toMatchObject([{ sessionID: session.id, resume: false }])
 })

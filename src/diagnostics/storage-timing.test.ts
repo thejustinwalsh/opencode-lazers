@@ -195,17 +195,30 @@ function fastCaller(repo: TaskRepository, n: number) {
 }
 
 test("fast calls are sampled by caller, one in SAMPLE_RATE, and totals stay exact", () => {
-  setStorageTiming(true)
-  fastCaller(repository, 3200)
-  const report = drainStorageReport(20)
-  expect(report.sampleRate).toBe(SAMPLE_RATE)
-  const mine = report.sampled.find((row) => row.site.startsWith("fastCaller ("))
-  expect(mine?.kind).toBe("read")
-  expect(mine!.samples).toBeGreaterThanOrEqual(80)
-  expect(mine!.samples).toBeLessThanOrEqual(120)
-  expect(mine!.sampledMs).toBeGreaterThan(0)
-  const fast = report.storage.find((row) => row.site === FAST_SITE)
-  expect(fast?.count).toBeGreaterThanOrEqual(3200 - 5)
+  const callCount = 3200
+  const callDurationMs = 0.25
+  const realNow = performance.now
+  let fakeNow = 0
+  performance.now = () => {
+    fakeNow += callDurationMs
+    return fakeNow
+  }
+  try {
+    setStorageTiming(true)
+    fastCaller(repository, callCount)
+    const report = drainStorageReport(20)
+    expect(report.sampleRate).toBe(SAMPLE_RATE)
+    const mine = report.sampled.find((row) => row.site.startsWith("fastCaller ("))
+    expect(mine?.kind).toBe("read")
+    expect(mine?.samples).toBe(callCount / SAMPLE_RATE)
+    expect(mine?.sampledMs).toBe((callCount / SAMPLE_RATE) * callDurationMs)
+    const fast = report.storage.find((row) => row.site === FAST_SITE)
+    expect(fast?.count).toBe(callCount)
+    expect(fast?.totalMs).toBe(callCount * callDurationMs)
+    expect(report.syncMs).toBe(callCount * callDurationMs)
+  } finally {
+    performance.now = realNow
+  }
 })
 
 test("slow calls are not sampled", () => {
