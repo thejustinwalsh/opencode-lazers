@@ -16,6 +16,11 @@ import {
 import { git } from "../artifacts.ts"
 import { taskHandoff } from "../task-handoff.ts"
 import { serveTestGitHubRemote } from "./test-github-remote.ts"
+import type { PrDeliveryHost } from "../pr-delivery/host.ts"
+import { installPrDelivery } from "../pr-delivery/store.ts"
+import { TaskRuntime } from "../runtime.ts"
+import { IntegrationReviewStore } from "../integration-review/store.ts"
+import { releaseTaskPhase } from "../task-phase.ts"
 
 useRuntimeFixtureCleanup()
 
@@ -34,7 +39,45 @@ function observePublicationState(
   return { done: observed.promise, unsubscribe }
 }
 
-async function runPublicationScenario(taskScoped: boolean) {
+function commitChild(root: string, parent: string, message: string) {
+  const tree = git(root, ["rev-parse", `${parent}^{tree}`])
+  return git(root, [
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit-tree",
+    tree,
+    "-p",
+    parent,
+    "-m",
+    message,
+  ])
+}
+
+function mergeCommit(root: string, base: string, head: string) {
+  const tree = git(root, ["rev-parse", `${head}^{tree}`])
+  return git(root, [
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit-tree",
+    tree,
+    "-p",
+    base,
+    "-p",
+    head,
+    "-m",
+    "Merge reviewed PR into main",
+  ])
+}
+
+async function runPublicationScenario(
+  taskScoped: boolean,
+  settleMergedPlan = false,
+  memberOnlyCloseout = false,
+) {
   let now = Date.now()
   let baseRevision = ""
   let remoteHead: string | undefined
@@ -134,23 +177,285 @@ async function runPublicationScenario(taskScoped: boolean) {
   const artifact = plan.artifact!
   const branch = "feature/plan-publication"
   git(f.root, ["remote", "add", "github", "https://github.com/example/project.git"])
-  git(f.root, ["branch", branch, artifact])
+  let ownerPlanID: typeof planID | undefined
+  let ownerTaskID: (typeof f.tasks)[number]["id"] | undefined
+  let ownerArtifact: string | undefined
+  if (memberOnlyCloseout) {
+    const ownerTask = f.createTask("owner", "owner.txt")
+    ownerTaskID = ownerTask.id
+    const ownerReceipt = f.store.submit(
+      { ...f.inputFor([ownerTask]), requestID: "owner-plan-request" },
+      "owner",
+    )
+    ownerPlanID = ownerReceipt.planID
+    await runPlan(f, ownerPlanID, "run-owner-plan")
+    await drive(f.runtime, 3)
+    const ownerAttempt = f.store.attempts(ownerPlanID)[0]!
+    f.completeWorker(ownerAttempt.session_id)
+    await drive(f.runtime, 8)
+    const ownerPlan = f.store.plan(ownerPlanID)!
+    expect(ownerPlan.state).toBe("accepted")
+    ownerArtifact = ownerPlan.artifact!
+    git(f.root, ["checkout", "-B", branch, ownerArtifact])
+    git(f.root, [
+      "-c",
+      "user.name=fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "merge",
+      "--no-ff",
+      "--no-edit",
+      artifact,
+    ])
+  } else {
+    git(f.root, ["branch", branch, artifact])
+  }
+  const initialTargetHead = git(f.root, ["rev-parse", `refs/heads/${branch}`])
+  const legacyPlanReviewHead = settleMergedPlan
+    ? commitChild(f.root, initialTargetHead, "Legacy plan Auditor review")
+    : undefined
+  if (legacyPlanReviewHead)
+    git(f.root, ["update-ref", `refs/heads/${branch}`, legacyPlanReviewHead])
+  const legacyPlanReview = legacyPlanReviewHead
+    ? await acceptIntegrationReview(f, {
+        planID,
+        targetBranch: branch,
+        candidate: legacyPlanReviewHead,
+      })
+    : undefined
+  if (legacyPlanReviewHead) {
+    expect(legacyPlanReview?.targetID).toBeNull()
+    expect(legacyPlanReview?.finalCommit).toBe(legacyPlanReviewHead)
+    f.store.atomic((db) => releaseTaskPhase(db, legacyPlanReview!.id))
+  }
+  const reviewedHead = legacyPlanReviewHead
+    ? commitChild(f.root, legacyPlanReviewHead, "Target-owner review")
+    : initialTargetHead
+  if (legacyPlanReviewHead) git(f.root, ["update-ref", `refs/heads/${branch}`, reviewedHead])
+  const targetTaskIDs = [...(ownerTaskID ? [ownerTaskID] : []), f.tasks[0]!.id]
+  const landingTaskID = ownerTaskID ?? f.tasks[0]!.id
   await f.runtime.command(
     {
       requestID: "enroll-plan-publication",
-      planID,
+      planID: ownerPlanID ?? planID,
       action: "integration-target",
       targetBranch: branch,
-      expectedTargetHead: artifact,
+      expectedTargetHead: reviewedHead,
       targetBaseBranch: "main",
       targetBaseRevision: f.base,
-      targetTaskIDs: [f.tasks[0]!.id],
+      targetTaskIDs,
       targetRemote: "github",
-      landingTaskID: f.tasks[0]!.id,
+      landingTaskID,
       reason: "Bind the plan landing to its PR owner.",
     },
     "owner",
   )
+  const target = new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(branch)!
+  const memberReview = memberOnlyCloseout
+    ? await acceptIntegrationReview(f, {
+        planID,
+        taskID: f.tasks[0]!.id,
+        taskIDs: targetTaskIDs,
+        targetBranch: branch,
+        candidate: reviewedHead,
+      })
+    : undefined
+  if (memberReview) {
+    expect(memberReview.scope).toBe("task")
+    expect(memberReview.finalCommit).toBe(reviewedHead)
+    expect(memberReview.taskIDs.toSorted()).toEqual(targetTaskIDs.toSorted())
+    expect(memberReview.state).toBe("reported")
+  }
+  if (settleMergedPlan || memberOnlyCloseout) {
+    const targetStore = new CodeReviewIntegrationTargetStore(f.repository)
+    f.repository.atomic((db) =>
+      targetStore.bindPullRequestIn(db, target.target.id, {
+        id: "PR_publication_1",
+        number: 1,
+        url: "https://github.com/example/project/pull/1",
+        title: "PROJ-1 · Implement a",
+      }),
+    )
+    await f.runtime.stop()
+    f.store.atomic((db) => db.query("UPDATE runner_leases SET expires_at=0").run())
+    installPrDelivery(f.repository)
+    let mergedHead = "f".repeat(40)
+    let mergeContained = true
+    let mergeDestination = "main"
+    let mergedCommit = mergeCommit(
+      f.root,
+      baseRevision,
+      memberOnlyCloseout ? ownerArtifact! : reviewedHead,
+    )
+    git(f.root, ["update-ref", "refs/heads/main", mergedCommit])
+    const prDeliveryHost: PrDeliveryHost = {
+      observePullRequest: async () => ({
+        repository: "github.com/example/project",
+        pullRequestID: "PR_publication_1",
+        pullRequestNumber: 1,
+        pullRequestURL: "https://github.com/example/project/pull/1",
+        branch,
+        head: mergedHead,
+        base: "main",
+        baseRevision,
+        defaultBranch: "main",
+        state: "MERGED",
+        draft: false,
+        mergedAt: "2026-12-05T12:00:00Z",
+        mergeCommit: mergedCommit,
+        containment: {
+          status: "checked",
+          contained: mergeContained,
+          compareStatus: "identical",
+          aheadBy: 0,
+          behindBy: 0,
+          mergeCommit: mergedCommit,
+          defaultBranch: "main",
+          destinationBranch: mergeDestination,
+        },
+        stackStatus: "standalone",
+        authoritative: true,
+      }),
+    }
+    const settlement = new TaskRuntime(f.store, f.host, "project", undefined, {
+      prDeliveryHost,
+      now: () => now,
+    })
+    try {
+      const landing = {
+        planID,
+        ...(memberOnlyCloseout ? { taskID: f.tasks[0]!.id } : {}),
+        action: "integrated" as const,
+        artifact,
+        targetBranch: branch,
+        expectedTargetHead: reviewedHead,
+        reason: "Settle the reviewed plan after its exact PR merge.",
+      }
+      const expectNoIntegrationRecorded = () => {
+        expect(f.store.latestTransition(planID, null, "INTEGRATION_RECORDED")).toBeUndefined()
+        if (memberOnlyCloseout)
+          expect(
+            f.store.latestTransition(planID, f.tasks[0]!.id, "TASK_INTEGRATION_RECORDED"),
+          ).toBeUndefined()
+      }
+      await expect(
+        settlement.command({ ...landing, requestID: "settle-mismatched-merged-plan" }, "owner"),
+      ).rejects.toThrow("already merged")
+      expect(f.store.plan(planID)?.state).toBe("accepted")
+      expectNoIntegrationRecorded()
+
+      mergedHead = reviewedHead
+      mergeContained = false
+      await expect(
+        settlement.command({ ...landing, requestID: "settle-unverified-merged-plan" }, "owner"),
+      ).rejects.toThrow("already merged")
+      expect(f.store.plan(planID)?.state).toBe("accepted")
+      expectNoIntegrationRecorded()
+
+      mergeContained = true
+      mergeDestination = "feature/untrusted-destination"
+      expect((await settlement.reconcileTaskPR(target.target.id)).state).not.toBe("merged")
+      await expect(
+        settlement.command({ ...landing, requestID: "settle-wrong-destination-merge" }, "owner"),
+      ).rejects.toThrow("already merged")
+      expect(f.store.plan(planID)?.state).toBe("accepted")
+      expectNoIntegrationRecorded()
+
+      mergeDestination = "main"
+      const verifiedDelivery = await settlement.reconcileTaskPR(target.target.id)
+      expect(verifiedDelivery.state).toBe("merged")
+      if (memberOnlyCloseout) {
+        await expect(
+          settlement.command(
+            { ...landing, requestID: "settle-uncontained-member-artifact" },
+            "owner",
+          ),
+        ).rejects.toThrow("does not contain these tasks' current accepted artifacts")
+        expect(f.store.plan(planID)?.state).toBe("accepted")
+        expectNoIntegrationRecorded()
+        mergedCommit = mergeCommit(f.root, baseRevision, reviewedHead)
+        git(f.root, ["update-ref", "refs/heads/main", mergedCommit])
+        expect((await settlement.reconcileTaskPR(target.target.id)).state).toBe("merged")
+      }
+      const settled = await settlement.command(
+        { ...landing, requestID: "settle-exact-merged-plan" },
+        "owner",
+      )
+      expect(settled).toMatchObject({
+        status: memberOnlyCloseout ? "task-integration-recorded" : "cleanup-requested",
+      })
+      if (memberOnlyCloseout) {
+        expect(f.store.latestTransition(planID, null, "INTEGRATION_RECORDED")).toBeUndefined()
+        expect(
+          f.store.latestTransition(planID, f.tasks[0]!.id, "TASK_INTEGRATION_RECORDED"),
+        ).toMatchObject({
+          mergedDelivery: {
+            scope: "task",
+            targetID: target.target.id,
+            taskID: landingTaskID,
+            pullRequestID: "PR_publication_1",
+            pullRequestNumber: 1,
+            reviewedCommit: reviewedHead,
+            mergeCommit: mergedCommit,
+            destinationBranch: "main",
+            acceptedArtifacts: [{ planID, taskID: f.tasks[0]!.id, artifact }],
+          },
+        })
+      } else {
+        expect(f.store.latestTransition(planID, null, "INTEGRATION_RECORDED")).toMatchObject({
+          ...(legacyPlanReview
+            ? {
+                mergedCloseoutReview: {
+                  reviewID: legacyPlanReview.id,
+                  finalCommit: legacyPlanReview.finalCommit,
+                },
+              }
+            : {}),
+          mergedDelivery: {
+            scope: "plan",
+            targetID: target.target.id,
+            taskID: landingTaskID,
+            pullRequestID: "PR_publication_1",
+            pullRequestNumber: 1,
+            reviewedCommit: reviewedHead,
+            mergeCommit: mergedCommit,
+            destinationBranch: "main",
+            planArtifact: artifact,
+            acceptedArtifacts: [{ planID, taskID: f.tasks[0]!.id, artifact }],
+          },
+        })
+      }
+      if (legacyPlanReview)
+        expect(new IntegrationReviewStore(f.repository).get(legacyPlanReview.id)?.state).toBe(
+          "landed",
+        )
+      if (memberReview)
+        expect(new IntegrationReviewStore(f.repository).get(memberReview.id)?.state).toBe("landed")
+      expect(new PublicationStore(f.repository).read(f.root, target.target.id)).toBeUndefined()
+      expect(pushCount).toBe(0)
+      expect(createCount).toBe(0)
+      if (memberOnlyCloseout) {
+        const version = f.store.plan(planID)!.version
+        const replay = await settlement.command(
+          { ...landing, requestID: "repeat-merged-member" },
+          "owner",
+        )
+        expect(replay).toMatchObject({ version })
+        const { taskID: _member, ...planLanding } = landing
+        const result = await settlement.command(
+          { ...planLanding, requestID: "close-merged-member-plan" },
+          "owner",
+        )
+        expect(result).toMatchObject({ status: "cleanup-requested" })
+      }
+      await drive(settlement, 8)
+      expect(f.store.plan(planID)).toMatchObject({ state: "integrated", reason: null })
+      if (ownerPlanID) expect(f.store.plan(ownerPlanID)?.state).toBe("accepted")
+    } finally {
+      await settlement.stop()
+    }
+    return
+  }
   const review = await acceptIntegrationReview(f, {
     planID,
     targetBranch: branch,
@@ -173,7 +478,6 @@ async function runPublicationScenario(taskScoped: boolean) {
   expect(result).toMatchObject({
     status: taskScoped ? "task-integration-recorded" : "cleanup-requested",
   })
-  const target = new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(branch)!
   expect(new PublicationStore(f.repository).read(f.root, target.target.id)).toMatchObject({
     targetID: target.target.id,
     state: "queued",
@@ -251,4 +555,12 @@ async function runPublicationScenario(taskScoped: boolean) {
 test("enrolled whole-plan and task-scoped landings publish once across restart", async () => {
   await runPublicationScenario(false)
   await runPublicationScenario(true)
+})
+
+test("settles a reviewed plan after its exact verified PR merge without republishing", async () => {
+  await runPublicationScenario(false, true)
+})
+
+test("settles only a reviewed merged-PR member whose artifact is contained", async () => {
+  await runPublicationScenario(false, false, true)
 })

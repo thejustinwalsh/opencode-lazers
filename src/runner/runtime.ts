@@ -719,7 +719,8 @@ export class TaskRuntime {
     })
     this.commandPipeline = new CommandPipeline(this.core, {
       observePullRequest: options.stackWatchHost?.observePullRequest ?? observePullRequest,
-      checkOpenTaskPR: (targetID) => this.checkOpenTaskPR(targetID),
+      checkOpenTaskPR: (targetID, allowVerifiedMergedDelivery) =>
+        this.checkOpenTaskPR(targetID, allowVerifiedMergedDelivery),
       ensureArchitectOwner: (...args) => this.ownership.ensureArchitectOwner(...args),
       assertSchedulerActive: (...args) => this.sources.assertSchedulerActive(...args),
       cleanupAuditDiagnostics: (...args) => this.cleanupAudit.cleanupAuditDiagnostics(...args),
@@ -1834,14 +1835,17 @@ export class TaskRuntime {
     }
   }
 
-  private async checkOpenTaskPR(targetID: string) {
+  private async checkOpenTaskPR(targetID: string, allowVerifiedMergedDelivery = false) {
     const delivery = await this.reconcileTaskPR(targetID)
     const observed = delivery.observation
     if (observed?.state === "CLOSED")
       throw new Error(
         `PR #${delivery.pullRequestNumber} is closed. Reopen it on GitHub or plan a new landing task.`,
       )
-    if (observed?.state === "MERGED")
+    if (
+      observed?.state === "MERGED" &&
+      (!allowVerifiedMergedDelivery || delivery.state !== "merged")
+    )
       throw new Error(
         `PR #${delivery.pullRequestNumber} already merged. Plan any further work on a new landing task.`,
       )

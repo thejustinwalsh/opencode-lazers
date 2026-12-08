@@ -1,0 +1,336 @@
+import type { Database } from "bun:sqlite"
+import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
+import { isAncestorAsync, isObjectID } from "./git.ts"
+import type { RunnerStore } from "../store.ts"
+import { readPrDeliveryIn } from "../pr-delivery/store.ts"
+
+export type AcceptedDeliveryArtifact = {
+  planID: string
+  taskID: string
+  artifact: string
+}
+
+export type MergedDeliveryEvidence = {
+  scope: "plan" | "task"
+  targetID: string
+  taskID: string
+  pullRequestID: string
+  pullRequestNumber: number
+  reviewedCommit: string
+  mergedAt: string
+  mergeCommit: string
+  destinationBranch: string
+  planArtifact?: string
+  acceptedArtifacts: AcceptedDeliveryArtifact[]
+}
+
+type PlanLanding = {
+  scope: "plan"
+  planID: string
+  projectID: string
+  artifact: string
+  targetID: string
+  targetBranch: string
+}
+
+type TaskLanding = {
+  scope: "task"
+  projectID: string
+  targetID: string
+  targetBranch: string
+  acceptedArtifacts: AcceptedDeliveryArtifact[]
+}
+
+type MergedLanding = PlanLanding | TaskLanding
+type MergedDeliveryPreflight = MergedLanding & { directory: string; targetHead: string }
+
+type CurrentTargetBinding = Omit<MergedLandingContext, "acceptedArtifacts" | "planArtifact"> & {
+  taskIDs: string[]
+}
+
+type MergedLandingContext = {
+  remote: string
+  repository: string
+  branch: string
+  ownerTaskID: string
+  pullRequest: { id: string; number: number; url: string }
+  reviewedHead: string
+  acceptedArtifacts: AcceptedDeliveryArtifact[]
+  planArtifact?: string
+}
+
+type VerifiedDelivery = {
+  ownerTaskID: string
+  pullRequest: { id: string; number: number; url: string }
+  reviewedHead: string
+  mergedAt: string
+  mergeCommit: string
+  destinationBranch: string
+}
+
+function acceptedPlanArtifactsIn(
+  db: Database,
+  planID: string,
+): AcceptedDeliveryArtifact[] | undefined {
+  const pageSize = 100
+  const artifacts: AcceptedDeliveryArtifact[] = []
+  let afterOrdinal = -1
+  while (true) {
+    const nodes = db
+      .query<
+        { ordinal: number; task_id: string; state: string; artifact: string | null },
+        [string, number, number]
+      >(
+        `SELECT ordinal,task_id,state,artifact FROM runner_nodes
+         WHERE plan_id=? AND ordinal>? ORDER BY ordinal LIMIT ?`,
+      )
+      .all(planID, afterOrdinal, pageSize)
+    if (!nodes.length) break
+    for (const node of nodes) {
+      if (!["accepted", "incorporated"].includes(node.state) || !node.artifact) return undefined
+      artifacts.push({ planID, taskID: node.task_id, artifact: node.artifact })
+    }
+    afterOrdinal = nodes.at(-1)!.ordinal
+  }
+  return artifacts.length ? artifacts : undefined
+}
+
+function acceptedTaskArtifactsIn(
+  db: Database,
+  artifacts: readonly AcceptedDeliveryArtifact[],
+): AcceptedDeliveryArtifact[] | undefined {
+  if (!artifacts.length || new Set(artifacts.map(({ taskID }) => taskID)).size !== artifacts.length)
+    return undefined
+  for (const artifact of artifacts) {
+    const node = db
+      .query<{ state: string; artifact: string | null }, [string, string]>(
+        "SELECT state,artifact FROM runner_nodes WHERE plan_id=? AND task_id=?",
+      )
+      .get(artifact.planID, artifact.taskID)
+    if (node?.state !== "accepted" || node.artifact !== artifact.artifact) return undefined
+  }
+  return [...artifacts]
+}
+
+function currentTargetBindingIn(
+  db: Database,
+  store: RunnerStore,
+  input: MergedLanding,
+): CurrentTargetBinding | undefined {
+  const target = new CodeReviewIntegrationTargetStore(store.repository).targetIn(db, input.targetID)
+  const identity = target?.target
+  const pullRequest = identity?.pullRequest
+  if (
+    !target ||
+    !identity ||
+    identity.projectID !== input.projectID ||
+    identity.branch !== input.targetBranch ||
+    !identity.remote ||
+    !identity.repository ||
+    !identity.landingTaskID ||
+    !isObjectID(target.observedHead) ||
+    !pullRequest?.number ||
+    !pullRequest.id ||
+    !pullRequest.url
+  )
+    return undefined
+  return {
+    remote: identity.remote,
+    repository: identity.repository,
+    branch: identity.branch,
+    ownerTaskID: identity.landingTaskID,
+    taskIDs: identity.taskIDs,
+    pullRequest: { id: pullRequest.id, number: pullRequest.number, url: pullRequest.url },
+    reviewedHead: target.observedHead,
+  }
+}
+
+function acceptedArtifactsForLandingIn(
+  db: Database,
+  store: RunnerStore,
+  input: MergedLanding,
+): AcceptedDeliveryArtifact[] | undefined {
+  if (input.scope === "task") return acceptedTaskArtifactsIn(db, input.acceptedArtifacts)
+  const plan = db
+    .query<{ state: string; artifact: string | null }, [string, string]>(
+      "SELECT state,artifact FROM runner_plans WHERE project_directory=? AND id=?",
+    )
+    .get(store.repository.projectDirectory, input.planID)
+  if (
+    !plan ||
+    (plan.state !== "accepted" && plan.state !== "cleanup-blocked") ||
+    plan.artifact !== input.artifact
+  )
+    return undefined
+  return acceptedPlanArtifactsIn(db, input.planID)
+}
+
+function matchingLandingIn(
+  db: Database,
+  store: RunnerStore,
+  input: MergedLanding,
+): MergedLandingContext | undefined {
+  const binding = currentTargetBindingIn(db, store, input)
+  const acceptedArtifacts = acceptedArtifactsForLandingIn(db, store, input)
+  if (
+    !binding ||
+    !acceptedArtifacts ||
+    !binding.taskIDs.includes(binding.ownerTaskID) ||
+    acceptedArtifacts.some(({ taskID }) => !binding.taskIDs.includes(taskID))
+  )
+    return undefined
+
+  return {
+    remote: binding.remote,
+    repository: binding.repository,
+    branch: binding.branch,
+    ownerTaskID: binding.ownerTaskID,
+    pullRequest: binding.pullRequest,
+    reviewedHead: binding.reviewedHead,
+    acceptedArtifacts,
+    ...(input.scope === "plan" ? { planArtifact: input.artifact } : {}),
+  }
+}
+
+function verifiedDeliveryIn(
+  db: Database,
+  store: RunnerStore,
+  input: MergedLanding,
+  landing: MergedLandingContext,
+): VerifiedDelivery | undefined {
+  const delivery = readPrDeliveryIn(db, store.repository.projectDirectory, input.targetID)
+  const { pullRequest, reviewedHead, ownerTaskID } = landing
+  if (
+    !delivery ||
+    delivery.state !== "merged" ||
+    delivery.projectDirectory !== store.repository.projectDirectory ||
+    delivery.targetID !== input.targetID ||
+    delivery.taskID !== ownerTaskID ||
+    delivery.remote !== landing.remote ||
+    delivery.repository !== landing.repository ||
+    delivery.branch !== landing.branch ||
+    delivery.reviewedHead !== reviewedHead ||
+    delivery.pullRequestID !== pullRequest.id ||
+    delivery.pullRequestNumber !== pullRequest.number ||
+    delivery.pullRequestURL !== pullRequest.url ||
+    delivery.currentHead !== reviewedHead ||
+    !delivery.currentMergedAt ||
+    !isObjectID(delivery.currentMergeCommit)
+  )
+    return undefined
+  // PR Delivery verified this destination when it settled the observation.
+  // A later stack selection need not yield the same authority.
+  const containment = delivery.observation?.containment
+  if (containment?.status !== "checked" || !containment.destinationBranch) return undefined
+
+  return {
+    ownerTaskID,
+    pullRequest,
+    reviewedHead,
+    mergedAt: delivery.currentMergedAt,
+    mergeCommit: delivery.currentMergeCommit,
+    destinationBranch: containment.destinationBranch,
+  }
+}
+
+function matchingMergedDeliveryIn(
+  db: Database,
+  store: RunnerStore,
+  input: MergedLanding,
+): MergedDeliveryEvidence | undefined {
+  const landing = matchingLandingIn(db, store, input)
+  if (!landing) return undefined
+  const verified = verifiedDeliveryIn(db, store, input, landing)
+  if (!verified) return undefined
+  return {
+    scope: input.scope,
+    targetID: input.targetID,
+    taskID: verified.ownerTaskID,
+    pullRequestID: verified.pullRequest.id,
+    pullRequestNumber: verified.pullRequest.number,
+    reviewedCommit: verified.reviewedHead,
+    mergedAt: verified.mergedAt,
+    mergeCommit: verified.mergeCommit,
+    destinationBranch: verified.destinationBranch,
+    ...(landing.planArtifact ? { planArtifact: landing.planArtifact } : {}),
+    acceptedArtifacts: landing.acceptedArtifacts,
+  }
+}
+
+async function verifiedMergedDelivery(
+  store: RunnerStore,
+  input: MergedLanding,
+  directory: string,
+): Promise<MergedDeliveryEvidence | undefined> {
+  const evidence = store.repository.read((db) => matchingMergedDeliveryIn(db, store, input))
+  if (!evidence) return undefined
+  const commits = new Set([
+    ...(evidence.planArtifact ? [evidence.planArtifact] : []),
+    evidence.reviewedCommit,
+    ...evidence.acceptedArtifacts.map(({ artifact }) => artifact),
+  ])
+  for (const commit of commits)
+    if (!(await isAncestorAsync(directory, commit, evidence.mergeCommit).catch(() => false)))
+      return undefined
+  return evidence
+}
+
+export function verifiedMergedPlanDeliveryIn(
+  db: Database,
+  store: RunnerStore,
+  input: Omit<PlanLanding, "scope">,
+): MergedDeliveryEvidence | undefined {
+  return matchingMergedDeliveryIn(db, store, { ...input, scope: "plan" })
+}
+
+export function verifiedMergedTaskDeliveryIn(
+  db: Database,
+  store: RunnerStore,
+  input: Omit<TaskLanding, "scope">,
+): MergedDeliveryEvidence | undefined {
+  return matchingMergedDeliveryIn(db, store, { ...input, scope: "task" })
+}
+
+export async function preflightMergedDelivery(
+  store: RunnerStore,
+  input: MergedDeliveryPreflight,
+): Promise<MergedDeliveryEvidence | undefined> {
+  const deliveryState = store.repository.read(
+    (db) => readPrDeliveryIn(db, store.repository.projectDirectory, input.targetID)?.state,
+  )
+  if (deliveryState !== "merged") return undefined
+  const { directory, targetHead, ...landing } = input
+  const evidence = await verifiedMergedDelivery(store, landing, directory)
+  if (evidence) {
+    if (
+      targetHead !== evidence.reviewedCommit &&
+      !(await isAncestorAsync(directory, targetHead, evidence.mergeCommit).catch(() => false))
+    )
+      throw new Error("The integration target head is not contained in the verified PR merge")
+    return evidence
+  }
+  throw new Error(
+    landing.scope === "plan"
+      ? "The verified merged PR does not contain this plan's current accepted artifacts"
+      : "The verified merged PR does not contain these tasks' current accepted artifacts",
+  )
+}
+
+export function sameMergedDeliveryEvidence(
+  left: MergedDeliveryEvidence,
+  right: MergedDeliveryEvidence,
+): boolean {
+  return (
+    left.scope === right.scope &&
+    left.targetID === right.targetID &&
+    left.taskID === right.taskID &&
+    left.pullRequestID === right.pullRequestID &&
+    left.pullRequestNumber === right.pullRequestNumber &&
+    left.reviewedCommit === right.reviewedCommit &&
+    left.mergedAt === right.mergedAt &&
+    left.mergeCommit === right.mergeCommit &&
+    left.destinationBranch === right.destinationBranch &&
+    left.planArtifact === right.planArtifact &&
+    JSON.stringify(left.acceptedArtifacts) === JSON.stringify(right.acceptedArtifacts)
+  )
+}
