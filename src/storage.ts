@@ -1224,7 +1224,7 @@ export class TaskRepository {
         annotation: classificationRecord(inserted),
       })
     })
-    if (changed) this.notify()
+    if (changed) this.afterCommit(() => this.notify())
     return receipt
   }
 
@@ -1343,7 +1343,7 @@ export class TaskRepository {
         correction: correctionRecord(inserted),
       })
     })
-    if (changed) this.notify()
+    if (changed) this.afterCommit(() => this.notify())
     return receipt
   }
 
