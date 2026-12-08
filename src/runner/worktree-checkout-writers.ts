@@ -109,6 +109,8 @@ export async function checkoutWritersAbsent(source: string, ref = "HEAD") {
       (await linkedConfigStable(source, config)) &&
       (await hookAbsent(source, "post-checkout")) &&
       (await hookAbsent(source, "post-index-change")) &&
+      // Git runs this hook for reference transactions in both source and linked checkouts.
+      (await hookAbsent(source, "reference-transaction")) &&
       !(await filterMayRun(source, ref, config))
     )
   } catch {

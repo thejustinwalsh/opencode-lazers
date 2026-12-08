@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { registerProject } from "../project-key.ts"
 import { meterRepository } from "../runner/read-meter.fixture.ts"
 import { RunnerStore } from "../runner/store.ts"
-import { TaskRepository } from "../storage.ts"
+import { TaskRepository, waitForWriteLock } from "../storage.ts"
 import { openStream } from "../streams/client.ts"
 import { readerPool } from "../streams/pool.ts"
 import { streamColumns } from "../streams/source.ts"
@@ -138,6 +139,32 @@ test("copy-on-write plugin defaults stay scoped to a project and stored settings
   expect(settings()[alpha]).toBe(true)
   isolated.close()
   expect(await streamed(f)).toEqual(f.ops.list())
+})
+
+test("canonical project defaults wait for a transient SQLite writer", async () => {
+  const f = await fixture()
+  const key = f.keys[0]!
+  const lock = new Database(f.path, { create: true, strict: true })
+  lock.exec("PRAGMA journal_mode = WAL")
+  lock.exec("BEGIN IMMEDIATE")
+  let settled = false
+  const update = waitForWriteLock(
+    () => setProjectOverviewDefaults(f.a, projectsDefaultsOf({ worktreeCopyOnWrite: true }, key)),
+    { deadlineMs: 5_000 },
+  ).then(() => {
+    settled = true
+  })
+  try {
+    await Bun.sleep(350)
+    expect(settled).toBe(false)
+  } finally {
+    lock.exec("ROLLBACK")
+    lock.close()
+  }
+  await update
+  expect(
+    f.ops.list().projects.find((project) => project.key === key)?.settings.worktreeCopyOnWrite,
+  ).toBe(true)
 })
 
 async function streamed(f: Fixture) {

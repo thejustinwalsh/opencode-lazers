@@ -379,6 +379,19 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
         await chmod(hook, 0o755)
         return hook
       }
+      const referenceHookLog = join(fixture.state, "reference-transaction-hook.log")
+      const installReferenceTransactionHook = async () => {
+        const hook = (
+          await $`git -C ${root} rev-parse --path-format=absolute --git-path hooks/reference-transaction`.text()
+        ).trim()
+        await mkdir(dirname(hook), { recursive: true })
+        await writeFile(
+          hook,
+          `#!/bin/sh\nset -eu\nprintf '%s\\n' "$PWD" >> ${shellQuote(referenceHookLog)}\n`,
+        )
+        await chmod(hook, 0o755)
+        return hook
+      }
       for (const name of ["post-checkout", "post-index-change"]) {
         const hook = await installSelfRemovingHook(name)
         const unsafe = await nativeCreate(`unsafe-${name}`)
@@ -392,6 +405,20 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
         })
         expect(await Bun.file(hook).exists()).toBe(false)
       }
+
+      const referenceHook = await installReferenceTransactionHook()
+      const unsafeReference = await nativeCreate("unsafe-reference-transaction")
+      const referenceHookDirectories = (await readFile(referenceHookLog, "utf8")).trim().split("\n")
+      expect(referenceHookDirectories).toContain(root)
+      expect(referenceHookDirectories).toContain(unsafeReference.directory)
+      await verifyStartedTree(unsafeReference.directory, false)
+      await releaseWriter(unsafeReference.directory)
+      await cleanStartedTree(unsafeReference.directory)
+      await client.worktree.remove({
+        projectID: project.id,
+        directory: unsafeReference.directory,
+        force: false,
+      })
 
       await client.project.update({ projectID: project.id, commands: { start: "" } })
       await installSelfRemovingHook("post-index-change")
@@ -407,6 +434,22 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
         directory: unsafeTask,
         force: false,
       })
+
+      await writeFile(referenceHookLog, "")
+      const unsafeReferenceTask = await host.worktree({
+        directory: join(worktreeRoot, "unsafe-reference-task"),
+        base: requestedRef,
+      })
+      const taskHookDirectories = (await readFile(referenceHookLog, "utf8")).trim().split("\n")
+      expect(taskHookDirectories).toContain(root)
+      expect(taskHookDirectories).toContain(unsafeReferenceTask)
+      expect(await Bun.file(join(unsafeReferenceTask, "build/deps/value")).exists()).toBe(false)
+      await client.worktree.remove({
+        projectID: project.id,
+        directory: unsafeReferenceTask,
+        force: false,
+      })
+      await unlink(referenceHook)
 
       await linkedCheckoutWriter(
         root,

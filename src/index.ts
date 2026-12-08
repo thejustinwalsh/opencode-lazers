@@ -98,7 +98,7 @@ import { registerProjects } from "./projects/rpc.ts"
 import { registerProjectAgentInstructionDelivery } from "./projects/agent-instructions/delivery.ts"
 import { registerPackagedAgentRequestComposition } from "./agents/request-composition.ts"
 import { projectsDefaultsOf, setProjectOverviewDefaults } from "./projects/overview-store.ts"
-import { taskDatabasePath } from "./storage.ts"
+import { taskDatabasePath, waitForWriteLock } from "./storage.ts"
 import { registerCodeReview } from "./code-review/comparisons/rpc.ts"
 import { registerCodeReviewIntegrations } from "./code-review/integrations/rpc.ts"
 import { registerCodeReviewDiscussions } from "./code-review/discussions/rpc.ts"
@@ -164,7 +164,9 @@ export default Plugin.define({
       const canonical = ctx.location.directory === ctx.location.project.canonical
       const projectsDefaults = projectsDefaultsOf(ctx.options, canonical ? projectKey : undefined)
       if (canonical)
-        yield* Effect.sync(() => setProjectOverviewDefaults(repository, projectsDefaults))
+        yield* Effect.promise(() =>
+          waitForWriteLock(() => setProjectOverviewDefaults(repository, projectsDefaults)),
+        )
       yield* sectionEffect(
         "setup:WorktreeCopyOnWrite",
         Effect.gen(function* () {
