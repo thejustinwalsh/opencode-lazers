@@ -5,7 +5,6 @@ import { mergeIntentTransition, stackWatchTransition, type StackWatchState } fro
 import { reconcileStackWatchIn } from "./reconcile.ts"
 import type { PullRequestSnapshot } from "./host.ts"
 import type { StackWatchMembershipChange } from "./membership.ts"
-import { acceptAutoMergeStackIn } from "../pr-delivery/auto-merge-attention.ts"
 
 export type StackWatchMode = "top" | "through"
 export type StackMemberState = "OPEN" | "CLOSED" | "MERGED"
@@ -74,7 +73,6 @@ export type SelectedStackForTarget = {
 export type StackMergeClaim = {
   targetID: string
   state: "claimed" | "pending" | "submitted" | "hold"
-  autoMergeActionID: string | null
   members: SelectedStackMember[]
   selection: "top" | "through"
   through: number | null
@@ -147,15 +145,13 @@ function mergeClaimIn(
         selection: StackMergeClaim["selection"]
         selected_through: number | null
         selected_trunk: string | null
-        auto_merge_action_id: string | null
         members_json: string
         result_json: string | null
         error: string | null
       },
       [string, string, number]
     >(
-      `SELECT target_id,state,selection,selected_through,selected_trunk,auto_merge_action_id,
-              members_json,result_json,error
+      `SELECT target_id,state,selection,selected_through,selected_trunk,members_json,result_json,error
        FROM runner_stack_merge_claims
        WHERE project_directory=? AND repository=? AND stack_number=?`,
     )
@@ -164,7 +160,6 @@ function mergeClaimIn(
   return {
     targetID: row.target_id,
     state: row.state,
-    autoMergeActionID: row.auto_merge_action_id,
     members: JSON.parse(row.members_json) as SelectedStackMember[],
     selection: row.selection,
     through: row.selected_through,
@@ -172,46 +167,6 @@ function mergeClaimIn(
     result: row.result_json,
     error: row.error,
   }
-}
-
-function landedStackMemberMatches(
-  saved: SelectedStackMember,
-  trunk: string,
-  byNumber: ReadonlyMap<number, PullRequestSnapshot>,
-): boolean {
-  const actual = byNumber.get(saved.number)
-  if (
-    !actual ||
-    actual.state !== "MERGED" ||
-    !actual.mergedAt ||
-    actual.branch !== saved.branch ||
-    actual.head !== saved.head ||
-    !saved.base
-  )
-    return false
-  if (actual.base === saved.base) return true
-  if (actual.base !== trunk || saved.predecessor === null || saved.predecessor === undefined)
-    return false
-  const predecessor = byNumber.get(saved.predecessor)
-  return predecessor?.state === "MERGED" && Boolean(predecessor.mergedAt)
-}
-
-function exactLandedStackChain(
-  claim: StackMergeClaim,
-  observations: readonly PullRequestSnapshot[],
-): boolean {
-  const trunk = claim.trunk
-  if (!trunk || observations.length !== claim.members.length) return false
-  const byNumber = new Map(observations.map((observation) => [observation.number, observation]))
-  const authorizedChain = claim.members.every((saved, index) => {
-    const predecessor = index === 0 ? null : claim.members[index - 1]?.number
-    const expectedBase = index === 0 ? trunk : claim.members[index - 1]?.branch
-    return saved.predecessor === predecessor && saved.base === expectedBase
-  })
-  return (
-    authorizedChain &&
-    claim.members.every((saved) => landedStackMemberMatches(saved, trunk, byNumber))
-  )
 }
 
 function watchForClaimTarget(db: Database, projectDirectory: string, targetID: string) {
@@ -292,7 +247,6 @@ export function installStackWatchSchema(db: Database): void {
       selection TEXT NOT NULL CHECK(selection IN ('top','through')),
       selected_through INTEGER,
       selected_trunk TEXT,
-      auto_merge_action_id TEXT,
       members_json TEXT NOT NULL,
       result_json TEXT,
       error TEXT,
@@ -321,8 +275,6 @@ export function installStackWatchSchema(db: Database): void {
   )
   if (!claimColumns.has("selected_trunk"))
     db.exec("ALTER TABLE runner_stack_merge_claims ADD COLUMN selected_trunk TEXT")
-  if (!claimColumns.has("auto_merge_action_id"))
-    db.exec("ALTER TABLE runner_stack_merge_claims ADD COLUMN auto_merge_action_id TEXT")
   const memberColumns = new Set(
     db
       .query<{ name: string }, []>("PRAGMA table_info('runner_stack_watch_members')")
@@ -782,7 +734,6 @@ export class StackWatchStore {
       through: number | null
       trunk: string
       members: readonly SelectedStackMember[]
-      autoMergeActionID?: string
     },
     owner: string,
     now = Date.now(),
@@ -836,8 +787,7 @@ export class StackWatchStore {
         )
       db.query(
         `INSERT INTO runner_stack_merge_claims(project_directory,repository,stack_number,target_id,state,selection,
-        selected_through,selected_trunk,members_json,auto_merge_action_id,owner,lease_expires_at,
-        created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        selected_through,selected_trunk,members_json,owner,lease_expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       ).run(
         projectDirectory,
         watch.repository,
@@ -848,34 +798,11 @@ export class StackWatchStore {
         selection.through,
         watch.selectedTrunk,
         JSON.stringify(selection.members),
-        selection.autoMergeActionID ?? null,
         owner,
         now + leaseMs,
         now,
         now,
       )
-    })
-  }
-
-  beginMergeSubmission(
-    projectDirectory: string,
-    targetID: string,
-    owner: string,
-    now = Date.now(),
-  ): void {
-    this.repository.atomic((db) => {
-      const claim = db
-        .query<{ state: string }, [string, string, string]>(
-          `SELECT state FROM runner_stack_merge_claims
-           WHERE project_directory=? AND target_id=? AND owner=?`,
-        )
-        .get(projectDirectory, targetID, owner)
-      if (!claim || claim.state !== "claimed")
-        throw new Error("The stack merge claim is no longer current.")
-      db.query(
-        `UPDATE runner_stack_merge_claims SET state=?,updated_at=?
-         WHERE project_directory=? AND target_id=? AND owner=? AND state='claimed'`,
-      ).run(mergeIntentTransition("claimed", "UNKNOWN"), now, projectDirectory, targetID, owner)
     })
   }
 
@@ -888,23 +815,17 @@ export class StackWatchStore {
     now = Date.now(),
   ): void {
     this.repository.atomic((db) => {
-      const claim = db
-        .query<{ state: "claimed" | "pending" }, [string, string, string]>(
-          `SELECT state FROM runner_stack_merge_claims
-           WHERE project_directory=? AND target_id=? AND owner=?`,
-        )
-        .get(projectDirectory, targetID, owner)
-      if (!claim) return
-      const nextState =
-        state === "submitted"
-          ? mergeIntentTransition(claim.state, "ACK")
-          : claim.state === "claimed"
-            ? mergeIntentTransition(claim.state, "UNKNOWN")
-            : claim.state
       db.query(
         `UPDATE runner_stack_merge_claims SET state=?,error=?,updated_at=?,owner=NULL,lease_expires_at=NULL
-         WHERE project_directory=? AND target_id=? AND state=? AND owner=?`,
-      ).run(nextState, error, now, projectDirectory, targetID, claim.state, owner)
+         WHERE project_directory=? AND target_id=? AND state='claimed' AND owner=?`,
+      ).run(
+        mergeIntentTransition("claimed", state === "pending" ? "UNKNOWN" : "ACK"),
+        error,
+        now,
+        projectDirectory,
+        targetID,
+        owner,
+      )
     })
   }
 
@@ -924,17 +845,34 @@ export class StackWatchStore {
       if (expectedWatchID !== undefined && watch.id !== expectedWatchID) return false
       const claim = mergeClaimIn(db, projectDirectory, watch.repository, watch.stackNumber)
       if (!claim || claim.state === "hold") return false
-      if (claim.autoMergeActionID && claim.state === "claimed") return false
-      if (!exactLandedStackChain(claim, observations)) return false
-      if (claim.autoMergeActionID)
-        acceptAutoMergeStackIn(
-          db,
-          projectDirectory,
-          watch.repository,
-          claim.autoMergeActionID,
-          observations,
-          now,
+      if (!claim.trunk || observations.length !== claim.members.length) return false
+      const byNumber = new Map(observations.map((observation) => [observation.number, observation]))
+      const authorizedChain = claim.members.every((saved, index) => {
+        const predecessor = index === 0 ? null : claim.members[index - 1]?.number
+        const expectedBase = index === 0 ? claim.trunk : claim.members[index - 1]?.branch
+        return saved.predecessor === predecessor && saved.base === expectedBase
+      })
+      if (!authorizedChain) return false
+      const landed =
+        claim.members.every((saved) => {
+          const actual = byNumber.get(saved.number)
+          if (!actual || actual.state !== "MERGED" || !actual.mergedAt) return false
+          if (actual.branch !== saved.branch || actual.head !== saved.head) return false
+          if (!saved.base) return false
+          if (actual.base === saved.base) return true
+          return (
+            actual.base === claim.trunk &&
+            saved.predecessor !== null &&
+            saved.predecessor !== undefined &&
+            byNumber.get(saved.predecessor)?.state === "MERGED" &&
+            Boolean(byNumber.get(saved.predecessor)?.mergedAt)
+          )
+        }) &&
+        claim.members.every(
+          (saved, index) =>
+            saved.predecessor === (index === 0 ? null : claim.members[index - 1]?.number),
         )
+      if (!landed) return false
       mergeIntentTransition(claim.state, "LANDED")
       db.query(
         "DELETE FROM runner_stack_merge_claims WHERE project_directory=? AND repository=? AND stack_number=?",

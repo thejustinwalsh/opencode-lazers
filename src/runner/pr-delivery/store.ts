@@ -10,8 +10,9 @@ import { prDeliveryTransition, type PrDeliveryState } from "./machine.ts"
 import { readSelectedStackForTargetIn } from "../stack-watch/store.ts"
 import {
   cancelAutoMergeSubmissionIn,
-  confirmAutoMergeIn,
+  confirmPersistedAutoMergeIn,
   installAutoMergeAttentionSchema,
+  readSubmittedStackTrunkIn,
 } from "./auto-merge-attention.ts"
 
 const MAX_STACK_MEMBERS = 100
@@ -402,11 +403,12 @@ export function readMergeAuthorityIn(db: Database, row: PrDeliveryRow) {
   )
     return
   const selected = selectedMergeMemberIn(db, row)
+  const stackTrunk = readSubmittedStackTrunkIn(db, row) ?? selected?.trunk
   const below = row.currentBelowPullRequest ?? row.lastBelowPullRequest
   // A child may merge before GitHub retargets it. Until that parent lands,
   // containment in the child's reviewed base is not delivery to trunk.
   const mergeParent =
-    !selected &&
+    !stackTrunk &&
     row.expectedBaseBranch === row.destinationBaseBranch &&
     below !== null &&
     row.observation?.defaultBranch !== row.expectedBaseBranch
@@ -417,7 +419,7 @@ export function readMergeAuthorityIn(db: Database, row: PrDeliveryRow) {
     pullRequestNumber: row.pullRequestNumber,
     branch: row.branch,
     head: row.reviewedHead,
-    destinationBranch: mergeParent ? undefined : (selected?.trunk ?? row.expectedBaseBranch),
+    destinationBranch: mergeParent ? undefined : (stackTrunk ?? row.expectedBaseBranch),
     stackNumber: selected?.number,
     intermediateBase: selected ? selected.base : row.destinationBaseBranch,
     ...(mergeParent && { mergeParent }),
@@ -479,35 +481,19 @@ function verifiedMergeIn(db: Database, row: PrDeliveryRow, observation: PrDelive
   )
 }
 
-function observeAutoMergeAttentionIn(
+function cancelDisabledAutoMergeIn(
   db: Database,
   row: PrDeliveryRow,
   observation: PrDeliveryObservation,
-  verifiedMergedContainment: boolean,
-  now: number,
 ): void {
   if (
+    observation.authoritative === true &&
     observation.state === "OPEN" &&
     observation.review?.complete &&
     observation.review.head === observation.head &&
     observation.review.autoMergeEnabled === false
   )
     cancelAutoMergeSubmissionIn(db, row.projectDirectory, row.targetID, observation.head)
-  if (!verifiedMergedContainment) return
-  confirmAutoMergeIn(
-    db,
-    {
-      projectDirectory: row.projectDirectory,
-      targetID: row.targetID,
-      repository: observation.repository,
-      pullRequestNumber: observation.pullRequestNumber,
-      pullRequestURL: observation.pullRequestURL ?? row.pullRequestURL,
-      head: observation.head,
-      mergedAt: observation.mergedAt,
-      mergeCommit: observation.mergeCommit ?? null,
-    },
-    now,
-  )
 }
 
 function unverifiedMergeReason(row: PrDeliveryRow, observation: PrDeliveryObservation) {
@@ -1090,7 +1076,7 @@ export class PrDeliveryStore {
       const headMatchesDelivery = sameReviewedHead || publicationRecovery
       const canSyncBase = stackInfo.validBase && headMatchesDelivery && !identityError
       const verifiedMergedContainment = verifiedMergeIn(db, row, observation)
-      observeAutoMergeAttentionIn(db, row, observation, verifiedMergedContainment, now)
+      if (!identityError) cancelDisabledAutoMergeIn(db, row, observation)
       let actionable =
         identityError ??
         observation.rewriteFailure?.reason ??
@@ -1244,7 +1230,7 @@ export class PrDeliveryStore {
           ? row.currentAbovePullRequest
           : row.lastAbovePullRequest
         : (row.currentAbovePullRequest ?? row.lastAbovePullRequest)
-      return updateRow(
+      const recorded = updateRow(
         db,
         row,
         {
@@ -1278,6 +1264,8 @@ export class PrDeliveryStore {
         },
         now,
       )
+      if (state === "merged") confirmPersistedAutoMergeIn(db, projectDirectory, targetID, now)
+      return recorded
     })
   }
 }

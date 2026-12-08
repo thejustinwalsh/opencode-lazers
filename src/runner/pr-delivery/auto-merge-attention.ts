@@ -10,6 +10,7 @@ export type AutoMergeSubmission = {
   repository: string
   pullRequestNumber: number
   head: string
+  stackTrunk?: string
 }
 
 export type AutoMergeReadback = {
@@ -29,18 +30,6 @@ export type AutoMergeStackMember = {
   head: string
 }
 
-type StackLandedMember = {
-  repository: string
-  number: number
-  url: string
-  state: "OPEN" | "MERGED" | "CLOSED"
-  branch: string
-  base: string
-  head: string
-  mergedAt: string | null
-  mergeCommit?: string | null
-}
-
 const MAX_AUTO_MERGE_STACK_MEMBERS = 100
 
 export function installAutoMergeAttentionSchema(db: Database): void {
@@ -56,6 +45,7 @@ export function installAutoMergeAttentionSchema(db: Database): void {
       head TEXT NOT NULL,
       submitted_at INTEGER NOT NULL,
       submission_state TEXT NOT NULL DEFAULT 'unverified',
+      stack_trunk TEXT,
       enabled_at TEXT,
       confirmed_at INTEGER,
       merged_at TEXT,
@@ -86,6 +76,8 @@ export function installAutoMergeAttentionSchema(db: Database): void {
     db.exec("ALTER TABLE runner_pr_auto_merge_submissions ADD COLUMN operation_action_id TEXT")
   if (!columns.has("enabled_at"))
     db.exec("ALTER TABLE runner_pr_auto_merge_submissions ADD COLUMN enabled_at TEXT")
+  if (!columns.has("stack_trunk"))
+    db.exec("ALTER TABLE runner_pr_auto_merge_submissions ADD COLUMN stack_trunk TEXT")
   db.exec(`
     CREATE INDEX IF NOT EXISTS runner_pr_auto_merge_completion_page
       ON runner_pr_auto_merge_completions(project_directory,sequence);
@@ -163,13 +155,13 @@ function recordAutoMergeAttemptIn(
     .query(
       `INSERT INTO runner_pr_auto_merge_submissions(
          project_directory,target_id,action_id,operation_action_id,task_id,repository,
-         pull_request_number,head,submitted_at,submission_state,enabled_at
-       ) VALUES(?,?,?,?,?,?,?,?,?,'attempted',NULL)
+         pull_request_number,head,submitted_at,submission_state,enabled_at,stack_trunk
+       ) VALUES(?,?,?,?,?,?,?,?,?,'attempted',NULL,?)
        ON CONFLICT(project_directory,target_id,head) DO UPDATE SET
          action_id=excluded.action_id,operation_action_id=excluded.operation_action_id,
          task_id=excluded.task_id,repository=excluded.repository,
          pull_request_number=excluded.pull_request_number,submitted_at=excluded.submitted_at,
-         submission_state='attempted',enabled_at=NULL
+         submission_state='attempted',enabled_at=NULL,stack_trunk=excluded.stack_trunk
        WHERE runner_pr_auto_merge_submissions.submission_state IN ('attempted','cancelled','unverified')`,
     )
     .run(
@@ -182,6 +174,7 @@ function recordAutoMergeAttemptIn(
       submission.pullRequestNumber,
       submission.head,
       now,
+      submission.stackTrunk ?? null,
     )
   return inserted.changes === 1
 }
@@ -202,7 +195,7 @@ function acceptAutoMergeSubmissionIn(
   submission: AutoMergeSubmission,
   enabledAt: string | null = null,
 ): boolean {
-  return (
+  const accepted =
     db
       .query(
         `UPDATE runner_pr_auto_merge_submissions
@@ -240,7 +233,8 @@ function acceptAutoMergeSubmissionIn(
           submission.operationActionID ?? submission.actionID,
         ),
     )
-  )
+  if (accepted) confirmPersistedAutoMergeIn(db, projectDirectory, submission.targetID)
+  return accepted
 }
 
 export function acceptAutoMergeSubmission(
@@ -315,7 +309,8 @@ export function cancelAutoMergeSubmissionIn(
   db.query(
     `UPDATE runner_pr_auto_merge_submissions SET submission_state='cancelled'
      WHERE project_directory=? AND target_id=? AND head=?
-       AND submission_state IN ('attempted','submitted') AND confirmed_at IS NULL`,
+       AND stack_trunk IS NULL AND submission_state IN ('attempted','submitted')
+       AND confirmed_at IS NULL`,
   ).run(projectDirectory, targetID, head)
 }
 
@@ -324,13 +319,21 @@ export function recordAutoMergeStackAttemptsIn(
   projectDirectory: string,
   repository: string,
   operationActionID: string,
+  trunk: string,
   members: readonly AutoMergeStackMember[],
   now: number,
 ): void {
   if (members.length > MAX_AUTO_MERGE_STACK_MEMBERS)
     throw new Error("The automatic stack merge exceeds the retained member limit")
   const sources = members.map((member) =>
-    recordAutoMergeStackMemberIn(db, projectDirectory, repository, operationActionID, member, now),
+    recordAutoMergeStackMemberIn(
+      db,
+      projectDirectory,
+      repository,
+      operationActionID,
+      { ...member, trunk },
+      now,
+    ),
   )
   if (!sources.some((source) => source.actionID === operationActionID))
     throw new Error("The automatic stack operation is not owned by its PR Watch action")
@@ -341,7 +344,7 @@ function recordAutoMergeStackMemberIn(
   projectDirectory: string,
   repository: string,
   operationActionID: string,
-  member: AutoMergeStackMember,
+  member: AutoMergeStackMember & { trunk: string },
   now: number,
 ): AutoMergeSubmission {
   const targets = db
@@ -369,6 +372,7 @@ function recordAutoMergeStackMemberIn(
     repository,
     pullRequestNumber: member.number,
     head: member.head,
+    stackTrunk: member.trunk,
   }
   if (
     !matchesStackMemberReviewAction(action, watch.actionID, member, target.targetID, taskID) ||
@@ -421,7 +425,7 @@ export function markAutoMergeStackSubmittedIn(
   projectDirectory: string,
   repository: string,
   operationActionID: string,
-  members: readonly AutoMergeStackMember[],
+  members: readonly Pick<AutoMergeStackMember, "number" | "head">[],
 ): void {
   for (const member of members) {
     const row = db
@@ -450,90 +454,61 @@ export function markAutoMergeStackSubmittedIn(
   }
 }
 
-export function acceptAutoMergeStackIn(
+export function readSubmittedStackTrunkIn(
   db: Database,
-  projectDirectory: string,
-  repository: string,
-  operationActionID: string,
-  members: readonly StackLandedMember[],
-  now: number,
-): number {
-  if (members.length > MAX_AUTO_MERGE_STACK_MEMBERS)
-    throw new Error("The automatic stack merge exceeds the retained member limit")
-  const submissions = db
-    .query<
-      {
-        targetID: string
-        actionID: string
-        taskID: string
-        pullRequestNumber: number
-        head: string
-        state: string
-      },
-      [string, string, string, number]
-    >(
-      `SELECT target_id AS targetID,action_id AS actionID,task_id AS taskID,
-              pull_request_number AS pullRequestNumber,head,submission_state AS state
-        FROM runner_pr_auto_merge_submissions
-        WHERE project_directory=? AND repository=? AND operation_action_id=?
-          AND submission_state IN ('attempted','submitted') AND confirmed_at IS NULL
-        LIMIT ?`,
-    )
-    .all(projectDirectory, repository, operationActionID, MAX_AUTO_MERGE_STACK_MEMBERS + 1)
-  if (submissions.length > MAX_AUTO_MERGE_STACK_MEMBERS)
-    throw new Error("The automatic stack merge exceeds the retained member limit")
-  let confirmed = 0
-  for (const row of submissions) {
-    const member = members.find(
-      (candidate) =>
-        candidate.repository === repository &&
-        candidate.number === row.pullRequestNumber &&
-        candidate.head === row.head &&
-        candidate.branch ===
-          db
-            .query<{ branch: string }, [string, string]>(
-              `SELECT branch FROM code_review_integration_targets
-               WHERE project_directory=? AND target_id=?`,
-            )
-            .get(projectDirectory, row.targetID)?.branch,
-    )
-    if (!member || member.state !== "MERGED" || !member.mergedAt || !member.mergeCommit) continue
-    const submission: AutoMergeSubmission = {
-      actionID: row.actionID,
-      operationActionID,
-      taskID: row.taskID,
-      targetID: row.targetID,
-      repository,
-      pullRequestNumber: row.pullRequestNumber,
-      head: row.head,
-    }
-    acceptAutoMergeSubmissionIn(db, projectDirectory, submission)
-    if (
-      confirmAutoMergeIn(
-        db,
-        {
-          projectDirectory,
-          targetID: row.targetID,
-          repository,
-          pullRequestNumber: member.number,
-          pullRequestURL: member.url,
-          head: member.head,
-          mergedAt: member.mergedAt,
-          mergeCommit: member.mergeCommit,
-        },
-        now,
+  row: Pick<
+    AutoMergeReadback,
+    "projectDirectory" | "targetID" | "repository" | "pullRequestNumber"
+  > & {
+    reviewedHead: string
+  },
+): string | null {
+  return (
+    db
+      .query<{ trunk: string }, [string, string, string, number, string]>(
+        `SELECT stack_trunk AS trunk FROM runner_pr_auto_merge_submissions
+     WHERE project_directory=? AND target_id=? AND repository=? AND pull_request_number=?
+       AND head=? AND stack_trunk IS NOT NULL AND submission_state='submitted'`,
       )
-    )
-      confirmed++
-  }
-  return confirmed
+      .get(
+        row.projectDirectory,
+        row.targetID,
+        row.repository,
+        row.pullRequestNumber,
+        row.reviewedHead,
+      )?.trunk ?? null
+  )
 }
 
-export function confirmAutoMergeIn(
+// Either the CLI acknowledgement or PR Delivery's verified read can arrive first.
+export function confirmPersistedAutoMergeIn(
   db: Database,
-  readback: AutoMergeReadback,
-  now: number,
-): boolean {
+  projectDirectory: string,
+  targetID: string,
+  now = Date.now(),
+): void {
+  const readback = db
+    .query<AutoMergeReadback, [string, string]>(
+      `SELECT delivery.project_directory AS projectDirectory,delivery.target_id AS targetID,
+            delivery.repository,delivery.pull_request_number AS pullRequestNumber,
+            coalesce(json_extract(delivery.observation_json,'$.pullRequestURL'),delivery.pull_request_url) AS pullRequestURL,
+            delivery.current_head AS head,delivery.current_merged_at AS mergedAt,
+            delivery.current_merge_commit AS mergeCommit
+     FROM runner_pr_deliveries delivery
+     JOIN runner_pr_auto_merge_submissions submission
+       ON submission.project_directory=delivery.project_directory AND submission.target_id=delivery.target_id
+      AND submission.repository=delivery.repository AND submission.pull_request_number=delivery.pull_request_number
+      AND submission.head=delivery.current_head
+     WHERE delivery.project_directory=? AND delivery.target_id=? AND delivery.state='merged'
+       AND submission.submission_state='submitted' AND submission.attention_json IS NULL
+       AND (submission.stack_trunk IS NULL OR submission.stack_trunk=
+            json_extract(delivery.observation_json,'$.containment.destinationBranch'))`,
+    )
+    .get(projectDirectory, targetID)
+  if (readback) confirmAutoMergeIn(db, readback, now)
+}
+
+function confirmAutoMergeIn(db: Database, readback: AutoMergeReadback, now: number): boolean {
   if (!readback.mergedAt || !readback.mergeCommit) return false
   const submission = db
     .query<

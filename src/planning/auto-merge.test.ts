@@ -110,6 +110,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   let allowed = true
   let observedBase = "main"
   let observedBaseRevision = "b".repeat(40)
+  const commandObserver: { onMerge?: () => void } = {}
   const host = {
     observePullRequest: async () => ({
       repository: "github.com/acme/project",
@@ -158,6 +159,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
       }
     enabled = true
     enabledAt = new Date(Date.now() + 1_000).toISOString()
+    commandObserver.onMerge?.()
     return { code: 0, stdout: "", stderr: "" }
   }
   const controls = {
@@ -516,19 +518,6 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
       "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,due_at) VALUES(?,?,?,?,?)",
     ).run(replacement.id, "/project", targetID, JSON.stringify(replacement), now)
   })
-  await dispatch("new-owner")
-  releaseFirstRead()
-  await oldOwner
-  const storedAction = repository.read((db) =>
-    db
-      .query<{ disposition: string | null; due_at: number | null; attempts: number }, [string]>(
-        "SELECT disposition,due_at,attempts FROM runner_pr_review_actions WHERE id=?",
-      )
-      .get(replacement.id),
-  )
-  expect(calls.filter((args) => args[0] === "pr")).toHaveLength(1)
-  expect(storedAction).toEqual({ disposition: "submitted", due_at: null, attempts: 1 })
-  expect(notifications).toBe(0)
   const mergeCommit = "c".repeat(40)
   const mergedReadback = {
     ...standalone,
@@ -546,7 +535,6 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
       destinationBranch: "main",
     },
   }
-  expect(delivery.observe("/project", targetID, mergedReadback).state).toBe("merged")
   const completions = () =>
     repository.read((db) =>
       db
@@ -557,6 +545,24 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
         .all("/project", targetID)
         .map((row) => JSON.parse(row.attention_json)),
     )
+  commandObserver.onMerge = () => {
+    expect(delivery.observe("/project", targetID, mergedReadback).state).toBe("merged")
+    expect(completions()).toEqual([])
+  }
+  await dispatch("new-owner")
+  releaseFirstRead()
+  await oldOwner
+  const storedAction = repository.read((db) =>
+    db
+      .query<{ disposition: string | null; due_at: number | null; attempts: number }, [string]>(
+        "SELECT disposition,due_at,attempts FROM runner_pr_review_actions WHERE id=?",
+      )
+      .get(replacement.id),
+  )
+  expect(calls.filter((args) => args[0] === "pr")).toHaveLength(1)
+  // The terminal delivery invalidated the action lease, not the CLI acknowledgement.
+  expect(storedAction).toEqual({ disposition: null, due_at: 100, attempts: 0 })
+  expect(notifications).toBe(0)
   expect(completions()).toMatchObject([
     {
       kind: "autoMergeCompleted",

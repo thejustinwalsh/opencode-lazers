@@ -65,7 +65,7 @@ export const schemaModules = {
     tables: ["runner_publications"],
   },
   "runner-stack-watch": {
-    generation: 3,
+    generation: 2,
     source: "src/runner/stack-watch/store.ts",
     tables: [
       "runner_stack_watches",
@@ -75,7 +75,7 @@ export const schemaModules = {
     ],
   },
   "runner-pr-delivery": {
-    generation: 10,
+    generation: 11,
     source: "src/runner/pr-delivery/store.ts",
     tables: [
       "runner_pr_deliveries",

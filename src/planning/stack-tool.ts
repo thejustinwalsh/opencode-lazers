@@ -517,16 +517,7 @@ export class StackControls {
         }
       const selectedTrunk = watch.selectedTrunk
       const automaticActionID = actionLease ? input.actionID : undefined
-      const submittedMembers = approved.filter(
-        (selected) =>
-          current.snapshot.members.find((member) => member.number === selected.number)?.state ===
-          "OPEN",
-      )
-      if (!submittedMembers.some((member) => member.number === pullRequestNumber))
-        return {
-          status: "unavailable",
-          reason: "The automatic merge target is not an open member of the selected prefix.",
-        }
+      let submittedMembers: StackMergeResult["submittedMembers"] = []
       if (this.reconcileTaskPR) {
         const reconciliationIssue = await this.reconcileSelectedMergeMembers(
           target.repository,
@@ -560,8 +551,9 @@ export class StackControls {
           targetPullRequest: approved.at(-1)!.number,
           expectedTrunk: watch.selectedTrunk ?? undefined,
           signal,
-          beforeSubmit: () => {
+          beforeSubmit: (members) => {
             actionLease?.assertCurrent()
+            const open = members.filter((member) => member.state === "OPEN")
             this.repository.atomic((db) => {
               this.watches.claimMerge(
                 this.repository.projectDirectory,
@@ -571,7 +563,6 @@ export class StackControls {
                   through: watch.selectedThrough,
                   trunk: selectedTrunk,
                   members: approved,
-                  ...(automaticActionID && { autoMergeActionID: automaticActionID }),
                 },
                 claimID,
               )
@@ -581,48 +572,47 @@ export class StackControls {
                   this.repository.projectDirectory,
                   target.repository!,
                   automaticActionID,
-                  submittedMembers,
+                  selectedTrunk,
+                  open,
                   Date.now(),
                 )
-              this.watches.beginMergeSubmission(
-                this.repository.projectDirectory,
-                target.id,
-                claimID,
-              )
               // If acquiring the claim outlasted the review lease, roll it back before any CLI call.
               actionLease?.assertCurrent()
             })
+            submittedMembers = open.map(({ number, head }) => ({ number, head }))
             submitted = true
+          },
+          onSubmitted: () => {
+            this.repository.atomic((db) => {
+              if (automaticActionID)
+                markAutoMergeStackSubmittedIn(
+                  db,
+                  this.repository.projectDirectory,
+                  target.repository!,
+                  automaticActionID,
+                  submittedMembers,
+                )
+              this.watches.finishMerge(
+                this.repository.projectDirectory,
+                target.id,
+                claimID,
+                "submitted",
+                null,
+              )
+            })
+            submitted = false
           },
           mergeMethod: input.mergeMethod,
           expectedMembers: approved,
         },
         this.command,
       )
-      if (automaticActionID)
-        this.repository.atomic((db) =>
-          markAutoMergeStackSubmittedIn(
-            db,
-            this.repository.projectDirectory,
-            target.repository!,
-            automaticActionID,
-            submittedMembers,
-          ),
-        )
-      this.watches.finishMerge(
-        this.repository.projectDirectory,
-        target.id,
-        claimID,
-        "submitted",
-        null,
-      )
-      submitted = false
       actionLease?.assertCurrent()
       const merge: StackMergeResult = {
         targetID: target.id,
         selection,
         status: "started",
-        submittedMembers: submittedMembers.map(({ number, head }) => ({ number, head })),
+        submittedMembers,
         ...(merged ? { snapshot: merged } : {}),
       }
       await this.reconcileSubmittedMerge(target.id, signal, actionLease)

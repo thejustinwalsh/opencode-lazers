@@ -71,7 +71,8 @@ export type StackLinkInput = StackWatchInput & {
 }
 
 export type StackMergeInput = StackWatchInput & {
-  beforeSubmit?: () => void
+  beforeSubmit?: (members: readonly StackMember[]) => void
+  onSubmitted?: () => void
   signal?: AbortSignal
   stackNumber: number
   expectedTrunk?: string
@@ -584,22 +585,23 @@ async function submitStackMerge(
     ["stack", "merge", targetArg, "--yes", `--${input.mergeMethod}`],
     input.signal,
   )
-  input.signal?.throwIfAborted()
   return result
 }
 
 async function observeSubmittedStackMerge(
   input: StackMergeInput,
   run: StackHostCommand,
-): Promise<StackSnapshot> {
+): Promise<StackSnapshot | undefined> {
   const after = await observeStack(
     { ...input, expected: { stackNumber: input.stackNumber } },
     run,
     input.signal,
   )
   input.signal?.throwIfAborted()
-  if (after.status === "unavailable")
+  if (after.status === "unavailable") {
+    if (input.onSubmitted) return undefined
     fail("Merge was submitted but GitHub confirmation failed; do not retry automatically")
+  }
   return after.snapshot
 }
 
@@ -660,8 +662,9 @@ export async function mergeStack(
   }
   await assertMergeTargetIsUnambiguous(input, before, targetMember, run)
   const targetArg = String(targetMember.number)
-  input.beforeSubmit?.()
+  input.beforeSubmit?.(before.members.slice(0, targetIndex + 1))
   const result = await submitStackMerge(input, run, targetArg)
   if (result.code !== 0) fail(result.stderr || "gh stack merge failed")
+  input.onSubmitted?.()
   return observeSubmittedStackMerge(input, run)
 }

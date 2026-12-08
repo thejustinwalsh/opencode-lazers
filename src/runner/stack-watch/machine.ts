@@ -42,7 +42,7 @@ export const stackMergeMachine = createMachine({
     idle: { on: { SEND: "claimed" } },
     claimed: { on: { ACK: "submitted", UNKNOWN: "pending", LANDED: "idle", DISPOSED: "idle" } },
     submitted: { on: { LANDED: "idle", DISPOSED: "idle" } },
-    pending: { on: { ACK: "submitted", LANDED: "idle", DISPOSED: "idle" } },
+    pending: { on: { LANDED: "idle", DISPOSED: "idle" } },
   },
 })
 
