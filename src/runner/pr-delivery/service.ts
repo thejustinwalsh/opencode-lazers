@@ -11,6 +11,7 @@ import {
   type ReviewPolicy,
 } from "./review-watch.ts"
 import { sameObservedPullRequest } from "../../code-review/integrations/pr-identity.ts"
+import { mayPromoteDraftIn } from "./draft-authority.ts"
 import {
   deliveryPullRequest,
   matchesPullRequestObservation,
@@ -18,13 +19,13 @@ import {
 } from "./identity.ts"
 import type { CommentJudge } from "./comment-triage.ts"
 import { globalSettingsIn, repositoryReviewIn } from "../../projects/settings.ts"
-import { readPublicationIn } from "../publication/store.ts"
 import { randomUUID } from "node:crypto"
 import type { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import {
   PrDeliveryStore,
   publicationRewriteParent,
+  readMergeAuthorityIn,
   restackedParent,
   type PrDeliveryInput,
   type PrDeliveryObservation,
@@ -541,6 +542,7 @@ export class PrDeliveryService {
   ): Promise<PrDeliveryRow> {
     const row = this.store.read(this.options.repository.projectDirectory, targetID)
     if (!row) throw new Error("The PR delivery target is not bound")
+    const mergeDestination = this.options.repository.read((db) => readMergeAuthorityIn(db, row))
     const controller = new AbortController()
     const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
     const previousParent = row.currentBelowPullRequest ?? row.lastBelowPullRequest
@@ -572,6 +574,7 @@ export class PrDeliveryService {
           remote: row.remote,
           repository: row.repository,
           pullRequestNumber: row.pullRequestNumber,
+          ...(mergeDestination && { mergeDestination }),
           includeDraftReview: watchDraft,
           includeReview:
             explicit ||
@@ -580,9 +583,6 @@ export class PrDeliveryService {
           ...(previousParent && {
             previousParent: { number: previousParent, branch: previousParentBranch },
           }),
-          ...((row.currentStackNumber ?? row.lastStackNumber)
-            ? { expectedStackNumber: row.currentStackNumber ?? row.lastStackNumber! }
-            : {}),
         },
         AbortSignal.any([requestSignal, AbortSignal.timeout(this.timeoutMs)]),
       )
@@ -777,6 +777,10 @@ export class PrDeliveryService {
     if (!observation.draft && !pendingReviewers.length && !watch?.enrollment?.failure) return
     let problem: string | undefined
     let requested: string[] = []
+    const canPromoteDraft = () =>
+      this.options.repository.read((db) =>
+        mayPromoteDraftIn(db, this.targets, row, observation, draftChecks),
+      )
     try {
       const result = await enroll(
         {
@@ -787,14 +791,9 @@ export class PrDeliveryService {
           expectedHead: observation.head,
           expectedBaseBranch: row.expectedBaseBranch,
           expectedBaseRevision: observation.baseRevision,
+          canPromoteDraft,
           policy: {
-            promoteDraft:
-              policy.promoteDraft === true &&
-              this.options.repository.read(
-                (db) =>
-                  readPublicationIn(db, row.projectDirectory, row.targetID)?.reviewedCommit ===
-                  observation.head,
-              ),
+            promoteDraft: policy.promoteDraft === true && canPromoteDraft(),
             draftChecks,
             reviewers: pendingReviewers,
             workflowReviewers: apps,

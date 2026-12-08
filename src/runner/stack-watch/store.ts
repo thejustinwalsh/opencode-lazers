@@ -59,6 +59,17 @@ export type SelectedStackMember = {
   baseHead?: string
   predecessor?: number | null
 }
+
+export type SelectedStackForTarget = {
+  taskID: string
+  pullRequestNumber: number
+  remote: string
+  repository: string
+  stackNumber: number
+  trunk: string
+  members: SelectedStackMember[]
+}
+
 export type StackMergeClaim = {
   targetID: string
   state: "claimed" | "pending" | "submitted" | "hold"
@@ -320,6 +331,37 @@ function watchForTarget(db: Database, project: string, targetID: string) {
     )
     .get(project, targetID)
   return direct ? rowIn(db, direct.id) : undefined
+}
+
+export function readSelectedStackForTargetIn(
+  db: Database,
+  projectDirectory: string,
+  targetID: string,
+): SelectedStackForTarget | undefined {
+  if (
+    !db
+      .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_stack_watch_targets'")
+      .get()
+  )
+    return undefined
+  const watch = watchForTarget(db, projectDirectory, targetID)
+  if (!watch?.selectedTrunk || !watch.selectedMembers?.length) return undefined
+  const binding = db
+    .query<{ taskID: string | null; pullRequestNumber: number }, [string, string]>(
+      `SELECT task_id AS taskID,pull_request_number AS pullRequestNumber
+       FROM runner_stack_watch_targets WHERE watch_id=? AND target_id=? LIMIT 1`,
+    )
+    .get(watch.id, targetID)
+  if (!binding?.taskID) return undefined
+  return {
+    taskID: binding.taskID,
+    pullRequestNumber: binding.pullRequestNumber,
+    remote: watch.remote,
+    repository: watch.repository,
+    stackNumber: watch.stackNumber,
+    trunk: watch.selectedTrunk,
+    members: watch.selectedMembers,
+  }
 }
 
 function requireWatch(db: Database, project: string, targetID: string) {

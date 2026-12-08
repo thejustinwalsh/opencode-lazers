@@ -286,6 +286,18 @@ test("delivery makes an uncontained merge actionable instead of treating it as d
   )
   expect(row.state).toBe("reconcile")
   expect(row.reason).toContain("unauthorized destination")
+  const unknown = store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      state: "MERGED",
+      mergedAt: "2026-12-05T12:00:00Z",
+      mergeCommit: commit("e"),
+      containment: { status: "not-required" },
+    }),
+  )
+  expect(unknown.state).toBe("reconcile")
+  expect(unknown.reason).toContain("verified containment")
 })
 
 test("delivery does not accept a merged PR in an unrelated base even when the commit is contained", () => {
@@ -318,23 +330,33 @@ test("delivery does not accept a merged PR in an unrelated base even when the co
 
 test("delivery accepts a merged intermediate-base PR after its stack disappears when containment is verified", () => {
   const repo = repository()
-  target(repo)
+  const original = input({ baseBranch: "feature/base" })
+  target(repo, original)
   const store = new PrDeliveryStore(repo)
-  store.bind(input())
+  store.bind(original)
   store.observe(
     projectDirectory,
     targetID,
     observation({
+      base: "feature/base",
       stack: {
         number: 8,
         repository: "github.com/acme/project",
         trunk: "main",
         members: [
           {
+            number: 11,
+            branch: "feature/base",
+            head: commit("c"),
+            base: "main",
+            state: "OPEN",
+            mergedAt: null,
+          },
+          {
             number: 12,
             branch: "feature/task",
             head: commit("b"),
-            base: "main",
+            base: "feature/base",
             state: "OPEN",
             mergedAt: null,
           },
@@ -342,28 +364,66 @@ test("delivery accepts a merged intermediate-base PR after its stack disappears 
       },
     }),
   )
-  const row = store.observe(
+  const delayed = {
+    state: "MERGED" as const,
+    base: "feature/base",
+    mergedAt: "2026-12-05T12:00:00Z",
+    mergeCommit: commit("e"),
+    stackStatus: "gone" as const,
+    defaultBranch: "main",
+  }
+  const landedParent = {
+    number: 11,
+    branch: "feature/base",
+    destination: "main",
+    mergedAt: "2026-12-06T12:00:00Z",
+  }
+  const first = store.observe(
     projectDirectory,
     targetID,
     observation({
-      state: "MERGED",
-      base: "feature/base",
-      mergedAt: "2026-12-05T12:00:00Z",
-      mergeCommit: commit("e"),
-      stackStatus: "gone",
+      ...delayed,
       containment: {
         status: "checked",
-        contained: true,
-        compareStatus: "ahead",
+        contained: false,
+        compareStatus: "behind",
         aheadBy: 0,
-        behindBy: 0,
+        behindBy: 1,
         mergeCommit: commit("e"),
         defaultBranch: "main",
+        destinationBranch: "main",
       },
     }),
   )
-  expect(row.state).toBe("merged")
-  expect(row.currentMergedAt).toBe("2026-12-05T12:00:00Z")
+  expect(first).toMatchObject({ state: "reconcile", lastBelowPullRequest: 11 })
+  const contained = observation({
+    ...delayed,
+    landedParent,
+    containment: {
+      status: "checked",
+      contained: true,
+      compareStatus: "ahead",
+      aheadBy: 1,
+      behindBy: 0,
+      mergeCommit: commit("e"),
+      defaultBranch: "main",
+      destinationBranch: "main",
+    },
+  })
+  for (const facts of [
+    { ...contained, landedParent: undefined },
+    { ...contained, landedParent: { ...landedParent, number: 10 } },
+    { ...contained, base: "unrelated" },
+    { ...contained, containment: undefined },
+  ])
+    expect(store.observe(projectDirectory, targetID, facts).state).toBe("reconcile")
+  expect(store.observe(projectDirectory, targetID, contained)).toMatchObject({
+    state: "merged",
+    currentMergedAt: delayed.mergedAt,
+    expectedBaseBranch: "feature/base",
+    nextWakeAt: null,
+    reason: null,
+  })
 })
 
 test("replan adopts an explicitly reviewed base and requires a fresh remote observation", () => {

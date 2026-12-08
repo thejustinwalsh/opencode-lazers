@@ -129,7 +129,7 @@ function rowIn(db: Database, id: string): PublicationRow | undefined {
   )
 }
 
-function rowForTargetIn(
+export function readPublicationRowIn(
   db: Database,
   projectDirectory: string,
   targetID: string,
@@ -175,7 +175,7 @@ export function enqueuePublicationIn(
   input: PublicationInput,
   now = Date.now(),
 ): PublicationRow {
-  const existing = rowForTargetIn(db, input.projectDirectory, input.targetID)
+  const existing = readPublicationRowIn(db, input.projectDirectory, input.targetID)
   if (existing) {
     assertImmutable(existing, input, db)
     if (existing.reviewedCommit !== input.reviewedCommit) {
@@ -254,7 +254,7 @@ export class PublicationStore {
 
   enqueue(input: PublicationInput, now = Date.now()): PublicationRow {
     const previous = this.repository.read((db) =>
-      rowForTargetIn(db, input.projectDirectory, input.targetID),
+      readPublicationRowIn(db, input.projectDirectory, input.targetID),
     )
     const row = this.repository.atomic((db) => enqueuePublicationIn(db, input, now))
     if (

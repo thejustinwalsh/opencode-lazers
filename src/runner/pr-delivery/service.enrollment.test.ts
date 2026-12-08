@@ -38,6 +38,11 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
   installPublication(repository)
   installPrDelivery(repository)
   repository.atomic((db) => {
+    db.exec(`
+      CREATE TABLE runner_plans(id TEXT PRIMARY KEY,project_directory TEXT NOT NULL,state TEXT NOT NULL);
+      CREATE TABLE runner_nodes(plan_id TEXT NOT NULL,task_id TEXT NOT NULL,state TEXT NOT NULL);
+      CREATE TABLE runner_attempts(id TEXT PRIMARY KEY,plan_id TEXT NOT NULL,task_id TEXT NOT NULL,state TEXT NOT NULL);
+    `)
     db.query(
       `INSERT INTO code_review_integration_targets(
         project_directory,target_id,project_id,branch,base_branch,base_revision,
@@ -77,6 +82,8 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
     )
   })
   const promotionAttempts: boolean[] = []
+  let beforePromotion: (() => void) | undefined
+  let authorizedAfterReadback: boolean | undefined
   const host: PrDeliveryHost = {
     async observePullRequest() {
       return remote
@@ -84,6 +91,11 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
     async enrollPullRequest(input, _signal) {
       if (remote.draft) {
         promotionAttempts.push(input.policy.promoteDraft === true)
+        if (beforePromotion) {
+          beforePromotion()
+          beforePromotion = undefined
+          authorizedAfterReadback = input.canPromoteDraft?.()
+        }
         return {
           status: "pending",
           promoted: false,
@@ -161,10 +173,97 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
     publication.enqueue({ ...input, reviewedCommit: "c".repeat(40) }, now)
     now += 600_000
     await running.tick()
+    expect(promotionAttempts.at(-1)).toBe(false)
     publication.enqueue({ ...input, reviewedCommit: head }, now)
     now += 600_000
     await running.tick()
-    expect(promotionAttempts.slice(-2)).toEqual([false, true])
+    expect(promotionAttempts.at(-1)).toBe(true)
+    publication.enqueue({ ...input, reviewedCommit: "c".repeat(40) }, now)
+    const [initialPublication] = publication.claimDue("publisher", now, 120_000, 1)
+    expect(initialPublication).toBeDefined()
+    expect(
+      publication.markPublished(
+        initialPublication!.leaseOwner!,
+        initialPublication!.id,
+        {
+          pullRequestID: "PR_21",
+          pullRequestNumber: 21,
+          pullRequestURL: remote.pullRequestURL!,
+          pullRequestTitle: "Task",
+        },
+        now,
+      ),
+    ).toBe(true)
+    now += 600_000
+    await running.tick()
+    expect(promotionAttempts.at(-1)).toBe(true)
+    repository.atomic((db) => {
+      db.query("INSERT INTO runner_plans VALUES(?,?,?)").run(
+        "specialist-plan",
+        directory,
+        "running",
+      )
+      db.query("INSERT INTO runner_nodes VALUES(?,?,?)").run(
+        "specialist-plan",
+        "specialist-task",
+        "running",
+      )
+      db.query(
+        `INSERT INTO runner_pr_check_decisions(
+          project_directory,target_id,action_id,action_json,response
+        ) VALUES(?,?,?,?,?)`,
+      ).run(
+        directory,
+        targetID,
+        "check-action",
+        JSON.stringify({
+          id: "check-action",
+          kind: "checkFailed",
+          targetID,
+          taskID,
+          pullRequestNumber: remote.pullRequestNumber,
+          head: "c".repeat(40),
+        }),
+        JSON.stringify({
+          actionID: "check-action",
+          taskID,
+          outcome: "request-verification",
+          commit: head,
+          specialistTaskID: "specialist-task",
+          planID: "specialist-plan",
+        }),
+      )
+    })
+    now += 600_000
+    await running.tick()
+    expect(promotionAttempts.at(-1)).toBe(false)
+    repository.atomic((db) => {
+      db.query("UPDATE runner_plans SET state='cleanup-blocked' WHERE id='specialist-plan'").run()
+      db.query(
+        "UPDATE runner_nodes SET state='accepted' WHERE plan_id='specialist-plan' AND task_id='specialist-task'",
+      ).run()
+      db.query("UPDATE code_review_integration_targets SET base_revision=? WHERE target_id=?").run(
+        "d".repeat(40),
+        targetID,
+      )
+    })
+    now += 600_000
+    await running.tick()
+    expect(promotionAttempts.slice(-3)).toEqual([true, false, true])
+    beforePromotion = () =>
+      repository.atomic((db) =>
+        db
+          .query(
+            `UPDATE code_review_integration_targets
+             SET review_policy_json=json_set(review_policy_json,'$.promoteDraft',json('false'))
+             WHERE target_id=?`,
+          )
+          .run(targetID),
+      )
+    now += 600_000
+    await running.tick()
+    expect(promotionAttempts.at(-1)).toBe(true)
+    expect(authorizedAfterReadback).toBe(false)
     await running.stop()
   } finally {
     repository.close()

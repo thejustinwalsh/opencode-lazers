@@ -91,6 +91,7 @@ function stack(number = 7) {
 
 function commandFor(options: {
   pullRequest?: string
+  parent?: string
   repository?: string
   compare?: string
   stack?: string | null
@@ -100,6 +101,8 @@ function commandFor(options: {
     calls.push([executable, args])
     if (executable === "git") return { code: 0, stdout: remoteURL, stderr: "" }
     const path = args.find((arg) => arg.startsWith("repos/")) ?? ""
+    if (path.endsWith("/pulls/20") && options.parent)
+      return { code: 0, stdout: options.parent, stderr: "" }
     if (path.includes("/pulls/"))
       return { code: 0, stdout: options.pullRequest ?? pullRequest(), stderr: "" }
     if (path.includes("/compare/")) return { code: 0, stdout: options.compare ?? "{}", stderr: "" }
@@ -159,6 +162,80 @@ test("observes current PR facts and ordered stack neighbors from the remote", as
   })
   expect(calls.some(([, args]) => args.some((arg) => arg.includes("/stacks")))).toBe(true)
   expect(result.containment).toEqual({ status: "not-required" })
+
+  const currentHead = oid("4")
+  const changedStack = JSON.parse(stack()) as {
+    pull_requests: Array<Record<string, unknown> & { number: number }>
+  }
+  const changedMember = changedStack.pull_requests.find((entry) => entry.number === 21)!
+  changedMember.head = {
+    ref: "feat/task-21",
+    sha: currentHead,
+    repo: { url: "https://api.github.com/repos/acme/project" },
+  }
+  const changedPullRequest = pullRequest({
+    head: {
+      ref: "feat/task-21",
+      sha: currentHead,
+      repo: { url: "https://api.github.com/repos/acme/project" },
+    },
+  })
+  const staleAuthority = {
+    repository,
+    pullRequestNumber: 21,
+    branch: "feat/task-21",
+    head: oid("1"),
+  }
+  const changedHost = commandFor({
+    pullRequest: changedPullRequest,
+    stack: JSON.stringify(changedStack),
+  })
+  const changedOpen = await githubPrDeliveryHost(changedHost.command).observePullRequest({
+    ...input,
+    mergeDestination: { ...staleAuthority, destinationBranch: "main" },
+  })
+  expect(changedOpen.head).toBe(currentHead)
+
+  const mergedPullRequest = pullRequest({
+    state: "closed",
+    merged_at: "2026-12-05T00:00:00Z",
+    merge_commit_sha: oid("9"),
+    head: {
+      ref: "feat/task-21",
+      sha: currentHead,
+      repo: { url: "https://api.github.com/repos/acme/project" },
+    },
+  })
+  const mergedHost = commandFor({ pullRequest: mergedPullRequest, stack: null })
+  const host = githubPrDeliveryHost(mergedHost.command)
+  const observed = await host.observePullRequest({
+    ...input,
+    mergeDestination: { ...staleAuthority, destinationBranch: "release" },
+  })
+  expect(observed).toMatchObject({
+    authoritative: true,
+    state: "MERGED",
+    head: currentHead,
+    mergedAt: "2026-12-05T00:00:00Z",
+    mergeCommit: oid("9"),
+    containment: { status: "not-checked", reason: "merged-pr-head-not-reviewed" },
+  })
+  expect(mergedHost.calls.some(([, args]) => args.some((arg) => arg.includes("/compare/")))).toBe(
+    false,
+  )
+
+  for (const mismatch of [
+    { repository: "github.com/acme/other" },
+    { pullRequestNumber: 20 },
+    { branch: "feat/other" },
+  ]) {
+    await expect(
+      host.observePullRequest({
+        ...input,
+        mergeDestination: { ...staleAuthority, ...mismatch, destinationBranch: "release" },
+      }),
+    ).rejects.toThrow("authorized merge destination")
+  }
 })
 
 test("confirms a standalone PR only when stack discovery returns no stack", async () => {
@@ -173,6 +250,21 @@ test("checks a merged PR whose non-default base may have landed in the default b
   const mergeCommit = oid("9")
   const { command, calls } = commandFor({
     stack: null,
+    parent: pullRequest({
+      number: 20,
+      state: "closed",
+      merged_at: "2026-12-06T00:00:00Z",
+      base: {
+        ref: "main",
+        sha: oid("a"),
+        repo: { url: "https://api.github.com/repos/acme/project" },
+      },
+      head: {
+        ref: "feat/base",
+        sha: oid("2"),
+        repo: { url: "https://api.github.com/repos/acme/project" },
+      },
+    }),
     pullRequest: pullRequest({
       state: "closed",
       merged_at: "2026-12-05T00:00:00Z",
@@ -185,7 +277,16 @@ test("checks a merged PR whose non-default base may have landed in the default b
     }),
     compare: JSON.stringify({ status: "ahead", ahead_by: 4, behind_by: 0 }),
   })
-  const result = await githubPrDeliveryHost(command).observePullRequest(input)
+  const result = await githubPrDeliveryHost(command).observePullRequest({
+    ...input,
+    mergeDestination: {
+      repository: "github.com/acme/project",
+      pullRequestNumber: 21,
+      branch: "feat/task-21",
+      head: oid("1"),
+      destinationBranch: "feat/base",
+    },
+  })
   expect(result.containment).toEqual({
     status: "checked",
     contained: true,
@@ -194,32 +295,105 @@ test("checks a merged PR whose non-default base may have landed in the default b
     behindBy: 0,
     mergeCommit,
     defaultBranch: "main",
+    destinationBranch: "feat/base",
   })
   expect(
-    calls.some(([, args]) => args.some((arg) => arg.includes(`/compare/${mergeCommit}...main`))),
+    calls.some(([, args]) =>
+      args.some((arg) => arg.includes(`/compare/${mergeCommit}...feat%2Fbase`)),
+    ),
+  ).toBe(true)
+  const throughParent = await githubPrDeliveryHost(command).observePullRequest({
+    ...input,
+    mergeDestination: {
+      repository,
+      pullRequestNumber: 21,
+      branch: "feat/task-21",
+      head: oid("1"),
+      destinationBranch: undefined,
+      mergeParent: { number: 20, branch: "feat/base" },
+    },
+  })
+  expect(throughParent).toMatchObject({
+    landedParent: { number: 20, branch: "feat/base", destination: "main" },
+    containment: { status: "checked", contained: true, mergeCommit, destinationBranch: "main" },
+  })
+  expect(
+    calls.some(([, args]) => args.includes(`repos/acme/project/compare/${mergeCommit}...main`)),
   ).toBe(true)
 })
 
 test("follows the PR after its former stack disappears", async () => {
   const { command } = commandFor({ stack: null })
-  const result = await githubPrDeliveryHost(command).observePullRequest({
-    ...input,
-    expectedStackNumber: 7,
-  })
+  const result = await githubPrDeliveryHost(command).observePullRequest(input)
   expect(result.stack).toBeUndefined()
   expect(result.stackStatus).toBe("standalone")
   const moved = await githubPrDeliveryHost(
     commandFor({ stack: stack(8) }).command,
-  ).observePullRequest({ ...input, expectedStackNumber: 7 })
+  ).observePullRequest(input)
   expect(moved.stack?.number).toBe(8)
 })
 
-test("rejects disagreement between the PR endpoint and stack endpoint", async () => {
-  const altered = stack().replace(oid("1"), oid("8"))
-  const { command } = commandFor({ stack: altered })
-  await expect(githubPrDeliveryHost(command).observePullRequest(input)).rejects.toThrow(
-    "PR and stack observations disagree",
-  )
+test("allows an omitted stack merge OID but rejects contradictory stack evidence", async () => {
+  const mergeCommit = oid("9")
+  const mergedPullRequest = pullRequest({
+    state: "closed",
+    merged_at: "2026-12-05T00:00:00Z",
+    merge_commit_sha: mergeCommit,
+    base: {
+      ref: "main",
+      sha: oid("a"),
+      repo: { url: "https://api.github.com/repos/acme/project" },
+    },
+  })
+  const mergedStack = JSON.parse(stack()) as {
+    pull_requests: Array<Record<string, unknown> & { number: number }>
+  }
+  const member = mergedStack.pull_requests.find((entry) => entry.number === 21)!
+  Object.assign(member, {
+    state: "closed",
+    merged_at: "2026-12-05T00:00:00Z",
+    base: {
+      ref: "main",
+      sha: oid("a"),
+      repo: { url: "https://api.github.com/repos/acme/project" },
+    },
+  })
+  const destination = {
+    repository,
+    pullRequestNumber: 21,
+    branch: "feat/task-21",
+    head: oid("1"),
+    destinationBranch: "main",
+  }
+  const { command } = commandFor({
+    pullRequest: mergedPullRequest,
+    stack: JSON.stringify(mergedStack),
+    compare: JSON.stringify({ status: "ahead", ahead_by: 2, behind_by: 0 }),
+  })
+  const observed = await githubPrDeliveryHost(command).observePullRequest({
+    ...input,
+    mergeDestination: destination,
+  })
+  expect(observed.mergeCommit).toBe(mergeCommit)
+  expect(observed.containment).toMatchObject({
+    status: "checked",
+    contained: true,
+    mergeCommit,
+    destinationBranch: "main",
+  })
+
+  member.merge_commit_sha = oid("8")
+  const conflicting = commandFor({
+    pullRequest: mergedPullRequest,
+    stack: JSON.stringify(mergedStack),
+    compare: JSON.stringify({ status: "ahead", ahead_by: 2, behind_by: 0 }),
+  })
+  await expect(
+    githubPrDeliveryHost(conflicting.command).observePullRequest({
+      ...input,
+      mergeDestination: destination,
+    }),
+  ).rejects.toThrow("PR and stack observations disagree")
 })
 
 test("a split survivor checks its recorded parent PR before adopting the default base", async () => {
