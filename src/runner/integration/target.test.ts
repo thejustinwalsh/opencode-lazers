@@ -14,6 +14,7 @@ import {
 import { taskHandoff } from "../task-handoff.ts"
 import { renderCompactTaskHandoff, renderTaskHandoff } from "../task-handoff-view.ts"
 import { git } from "../artifacts.ts"
+import { serveTestGitHubRemote } from "./test-github-remote.ts"
 
 useRuntimeFixtureCleanup()
 
@@ -463,6 +464,127 @@ test("a GitHub delivery target survives reopen and rejects identity drift", asyn
   ).rejects.toThrow("different pull request")
 })
 
+test("GitHub target enrollment uses the current remote base while local targets use the local base", async () => {
+  const f = fixture({
+    delayed: true,
+    independent: true,
+    taskFiles: [
+      { name: "a", path: "a.txt" },
+      { name: "b", path: "b.txt" },
+    ],
+  })
+  const planID = f.receipt.planID
+  await runPlan(f)
+  await drive(f.runtime, 4)
+  const attempts = f.store.attempts(planID)
+  expect(attempts).toHaveLength(2)
+  for (const attempt of attempts) f.completeWorker(attempt.session_id)
+  await drive(f.runtime, 6)
+  const [node, localNode] = f.store.nodes(planID)
+  if (!node || !localNode) throw new Error("Both fixture tasks should have settled")
+  expect(node.state).toBe("accepted")
+  expect(localNode.state).toBe("accepted")
+
+  const remoteTip = commitWithFile(
+    f.root,
+    f.base,
+    "remote-base.txt",
+    "remote base\n",
+    "test: advance remote main",
+  )
+  const bareRemote = `${f.root}/.git/github.git`
+  git(f.root, ["init", "--bare", "--initial-branch=unused", bareRemote])
+  git(f.root, [
+    "push",
+    bareRemote,
+    `${remoteTip}:refs/heads/main`,
+    `${f.base}:refs/heads/archive/refs/heads/main`,
+  ])
+  serveTestGitHubRemote(f.root, bareRemote)
+  git(f.root, ["remote", "add", "github", "git@github.com:example/repository.git"])
+  git(f.root, ["branch", "feature/remote-base", remoteTip])
+
+  const target = {
+    requestID: "enroll-current-remote-base",
+    planID,
+    action: "integration-target" as const,
+    targetBranch: "feature/remote-base",
+    expectedTargetHead: remoteTip,
+    targetBaseBranch: "main",
+    targetBaseRevision: remoteTip,
+    targetTaskIDs: [node.task_id],
+    targetRemote: "github",
+    reason: "Enroll against the current GitHub base.",
+  }
+  await f.runtime.command(target, "owner")
+  expect(
+    new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(target.targetBranch),
+  ).toMatchObject({ target: { baseRevision: remoteTip, remote: "github", mergePolicy: "manual" } })
+  expect(git(f.root, ["rev-parse", "refs/heads/main"])).toBe(f.base)
+
+  const staleBranch = "feature/stale-remote-base"
+  git(f.root, ["branch", staleBranch, remoteTip])
+  await expect(
+    f.runtime.command(
+      {
+        ...target,
+        requestID: "reject-stale-remote-base",
+        targetBranch: staleBranch,
+        targetBaseRevision: f.base,
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("Selected target base is stale; use git ls-remote --heads")
+  expect(new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(staleBranch)).toBe(
+    undefined,
+  )
+
+  git(f.root, ["push", bareRemote, ":refs/heads/main"])
+  await expect(
+    f.runtime.command(
+      {
+        ...target,
+        requestID: "reject-missing-remote-base",
+        targetBranch: staleBranch,
+        targetBaseRevision: f.base,
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("Remote github does not advertise refs/heads/main")
+  expect(new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(staleBranch)).toBe(
+    undefined,
+  )
+
+  expect(
+    await f.runtime.command(
+      { ...target, requestID: "keep-enrolled-target-without-remote-base" },
+      "owner",
+    ),
+  ).toMatchObject({ status: "integration-target-updated", target: { baseRevision: remoteTip } })
+
+  const localBranch = "feature/local-base"
+  git(f.root, ["branch", localBranch, f.base])
+  await f.runtime.command(
+    {
+      requestID: "enroll-local-base",
+      planID,
+      action: "integration-target",
+      targetBranch: localBranch,
+      expectedTargetHead: f.base,
+      targetBaseBranch: "main",
+      targetBaseRevision: f.base,
+      targetTaskIDs: [localNode.task_id],
+      reason: "Keep local target selection on the local base.",
+    },
+    "owner",
+  )
+  expect(
+    new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(localBranch),
+  ).toMatchObject({
+    target: { baseRevision: f.base, remote: null, taskIDs: [localNode.task_id] },
+  })
+})
+
 test("a legacy local target remains usable when a checkout has remotes", async () => {
   const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
   const planID = f.receipt.planID
@@ -475,6 +597,7 @@ test("a legacy local target remains usable when a checkout has remotes", async (
   const targetBranch = "feature/legacy-local-target"
   git(f.root, ["branch", targetBranch, f.base])
   git(f.root, ["remote", "add", "origin", "git@github.com:Example/Repository.git"])
+  serveTestGitHubRemote(f.root)
 
   await f.runtime.command(
     {
@@ -608,6 +731,7 @@ test("a PR target cannot enroll multiple live task writers", async () => {
   ).toBe(true)
   git(f.root, ["branch", "feature/live-writers", f.base])
   git(f.root, ["remote", "add", "github", "https://github.com/example/project.git"])
+  serveTestGitHubRemote(f.root)
   await expect(
     f.runtime.command(
       {

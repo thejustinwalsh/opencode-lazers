@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { $ } from "bun"
+import { serveTestGitHubRemote } from "../../src/runner/integration/test-github-remote.ts"
 import { WRITE_TOOL, type CapturedRequest } from "./native-host.fixture.ts"
 import { withNativeServer } from "./native-server.fixture.ts"
 import {
@@ -213,6 +214,6 @@ test("native target handoff survives worker interruption and restart", async () 
     },
     undefined,
     "sample",
-    { remoteURL: origin },
+    { remoteURL: origin, setup: async (root) => serveTestGitHubRemote(root) },
   )
 })

@@ -1,4 +1,5 @@
 import { commitIsAncestor, gitAsync } from "./artifacts.ts"
+import { isObjectID } from "./integration/git.ts"
 
 type Outcome = { ok: true; value: unknown } | { ok: false; error: unknown }
 
@@ -33,6 +34,25 @@ export class GitObservations {
 
   git(directory: string, args: string[]): string {
     return this.read(`git\0${directory}\0${args.join("\0")}`, () => gitAsync(directory, args))
+  }
+
+  remoteBranch(directory: string, remote: string, branch: string): string {
+    const ref = `refs/heads/${branch}`
+    const output = this.git(directory, ["ls-remote", "--heads", "--", remote, ref])
+    const matches = output.split(/\r?\n/).flatMap((line) => {
+      const [objectID, observedRef, extra] = line.split("\t")
+      if (observedRef !== ref) return []
+      if (extra !== undefined || !isObjectID(objectID))
+        throw new Error(`Git returned an invalid remote branch ${remote}/${branch}`)
+      return [objectID]
+    })
+    if (matches.length === 0)
+      throw new Error(
+        `Remote ${remote} does not advertise ${ref}. Verify the remote and ref with git ls-remote --heads. If the parent branch was deleted after merge, review and select the new base before retrying; do not use a local ref.`,
+      )
+    if (matches.length !== 1)
+      throw new Error(`Could not read exactly one remote branch ${remote}/${branch}`)
+    return matches[0]!
   }
 
   isAncestor(directory: string, ancestor: string, descendant: string): boolean {

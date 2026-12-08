@@ -560,6 +560,17 @@ function recordReconciledTarget(input: {
   }
 }
 
+type EnrollmentBaseHead = { head: string; remote?: string }
+
+function assertFreshEnrollmentBase(command: CommandInput, observed: EnrollmentBaseHead) {
+  if (observed.head === command.targetBaseRevision) return
+  throw new Error(
+    observed.remote
+      ? `Selected target base is stale; use git ls-remote --heads to read refs/heads/${command.targetBaseBranch} on ${observed.remote}. Review the new comparison before retrying with its targetBaseRevision.`
+      : "Selected target base is stale; re-inspect the local base branch before creating it",
+  )
+}
+
 function recordSelectedTarget(input: {
   store: RunnerStore
   db: Database
@@ -569,7 +580,7 @@ function recordSelectedTarget(input: {
   observed: {
     head: string
     advanced: boolean
-    baseBranchHead: string
+    baseBranchHead: EnrollmentBaseHead
     remote?: string
     repository?: string
   }
@@ -578,8 +589,7 @@ function recordSelectedTarget(input: {
 }) {
   const { store, db, plan, command, projectID, observed, targetStore, existing } = input
   const planDelivery = PlanInput.parse(JSON.parse(plan.body)).delivery
-  if (!existing && observed.baseBranchHead !== command.targetBaseRevision)
-    throw new Error("Selected target base is stale; re-inspect the base branch before creating it")
+  if (!existing) assertFreshEnrollmentBase(command, observed.baseBranchHead)
   const delivery =
     observed.remote && observed.repository
       ? {
@@ -659,7 +669,7 @@ export function recordIntegrationTarget(
     head: string
     /** The recorded head of an existing target is an ancestor of `head`: it moved, not rewritten. */
     advanced: boolean
-    baseBranchHead: string
+    baseBranchHead: EnrollmentBaseHead
     baseRevision: string
     baseIsAncestor: boolean | undefined
     remote?: string
