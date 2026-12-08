@@ -77,13 +77,24 @@ test("retryBusy work is timed as one atomic call", async () => {
 })
 
 test("drain keeps the top sites by total and resets", () => {
+  const realNow = performance.now
+  let now = 0
+  performance.now = () => now
   setStorageTiming(true)
-  repository.read(() => spin(3))
-  repository.atomic(() => spin(6))
-  const rows = drainStorageTiming(1)
-  expect(rows).toHaveLength(1)
-  expect(rows[0]?.kind).toBe("atomic")
-  expect(drainStorageTiming(20)).toEqual([])
+  try {
+    repository.read(() => {
+      now += 3
+    })
+    repository.atomic(() => {
+      now += 6
+    })
+    const rows = drainStorageTiming(1)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ kind: "atomic", count: 1, totalMs: 6, maxMs: 6 })
+    expect(drainStorageTiming(20)).toEqual([])
+  } finally {
+    performance.now = realNow
+  }
 })
 
 function slowReadCaller(repo: TaskRepository) {
