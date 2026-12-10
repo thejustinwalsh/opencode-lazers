@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import {
   artifactExists,
   artifactDrift,
+  checkFailureHolds,
   checkResourcesSettled,
   canonicalCombinedArtifact,
   combineArtifacts,
@@ -262,6 +263,38 @@ test("failed and timed-out checks retain their actual outcomes independently of 
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test("a dependency-setup rejection holds instead of feeding back as a repairable failure", () => {
+  const base = {
+    id: "verify:task",
+    command: "bun run verify",
+    cwd: "/workspace",
+    artifact: "candidate",
+    inputIdentity: "identity",
+    environmentIdentity: "environment",
+    startedAt: 1,
+    endedAt: 2,
+    stdout: "",
+    stderr: "",
+  }
+  // The setup phase rejected the snapshot: the check command never ran, so no usable
+  // result came from it. The Architect decides instead of the worker repairing.
+  expect(
+    checkFailureHolds({
+      ...base,
+      exitCode: 1,
+      timedOut: false,
+      setupFailed: true,
+      stderr:
+        "Candidate dependency setup failed: Project dependency snapshot links to a shared external resource",
+    }),
+  ).toBe(true)
+  // An ordinary failed check stays the worker's repair.
+  expect(checkFailureHolds({ ...base, exitCode: 7, timedOut: false })).toBe(false)
+  // Timeouts and unrunnable commands keep holding.
+  expect(checkFailureHolds({ ...base, exitCode: null, timedOut: true })).toBe(true)
+  expect(checkFailureHolds({ ...base, exitCode: 127, timedOut: false })).toBe(true)
 })
 
 test("the Windows process-tree adapter distinguishes child exit from remaining descendants", async () => {

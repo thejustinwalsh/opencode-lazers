@@ -101,10 +101,13 @@ test("a legacy policy without a failure limit still caps deterministic check fai
   await drive(f.runtime, 2)
   const attempt = f.store.attempts(f.receipt.planID)[0]!
   const planID = f.receipt.planID
-  // A policy admitted before the staged-completion protocol: no completionFailureLimit,
-  // so the routed machine never counted this attempt's check failures.
+  // A policy admitted before the staged-completion protocol: the completion tool is
+  // stamped, but no completionFailureLimit — so the routed machine never counted
+  // this attempt's check failures.
   const legacyPolicy = JSON.parse(attempt.policy) as Record<string, unknown>
   delete legacyPolicy.completionFailureLimit
+  legacyPolicy.completionTool = "lz-complete-implementation"
+  legacyPolicy.inlineChecks = true
   f.store.atomic((db) => {
     db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(
       JSON.stringify(legacyPolicy),
@@ -189,4 +192,17 @@ test("a legacy policy without a failure limit still caps deterministic check fai
     failures: 5,
     next: "The mechanical failure limit was reached. End this turn.",
   })
+  // The capped worker ends its turn. The ended turn must settle the attempt through
+  // the terminal route — not leave the plan in the remind/hold paths. restartInputs
+  // names the assignment so the success is confirmed, as a native restart would.
+  const session = f.sessions.get(attempt.session_id)!
+  f.completeWorker(attempt.session_id)
+  session.turn = {
+    inputID: "legacy-input",
+    restartInputs: [attempt.message_id],
+    state: "completed",
+  }
+  expect(session.turn).toMatchObject({ inputID: "legacy-input", state: "completed" })
+  await drive(f.runtime, 2)
+  expect(f.store.attempt(attempt.id)?.state).toBe("failed")
 })

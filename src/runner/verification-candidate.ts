@@ -548,6 +548,7 @@ export class VerificationCandidate {
             endedAt: Date.now(),
             exitCode: 1,
             timedOut: false,
+            setupFailed: true,
             stdout: "",
             stderr: `Candidate dependency setup failed: ${errorText(error)}`,
           }
@@ -625,9 +626,11 @@ export class VerificationCandidate {
     if (!covering) return { previous: own.at(-1) }
     const receipt = preparationReceipt(covering)!
     if (!checkSucceeded(receipt)) {
+      // Hold-classified failures (no usable result came from the check) are the
+      // Architect's decision on every route, staged or legacy.
       if (
         checkResourcesSettled(receipt) &&
-        !(JSON.parse(attempt.policy).completionFailureLimit && checkFailureHolds(receipt)) &&
+        !checkFailureHolds(receipt) &&
         rejectCheckingSubmission(
           this.core,
           attempt,
@@ -1187,6 +1190,7 @@ export class VerificationCandidate {
               endedAt: Date.now(),
               exitCode: 1,
               timedOut: false,
+              setupFailed: true,
               stdout: "",
               stderr: `Candidate dependency setup failed: ${errorText(error)}`,
             }
