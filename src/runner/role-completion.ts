@@ -258,6 +258,17 @@ async function applyRoleCompletion(input: RoleSubmission) {
       save(db, key.operationID, row)
       return { reply: recordCompletionReply(db, key, reply(row)) } as const
     }
+    const admitPacket = (parsed: { data: SelfEvaluationPacket }) => {
+      step(row, "SUBMIT_PACKET")
+      row.packet = JSON.stringify(parsed.data)
+      save(db, key.operationID, row)
+      return {
+        packet: parsed.data,
+        version: row.version,
+        score: row.score,
+        work: JSON.parse(row.work!),
+      } as const
+    }
     if (row.routeState === "passed" || row.routeState === "failed")
       return { reply: reply(row) } as const
     // A new native call may arrive after a judge was interrupted. Its version fences late replies.
@@ -278,11 +289,16 @@ async function applyRoleCompletion(input: RoleSubmission) {
       if ("error" in checked) {
         row.feedback = checked.error
         step(row, "CHECK_FAILED")
-      } else {
-        row.feedback = null
-        row.work = JSON.stringify(checked.data)
-        step(row, "CHECK_PASSED")
+        return finish()
       }
+      row.feedback = null
+      row.work = JSON.stringify(checked.data)
+      step(row, "CHECK_PASSED")
+      // A packet submitted with the work is consumed only once the checks pass; an absent or
+      // invalid one leaves the checked work stored and asks for the packet again.
+      if (submission.selfEvaluation === undefined) return finish()
+      const combined = SelfEvaluationPacket.safeParse(submission.selfEvaluation)
+      if (combined.success) return admitPacket(combined)
       return finish()
     }
     const parsed = SelfEvaluationPacket.safeParse(submission.selfEvaluation)
@@ -296,15 +312,7 @@ async function applyRoleCompletion(input: RoleSubmission) {
         }),
       } as const
     }
-    step(row, "SUBMIT_PACKET")
-    row.packet = JSON.stringify(parsed.data)
-    save(db, key.operationID, row)
-    return {
-      packet: parsed.data,
-      version: row.version,
-      score: row.score,
-      work: JSON.parse(row.work!),
-    } as const
+    return admitPacket(parsed)
   })
   if ("reply" in admission) return admission.reply!
   let event: RoutedCompletionEvent["type"]

@@ -401,6 +401,18 @@ const EXAMPLE_OVERRIDES: Record<string, unknown> = {
     checks: [{ id: "combined:verify", exitCode: 0, evidence: "The command's observed output." }],
     finalCommit: "0123456789abcdef0123456789abcdef01234567",
   },
+  // Both keys are optional on these two tools; the first call carries work and the packet follows
+  // the tool's own instructions, so the example shows that first call.
+  "lz-complete-planning-review": {
+    work: {
+      agent: "readiness",
+      status: "reviewed",
+      checked: ["Examined the objective and acceptance of each task."],
+      findings: [],
+      questions: [],
+    },
+  },
+  "lz-complete-gambit-builder": { work: { selections: [], candidates: [] } },
   "lz-submit-plan": {
     requestID: "plan-1",
     objective: "Describe the outcome of the whole plan.",

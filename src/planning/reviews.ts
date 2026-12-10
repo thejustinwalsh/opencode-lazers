@@ -90,6 +90,11 @@ const PLANNING_COMPLETION_REMINDER_EXHAUSTED =
 
 /** Adapter passed to the shared role-completion tool for a planning child. */
 export function validatePlanningCompletion(work: unknown, expectedRole?: string) {
+  if (work === undefined || work === null)
+    return {
+      error:
+        "Submit the planning result in work through this tool. The self-evaluation packet follows after the checks pass.",
+    }
   try {
     const result = parsePlanningResult(typeof work === "string" ? work : JSON.stringify(work))
     if (expectedRole && result.agent !== expectedRole)
@@ -411,7 +416,7 @@ export class PlanningReviews {
     })
     const tool = this.deps.completion?.tool(run.agent as AgentID)
     const completion = tool
-      ? `\n\nWhen your review is complete, call ${tool} with your planning result as work. Submit selfEvaluation in a separate call when requested. Continue this turn until the tool says to end it; do not end the turn after plain text alone.`
+      ? `\n\nWhen your review is complete, call ${tool} with your planning result as work. The tool checks it and then requires a self-evaluation packet — selfEvaluation with worked, wentWrong, struggled and recommendations, describing how this turn went; send it with the work or in the next call when the tool asks. Your review is recorded only when the tool reports it passed. Continue this turn until the tool says to end it; do not end the turn after plain text alone.`
       : ""
     if (run.attempt < 2) return base + completion
     const previous = store

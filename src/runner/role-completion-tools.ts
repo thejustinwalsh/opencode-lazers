@@ -100,14 +100,16 @@ export function registerResearchCompletion(
         [PLANNING_COMPLETION_TOOL, PlanningResult],
         ["lz-complete-gambit-builder", BuilderWorkSchema],
       ] as const) {
-        const schema = z.union([
-          z.strictObject({ work }),
-          z.strictObject({ selfEvaluation: SelfEvaluationPacket }),
-        ])
+        // One object taking either key, so a call may carry the work, the packet, or both: the
+        // runtime consumes the packet only after the work passes its checks.
+        const schema = z.strictObject({
+          work: work.optional(),
+          selfEvaluation: SelfEvaluationPacket.optional(),
+        })
         editor.add({
           name,
           description:
-            "Submit work first. Follow the returned instructions to supply or revise your self-evaluation in this session. End the turn when this tool tells you to end.",
+            "Submit the result in work first. The tool checks it and then requires a self-evaluation packet in selfEvaluation — worked, wentWrong, struggled and recommendations — either included with the work or in the next call when the tool asks. The assignment passes only when the tool reports passed; follow each response and end the turn only when it tells you to end.",
           input: tolerantJsonSchema(schema),
           options: { codemode: true, permission: name },
           execute: (input, call) =>
