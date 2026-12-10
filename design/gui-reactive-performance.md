@@ -27,10 +27,10 @@ Every dependency identity change re-runs the effect. `onCleanup` tears the lease
 the re-run restarts it immediately. Nothing coalesces; the request rate equals the
 churn rate, multiplied by whatever work each re-run performs.
 
-| Verified instance | Work per re-run | Production evidence | Fix |
-| ----------------- | --------------- | ------------------- | --- |
-| Budget header ring (`src/budget/gui.tsx`) | Polling lease teardown + immediate restart | 33,806 `lazers.budget/read` requests in two days, every one 499, none completing; ~1/s regular cadence while the desktop was active | `fix(budget): keep the header polling lease across host churn` — lease keyed by semantic state, PR #87 |
-| Review-attention poller (`src/projects/review-attention.tsx`) | Full poll: one RPC per candidate, all sessions plus up to 64 persisted stale locations | 13,256 `lz.projects/reviewAttention` requests in two hours (Dec 8), all failing; burst stopped exactly at the fix's merge time | `fix(projects): deduplicate review-attention polling` — bounded poller, immediate query only for newly added candidates, PR #83 |
+| Verified instance                                             | Work per re-run                                                                        | Production evidence                                                                                                                 | Fix                                                                                                                             |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Budget header ring (`src/budget/gui.tsx`)                     | Polling lease teardown + immediate restart                                             | 33,806 `lazers.budget/read` requests in two days, every one 499, none completing; ~1/s regular cadence while the desktop was active | `fix(budget): keep the header polling lease across host churn` — lease keyed by semantic state, PR #87                          |
+| Review-attention poller (`src/projects/review-attention.tsx`) | Full poll: one RPC per candidate, all sessions plus up to 64 persisted stale locations | 13,256 `lz.projects/reviewAttention` requests in two hours (Dec 8), all failing; burst stopped exactly at the fix's merge time      | `fix(projects): deduplicate review-attention polling` — bounded poller, immediate query only for newly added candidates, PR #83 |
 
 The budget instance was aggravated by a second defect: it cached `server.client`, while
 the pinned host contract says to read `client`, `data` and `url` from a `ServerRef` each
@@ -71,12 +71,12 @@ grep -oE 'http\.url=[^ ]+' ~/.local/share/opencode/log/opencode.log \
 
 Read the result with the status codes:
 
-| Signature | Meaning |
-| --------- | ------- |
-| Regular cadence (±10 ms), uniform 499, zero 200s | Client-side abort loop: the client cancels every request before completion and restarts. Churn-amplified effect. |
-| Burst that stops at a known time (a merge, a restart) | Churn- or version-driven, not timer-driven. |
-| Uniform 404 on an RPC the GUI calls | Version skew: the GUI bundle is newer than the running server, or the RPC was removed. |
-| High count, healthy 200s, bounded rate | Normal polling; check the rate matches the design (e.g. ≤ 1/min for the budget ring). |
+| Signature                                             | Meaning                                                                                                          |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Regular cadence (±10 ms), uniform 499, zero 200s      | Client-side abort loop: the client cancels every request before completion and restarts. Churn-amplified effect. |
+| Burst that stops at a known time (a merge, a restart) | Churn- or version-driven, not timer-driven.                                                                      |
+| Uniform 404 on an RPC the GUI calls                   | Version skew: the GUI bundle is newer than the running server, or the RPC was removed.                           |
+| High count, healthy 200s, bounded rate                | Normal polling; check the rate matches the design (e.g. ≤ 1/min for the budget ring).                            |
 
 HTTP 499 is the host's mapping of a pure client abort (`effect` `HttpServerError`:
 "maps a pure client abort to a 499"). A stream of 499s on one endpoint is the client
