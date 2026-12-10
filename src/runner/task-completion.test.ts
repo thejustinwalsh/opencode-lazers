@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { drive, fixture, runPlan, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
-import { completionContracts } from "./task-completion.ts"
+import { completionContracts, finishSubmissionChecks } from "./task-completion.ts"
+import { completionCallReply } from "./completion-replay.ts"
 
 useRuntimeFixtureCleanup()
 
@@ -92,4 +93,100 @@ test("a second native restart preserves the final mechanical failure over an old
         .all(attempt.id),
     ),
   ).toEqual([{ input_id: attempt.message_id }, { input_id: "restart-one" }])
+})
+
+test("a legacy policy without a failure limit still caps deterministic check failures", async () => {
+  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  await runPlan(f)
+  await drive(f.runtime, 2)
+  const attempt = f.store.attempts(f.receipt.planID)[0]!
+  const planID = f.receipt.planID
+  // A policy admitted before the staged-completion protocol: no completionFailureLimit,
+  // so the routed machine never counted this attempt's check failures.
+  const legacyPolicy = JSON.parse(attempt.policy) as Record<string, unknown>
+  delete legacyPolicy.completionFailureLimit
+  f.store.atomic((db) => {
+    db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(
+      JSON.stringify(legacyPolicy),
+      attempt.id,
+    )
+    db.query("UPDATE runner_nodes SET state='verifying' WHERE plan_id=? AND task_id=?").run(
+      planID,
+      attempt.task_id,
+    )
+    db.query(
+      `INSERT INTO runner_task_results(attempt_id,assignment_id,input_id,state,assistant_id)
+       VALUES(?,?,'legacy-input','checking','assistant')`,
+    ).run(attempt.id, attempt.message_id)
+  })
+  // The deterministic environment failure that started the loop: the same rejection on
+  // every retry, reported by the check as a failed receipt.
+  const feedback =
+    "Candidate dependency setup failed: Project dependency snapshot links to a shared external resource"
+  const row = () =>
+    f.store.read((db) =>
+      db
+        .query<
+          { route_state: string; failure_count: number; failure_limit: number; state: string },
+          [string]
+        >(
+          "SELECT route_state,failure_count,failure_limit,state FROM runner_task_results WHERE attempt_id=? AND input_id='legacy-input'",
+        )
+        .get(attempt.id)!,
+    )
+  const finish = (callID: string) =>
+    f.store.atomic((db) => {
+      db.query(
+        "UPDATE runner_task_results SET state='checking',call_id=? WHERE attempt_id=? AND input_id='legacy-input'",
+      ).run(callID, attempt.id)
+      // Each check cycle re-enters the verifying phase: node and attempt return to
+      // verifying, and CHECK_FEEDBACK sends them back to running.
+      db.query("UPDATE runner_nodes SET state='verifying' WHERE plan_id=? AND task_id=?").run(
+        planID,
+        attempt.task_id,
+      )
+      db.query("UPDATE runner_attempts SET state='verifying' WHERE id=?").run(attempt.id)
+      const current = f.store.attempts(planID).find((item) => item.id === attempt.id)!
+      return finishSubmissionChecks(f.store, db, current, feedback)
+    })
+  // The first four failures feed back as before: a fixable check may still be repaired.
+  for (let i = 1; i <= 4; i++) {
+    expect(finish(`call-${i}`)).toBe(true)
+    expect(row().failure_count).toBe(i)
+    expect(row().route_state).toBe("awaiting_work")
+    expect(row().state).toBe("rejected")
+    expect(
+      f.store.read((db) =>
+        completionCallReply(db, {
+          operationID: attempt.id,
+          inputID: "legacy-input",
+          assistantID: "assistant",
+          callID: `call-${i}`,
+        }),
+      ),
+    ).toMatchObject({
+      status: "failed",
+      next: "Fix the failure and call this tool again in this turn.",
+    })
+  }
+  // The fifth deterministic failure is terminal: the route fails, and the worker is
+  // told the limit was reached instead of being handed another repair cycle.
+  expect(finish("call-5")).toBe(true)
+  expect(row().failure_count).toBe(5)
+  expect(row().route_state).toBe("failed")
+  expect(row().failure_limit).toBe(5)
+  expect(
+    f.store.read((db) =>
+      completionCallReply(db, {
+        operationID: attempt.id,
+        inputID: "legacy-input",
+        assistantID: "assistant",
+        callID: "call-5",
+      }),
+    ),
+  ).toMatchObject({
+    status: "failed",
+    failures: 5,
+    next: "The mechanical failure limit was reached. End this turn.",
+  })
 })
