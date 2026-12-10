@@ -106,8 +106,6 @@ export function measure(snapshot: Snapshot, now: number): Measurement {
   }
   const resting = snapshot.connected ? "waiting" : "disconnected"
   if (!assistant) return { status: resting, approximate: true }
-  // A newer prompt while the session runs is the next request, not this one's tail.
-  if (snapshot.running && newerInput) return { status: resting, approximate: true }
 
   const created = assistant.time?.created
   const streamedAt = assistant.time?.streamed
@@ -123,6 +121,12 @@ export function measure(snapshot: Snapshot, now: number): Measurement {
         part.type === "tool" &&
         (part.state?.status === "streaming" || part.state?.status === "running"),
     ) ?? false
+  // The host materializes steered and queued input into the synced list before
+  // delivery. A newer prompt only supersedes this request once it is terminal and
+  // its turn has no live tool work; while it still streams or runs tools — steered
+  // or not — it remains the measurement.
+  if (snapshot.running && newerInput && terminal && !toolRunning)
+    return { status: resting, approximate: true }
   let status: Status = !terminal ? "streaming" : toolRunning && snapshot.running ? "tools" : "done"
   if (idle?.outcome === "interrupted") status = "interrupted"
   else if (idle?.outcome === "failed" || assistant.error !== undefined) status = "failed"
