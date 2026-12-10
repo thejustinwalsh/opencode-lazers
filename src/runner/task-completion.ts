@@ -9,7 +9,11 @@ import type { Database } from "bun:sqlite"
 import { z } from "zod"
 import type { AttemptRow, RunnerStore } from "./store.ts"
 import { lifecycleTransition } from "./lifecycle-machines.ts"
-import { advanceRoutedCompletion, type RoutedCompletionRow } from "./routed-completion.ts"
+import {
+  advanceRoutedCompletion,
+  type RoutedCompletionRow,
+  type RoutedCompletionEvent,
+} from "./routed-completion.ts"
 import {
   completionCallReply,
   recordCompletionReply,
@@ -194,6 +198,30 @@ export function stagedCompletion(attempt: Pick<AttemptRow, "policy">) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
 
+/** The cap every completion route gets, including legacy policies that never carried one. */
+export const DEFAULT_COMPLETION_FAILURE_LIMIT = 5
+
+/**
+ * Legacy (unstaged) rows carry no routed snapshot, and CHECK_FAILED is not a valid
+ * machine event from awaiting_work. Count their check failures directly against the
+ * same cap so a deterministic failure reaches the terminal route — and stops the
+ * runtime — instead of feeding retryable feedback forever.
+ */
+export function countLegacyFailure(
+  row: Pick<RoutedCompletionRow, "route_state" | "failure_count">,
+  event: RoutedCompletionEvent["type"],
+  limit: number,
+) {
+  if (event !== "CHECK_FAILED")
+    return { routeState: row.route_state, failureCount: row.failure_count, failureLimit: limit }
+  const failures = row.failure_count + 1
+  return {
+    routeState: failures >= limit ? ("failed" as const) : row.route_state,
+    failureCount: failures,
+    failureLimit: limit,
+  }
+}
+
 export function rebindCompletionRoute(
   db: Database,
   attemptID: string,
@@ -237,7 +265,8 @@ export function finishSubmissionChecks(
     store.attempt(attempt.id)?.message_id !== attempt.message_id
   )
     return false
-  const limit = stagedCompletion(attempt)
+  const stagedLimit = stagedCompletion(attempt)
+  const limit = stagedLimit ?? DEFAULT_COMPLETION_FAILURE_LIMIT
   const current = completionRow(db, attempt, input)
   const failure = typeof verdict === "string"
   if (!failure && JSON.parse(attempt.policy).commitHandoff === true) {
@@ -250,7 +279,11 @@ export function finishSubmissionChecks(
   }
   const event = interrupted ? "CHECK_INTERRUPTED" : failure ? "CHECK_FAILED" : "CHECK_PASSED"
   const transition =
-    limit && current ? advanceRoutedCompletion(current, { type: event }) : undefined
+    limit && current
+      ? stagedLimit
+        ? advanceRoutedCompletion(current, { type: event })
+        : countLegacyFailure(current, event, limit)
+      : undefined
   if (transition)
     recordCompletionTransition(
       store,
