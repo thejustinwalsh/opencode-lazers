@@ -47,6 +47,7 @@ import { reviewStores } from "./code-review/ui/state.ts"
 import { inferenceIndicatorStyles, registerInferenceIndicator } from "./webgpu/indicator.tsx"
 import { nativeBusyStyles } from "./native-busy-styles.ts"
 import { budgetStores, setupBudget } from "./budget/gui.tsx"
+import { setupTokenSpeed, tokenSpeedStores } from "./token-speed/gui.tsx"
 import { registerProjectSetup } from "./projects/setup-notice.tsx"
 import { registerReviewAttention } from "./projects/review-attention.tsx"
 import { setupProjects } from "./projects/gui.tsx"
@@ -69,6 +70,7 @@ const formatBytes = (bytes: number) => `${(bytes / 1_000_000_000).toFixed(2)} GB
 /** Every store this GUI uses; the host opens the global ones, `withSessionStores` the rest. */
 const stores = {
   ...budgetStores,
+  ...tokenSpeedStores,
   ...taskStores,
   ...modelsStores,
   ...trajectoryStores,
@@ -123,6 +125,7 @@ export default Plugin.define({
     setupSessionTabs(ctx)
     const pageID = "lazers"
     const BudgetSection = setupBudget(ctx, ctx.stores.budget, pageID)
+    const SpeedSection = setupTokenSpeed(ctx, ctx.stores.tokenSpeed, pageID)
     const ProjectsSection = setupProjects(ctx)
     const CapacitySection = setupCapacity(ctx)
     const RetentionSection = setupRetention(ctx)
@@ -200,6 +203,7 @@ export default Plugin.define({
             description="Architect, tasks and panels work here. Local inference runs in OpenCode Desktop."
           >
             <BudgetSection />
+            <SpeedSection />
             <ProjectsSection />
             <CapacitySection />
             <RetentionSection />
@@ -587,6 +591,7 @@ export default Plugin.define({
             </Ui.SettingsRow>
           </Ui.SettingsSection>
           <BudgetSection />
+          <SpeedSection />
           <ProjectsSection />
           <CapacitySection />
           <RetentionSection />
