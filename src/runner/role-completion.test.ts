@@ -75,6 +75,82 @@ test("a retained research run cannot accept a late judgment for its previous nat
   })
 })
 
+test("a completion call may carry the work and its packet together, and the packet waits for passing checks", async () => {
+  using db = new Database(":memory:")
+  db.exec(
+    `CREATE TABLE runner_completion_replies(operation_id TEXT,input_id TEXT,assistant_id TEXT,call_id TEXT,reply TEXT,PRIMARY KEY(operation_id,input_id,assistant_id,call_id))`,
+  )
+  const repository = {
+    atomic: <T>(fn: (db: Database) => T) => db.transaction(() => fn(db)).immediate(),
+  }
+  const binding = {
+    operationID: "combined",
+    sessionID: "builder",
+    inputID: "first",
+    role: "gambitBuilder" as const,
+    failureLimit: 5,
+  }
+  openRoleCompletion(db, binding)
+  const packet = {
+    worked: "Confirmed the installed XState version and the guard API used in this project.",
+    wentWrong: "No unresolved lookup.",
+    struggled: "No obstacle.",
+    recommendations: "Keep the source link with the candidate.",
+  }
+  const accept = async () => ({ accepted: true })
+  const submit = (
+    callID: string,
+    submission: { work?: unknown; selfEvaluation?: unknown },
+    judge: () => Promise<{ accepted: boolean }>,
+  ) =>
+    submitRoleCompletion({
+      repository,
+      key: { ...binding, assistantID: "author", callID },
+      sessionID: binding.sessionID,
+      role: binding.role,
+      validate: (work) => (work ? { data: work } : { error: "Inventory evidence missing." }),
+      active: () => true,
+      submission,
+      judge,
+    })
+  // A packet submitted before any work spends one failure and is not consumed.
+  expect((await submit("packet-first", { selfEvaluation: packet }, accept)).status).toBe("failed")
+  expect(readRoleCompletion(db, binding.operationID)).toMatchObject({
+    routeState: "awaiting_work",
+    failureCount: 1,
+    packet: null,
+  })
+  // A malformed packet with valid work keeps the checked work and asks for the packet again.
+  expect(
+    (
+      await submit(
+        "malformed",
+        { work: { source: "installed xstate" }, selfEvaluation: { worked: "" } },
+        accept,
+      )
+    ).status,
+  ).toBe("need-self-eval-packet")
+  expect(readRoleCompletion(db, binding.operationID)).toMatchObject({
+    routeState: "awaiting_packet",
+    failureCount: 1,
+  })
+  // Work and a valid packet in one call go straight to the judge.
+  expect(
+    (
+      await submit(
+        "combined",
+        { work: { source: "installed xstate" }, selfEvaluation: packet },
+        accept,
+      )
+    ).status,
+  ).toBe("passed")
+  expect(readRoleCompletion(db, binding.operationID)).toMatchObject({
+    routeState: "passed",
+    failureCount: 1,
+    packet,
+  })
+})
+
 test("the reminder bound is durable, upgrades old rows, and does not spend the Jev budget", async () => {
   using db = new Database(":memory:")
   db.exec(`

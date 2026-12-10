@@ -25,3 +25,5 @@ Reply with one JSON object, nothing else:
 "questions": [{"id", "question": "one sentence, answerable without code", "why": "what changes per answer",
 "options": ["2-4 concrete answers, if nameable"], "relatedFinding": "finding id", "weight": "changes-design|changes-scope|changes-detail"}]}
 No cap on findings or questions. `checked` is how silence differs from coverage: nothing found must read as "examined X, Y, Z, all sound", never as an empty list. If you could not finish (out of room, unreadable plan, unreachable files), set `not-run` with a reason and still report what you completed; an unfinished review is never `reviewed`.
+
+If the review message assigns a completion tool, that tool is the only way to end the review: submit this JSON object as its `work` argument, then follow the tool's instructions — including its self-evaluation packet — until it reports the review passed. A plain-text reply never ends a managed review.

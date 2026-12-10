@@ -254,7 +254,7 @@ export class GambitService {
       run.purpose === "review" ? savedReviewInput(this.deps.repository, run.id) : undefined,
     )
     const delivery = run.completionEnabled
-      ? "Call lz-complete-gambit-builder with your research result in work. Submit selfEvaluation in a separate call when requested. Follow feedback until the tool tells you to end this turn."
+      ? "Call lz-complete-gambit-builder with your research result in work. The tool checks it and then requires a self-evaluation packet — selfEvaluation with worked, wentWrong, struggled and recommendations — sent with the work or in the next call when the tool asks. Follow feedback until the tool tells you to end this turn."
       : "Return the research result as one JSON object in your final message."
     return { ...brief, text: brief.text + "\n\n" + delivery }
   }
