@@ -1,4 +1,5 @@
 import { Plugin, Slot, Store, Style, bindPlugin } from "@opencode/plugin/gui"
+import type { ServerRef } from "@opencode/plugin/gui"
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js"
 import { Budget, BudgetSettings, defaults, unavailable } from "./contract.ts"
 import type { Settings, Usage } from "./contract.ts"
@@ -74,115 +75,123 @@ export function setupBudget(
   const visibility = () => setVisible(document.visibilityState !== "hidden")
   document.addEventListener("visibilitychange", visibility)
   onCleanup(() => document.removeEventListener("visibilitychange", visibility))
-  const clients = new WeakMap<object, Map<Settings["provider"], SharedUsage>>()
-  const Header = bindPlugin(
-    (props: {
-      active: boolean
-      compact: boolean
-      client: typeof ctx.client
-      connected: boolean
-    }) => {
-      const [usage, setUsage] = createSignal<Usage>(unavailable("Loading provider usage…"))
-      createEffect(() => {
-        const enabled = settings().enabled
-        const provider = settings().provider
-        const client = props.client
-        const connected = props.connected
+  const serverLeases = new WeakMap<ServerRef, Map<Settings["provider"], SharedUsage>>()
+  const Header = bindPlugin((props: { active: boolean; compact: boolean; server: ServerRef }) => {
+    const [usage, setUsage] = createSignal<Usage>(unavailable("Loading provider usage…"))
+    // The polling lease follows semantic state only: the visible/active/enabled/
+    // connected gate and the provider, keyed by the stable server ref. Host
+    // churn — a store re-emit, a header re-render, a replaced API client under
+    // the same server ref — re-runs the effect, and every teardown aborts the
+    // in-flight read while every rebuild restarts it, so churn at rate R would
+    // otherwise become R aborted provider requests per second. The client is
+    // read fresh from the server ref on every use, as the host contract
+    // requires: a restarted or re-authenticated server gets a new controller
+    // under the same id.
+    let lease: { provider: Settings["provider"]; release: () => void } | undefined
+    createEffect(() => {
+      const enabled = settings().enabled
+      const provider = settings().provider
+      const server = props.server
+      const connected = server.connected
+      if (!enabled || !props.active || !visible() || !connected) {
+        lease?.release()
+        lease = undefined
         setUsage(
           unavailable(connected ? "Loading provider usage…" : "Provider server is disconnected."),
         )
-        if (!enabled || !props.active || !visible() || !connected) return
-        let providers = clients.get(client)
-        if (!providers) {
-          providers = new Map()
-          clients.set(client, providers)
-        }
-        let shared = providers.get(provider)
-        if (!shared) {
-          shared = new SharedUsage(
-            async (signal) => {
-              const week = localWeek()
-              const result = await client
-                .rpc(Budget)
-                .read(
-                  { provider, ...week },
-                  { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) },
-                )
-              const current = localWeek()
-              return week.start === current.start && week.timezone === current.timezone
-                ? result
-                : unavailable("Local week changed; refreshing baseline.")
-            },
-            () => Math.max(1, Math.min(60_000, localWeek().end - Date.now())),
-            async (invalidate, signal) => {
-              let connected = false
-              for await (const event of client.event.subscribe({
-                types: ["credential.switched", "credential.updated", "integration.updated"],
-                signal,
-              })) {
-                if (signal.aborted) return
-                if (event.type === "server.connected" && !connected) {
-                  connected = true
-                  continue
-                }
-                invalidate()
+        return
+      }
+      if (lease?.provider === provider) return
+      lease?.release()
+      let providers = serverLeases.get(server)
+      if (!providers) {
+        providers = new Map()
+        serverLeases.set(server, providers)
+      }
+      let shared = providers.get(provider)
+      if (!shared) {
+        shared = new SharedUsage(
+          async (signal) => {
+            const week = localWeek()
+            const result = await server.client
+              .rpc(Budget)
+              .read(
+                { provider, ...week },
+                { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) },
+              )
+            const current = localWeek()
+            return week.start === current.start && week.timezone === current.timezone
+              ? result
+              : unavailable("Local week changed; refreshing baseline.")
+          },
+          () => Math.max(1, Math.min(60_000, localWeek().end - Date.now())),
+          async (invalidate, signal) => {
+            let seenConnected = false
+            for await (const event of server.client.event.subscribe({
+              types: ["credential.switched", "credential.updated", "integration.updated"],
+              signal,
+            })) {
+              if (signal.aborted) return
+              if (event.type === "server.connected" && !seenConnected) {
+                seenConnected = true
+                continue
               }
-            },
-          )
-          providers.set(provider, shared)
-        }
-        onCleanup(shared.subscribe(setUsage))
-      })
-      const view = () => presentation(settings(), usage())
-      const accessibleLabel = () =>
-        `${view().label === null ? `${view().title} usage, no reading yet` : view().title}. Open LAZERS settings.`
-      return (
-        <Show when={settings().enabled}>
-          <Ui.Tooltip
-            value={
-              <div class="lazers-budget-tooltip">
-                <div>{view().title}</div>
-                <For each={view().lines}>{(line) => <div>{line}</div>}</For>
-              </div>
+              invalidate()
             }
+          },
+        )
+        providers.set(provider, shared)
+      }
+      lease = { provider, release: shared.subscribe(setUsage) }
+    })
+    onCleanup(() => {
+      lease?.release()
+      lease = undefined
+    })
+    const view = () => presentation(settings(), usage())
+    const accessibleLabel = () =>
+      `${view().label === null ? `${view().title} usage, no reading yet` : view().title}. Open LAZERS settings.`
+    return (
+      <Show when={settings().enabled}>
+        <Ui.Tooltip
+          value={
+            <div class="lazers-budget-tooltip">
+              <div>{view().title}</div>
+              <For each={view().lines}>{(line) => <div>{line}</div>}</For>
+            </div>
+          }
+        >
+          <button
+            type="button"
+            class="lazers-budget"
+            aria-label={accessibleLabel()}
+            data-tone={ring(view().percent).tone}
+            onClick={() => ctx.layout.settings(settingsPage)}
           >
-            <button
-              type="button"
-              class="lazers-budget"
-              aria-label={accessibleLabel()}
-              data-tone={ring(view().percent).tone}
-              onClick={() => ctx.layout.settings(settingsPage)}
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="8" cy="8" r="6" class="budget-track" />
-                <Show when={view().percent !== null}>
-                  <circle
-                    cx="8"
-                    cy="8"
-                    r="6"
-                    class="budget-value"
-                    pathLength="100"
-                    stroke-dasharray={`${ring(view().percent).fraction * 100} 100`}
-                    transform="rotate(-90 8 8)"
-                  />
-                </Show>
-              </svg>
-              <Show when={!props.compact && view().label}>{(label) => <span>{label()}</span>}</Show>
-            </button>
-          </Ui.Tooltip>
-        </Show>
-      )
-    },
-  )
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="8" r="6" class="budget-track" />
+              <Show when={view().percent !== null}>
+                <circle
+                  cx="8"
+                  cy="8"
+                  r="6"
+                  class="budget-value"
+                  pathLength="100"
+                  stroke-dasharray={`${ring(view().percent).fraction * 100} 100`}
+                  transform="rotate(-90 8 8)"
+                />
+              </Show>
+            </svg>
+            <Show when={!props.compact && view().label}>{(label) => <span>{label()}</span>}</Show>
+          </button>
+        </Ui.Tooltip>
+      </Show>
+    )
+  })
   ctx.add(Slot, {
     at: "session.header",
     render: (input) => (
-      <Header
-        active={input.active}
-        compact={input.compact}
-        client={input.session.server.client}
-        connected={input.session.server.connected}
-      />
+      <Header active={input.active} compact={input.compact} server={input.session.server} />
     ),
   })
   const Section = bindPlugin(() => {
