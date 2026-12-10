@@ -11,6 +11,8 @@ The package includes the server, Desktop bundle, worker scripts, and Fallow WebA
 
 When upgrading from a local checkout or archive, remove its LAZERS entry from the existing global `plugins` list so only the npm installation remains. Keep every other plugin entry. Also remove any legacy project copy under `.opencode/plugins/lazers`.
 
+To test unmerged changes from a local build, see [Testing unmerged changes](#testing-unmerged-changes).
+
 To update later, use `opencode plugin add opencode-lazers@X.Y.Z` with the published version. See the [official plugin installation guide](https://opencode.ai/docs/plugins/).
 
 ## Preserve data during an upgrade
@@ -89,6 +91,45 @@ Replace `X.Y.Z` in these commands with the published version:
 ```
 
 Keep one LAZERS path in the global `plugins` list. Restart OpenCode Desktop and its background service after the install.
+
+## Testing unmerged changes
+
+The running Desktop loads the package registered in the global `plugins` list, not the development checkout. `opencode plugin list` prints the registered path; local installs are snapshots under `~/.local/share/opencode-lazers/installs/`, keyed by their source commit and recorded in a `source-commit` file. The checkout's `.opencode/plugins/lazers` path is denied by plugin policy, so building inside the checkout updates files Desktop never loads. Keep one LAZERS load path: never register a checkout alongside an install.
+
+Run `bun run verify` before syncing a build and verify the changed flow in the running product afterwards. A synced install is a disposable testing artifact: it diverges from its `source-commit`, so the released package stays the source of truth and testing ends with a restore.
+
+### GUI-only changes
+
+The GUI bundle `dist/gui-experimental.cjs` is evaluated when Desktop loads the plugin; replacing the file on disk does not re-evaluate it.
+
+1. Build and verify the bundle: `bun run build:gui`.
+2. Find the registered package root with `opencode plugin list`.
+3. Back up the installed bundle, then sync the built one:
+
+   ```sh
+   install=<package root from plugin list>
+   cp "$install/dist/gui-experimental.cjs" \
+     "$install/dist/gui-experimental.cjs.bak-$(date +%Y%m%d%H%M%S)"
+   cp dist/gui-experimental.cjs "$install/dist/gui-experimental.cjs"
+   ```
+
+4. Reload the OpenCode Desktop window, or restart the app. No service restart is needed: the server bundle is unchanged.
+
+### Changes that touch the server
+
+The server bundle — `dist/server.js`, the worker scripts and the WASM assets listed by `serverEntries` and `serverAssets` in `scripts/build-server.ts` — runs inside the background service.
+
+1. Build everything: `bun run build`.
+2. Back up the install's `dist/`, then sync the built `dist/` into the registered package the same way as above.
+3. Restart the background service with `opencode service restart`, then restart Desktop. Stop the prior service cleanly and do not cancel native workers or remove their workspaces as a restart step; old and new writers must not run concurrently.
+
+### Committed branches
+
+`opencode plugin add` accepts npm registry or Git package specifiers; see `opencode plugin add --help`. For a change worth testing as committed state, commit it to a branch and install from the Git reference. The installer owns the configuration entry, and there is no snapshot surgery to undo.
+
+### Rolling back
+
+Restore the `.bak-*` backup over the synced file, then reload Desktop or restart the service. To return to the released package, install it with `opencode plugin add opencode-lazers@X.Y.Z`.
 
 ## Optional local inference
 
