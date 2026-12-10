@@ -1250,9 +1250,12 @@ test("the list remembers the first row in view and reopens around it", async () 
   // An explicit link to the already-selected task takes precedence over the saved viewport.
   await withPanel(
     async (h) => {
-      await until(() => !h.taskStore.value.projects[PROJECT]?.revealTaskID)
-      await settle()
-      expect(h.dom.document.activeElement as unknown as HTMLElement).toBe(h.row(selectedID)!)
+      // revealTaskID clears when the panel begins revealing — before the scroll, the window
+      // move and the focus retries land. Wait for the outcome, the focus actually arriving,
+      // instead of that proxy signal plus a fixed sleep.
+      await until(
+        () => (h.dom.document.activeElement as unknown as HTMLElement | null) === h.row(selectedID),
+      )
       expect(h.rowTop(selectedID)).toBeGreaterThanOrEqual(0)
       expect(h.rowTop(selectedID) + ROW).toBeLessThanOrEqual(h.list().clientHeight)
     },
