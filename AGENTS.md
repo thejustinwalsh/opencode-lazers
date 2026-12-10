@@ -12,6 +12,10 @@ Treat the database as the working set: query and page instead of loading history
 store derived views and update them incrementally, read the host by cursor, and own
 per-project resources on the project core. See [data handling](design/data-handling.md).
 
+Keep host churn out of the network: key GUI polling leases by semantic state, make
+effect re-runs idempotent, and coalesce event bursts instead of restarting work per
+re-run. See [GUI reactive performance](design/gui-reactive-performance.md).
+
 New isolated runner, adoption, retained-verification and combined-check worktrees
 use the OpenCode native API under `<canonical-project-root>.worktrees`. The canonical
 root is the OpenCode project root, not the current participant checkout or plugin
