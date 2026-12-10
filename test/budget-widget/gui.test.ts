@@ -6,49 +6,71 @@ import { build } from "vite"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { unavailable } from "../../src/budget/contract.ts"
 
-test("native header/settings remain reactive, compact, shared and opt-in across reopen", async () => {
-  const dom = new Window({ url: "https://budget-widget.localhost" })
-  const names = [
-    "window",
-    "document",
-    "Node",
-    "Element",
-    "HTMLElement",
-    "Document",
-    "DocumentFragment",
-    "Text",
-    "Event",
-    "MouseEvent",
-    "KeyboardEvent",
-    "navigator",
-  ] as const
+const DOM_NAMES = [
+  "window",
+  "document",
+  "Node",
+  "Element",
+  "HTMLElement",
+  "Document",
+  "DocumentFragment",
+  "Text",
+  "Event",
+  "MouseEvent",
+  "KeyboardEvent",
+  "navigator",
+] as const
+
+function installDom(dom: Window) {
   const previous = new Map<string, PropertyDescriptor | undefined>()
-  for (const name of names) {
+  for (const name of DOM_NAMES) {
     previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
     Object.defineProperty(globalThis, name, { configurable: true, value: dom[name] })
   }
+  return previous
+}
+
+function restoreDom(previous: Map<string, PropertyDescriptor | undefined>) {
+  for (const name of DOM_NAMES) {
+    const value = previous.get(name)
+    if (value) Object.defineProperty(globalThis, name, value)
+    else Reflect.deleteProperty(globalThis, name)
+  }
+}
+
+let harnessModule: typeof import("./dom-entry.tsx") | undefined
+
+async function loadHarness() {
+  if (harnessModule) return harnessModule
+  const outDir = fileURLToPath(new URL("../../node_modules/.cache/budget-dom", import.meta.url))
+  await build({
+    configFile: false,
+    resolve: { conditions: ["browser", "development", "module"] },
+    plugins: [solid()],
+    build: {
+      outDir,
+      emptyOutDir: true,
+      minify: false,
+      lib: {
+        entry: fileURLToPath(new URL("./dom-entry.tsx", import.meta.url)),
+        formats: ["es"],
+        fileName: "budget-dom",
+      },
+      rolldownOptions: { output: { codeSplitting: false } },
+    },
+  })
+  harnessModule = (await import(
+    pathToFileURL(`${outDir}/budget-dom.js`).href
+  )) as typeof import("./dom-entry.tsx")
+  return harnessModule
+}
+
+test("native header/settings remain reactive, compact, shared and opt-in across reopen", async () => {
+  const dom = new Window({ url: "https://budget-widget.localhost" })
+  const previous = installDom(dom)
   let dispose: (() => void) | undefined
   try {
-    const outDir = fileURLToPath(new URL("../../node_modules/.cache/budget-dom", import.meta.url))
-    await build({
-      configFile: false,
-      resolve: { conditions: ["browser", "development", "module"] },
-      plugins: [solid()],
-      build: {
-        outDir,
-        emptyOutDir: true,
-        minify: false,
-        lib: {
-          entry: fileURLToPath(new URL("./dom-entry.tsx", import.meta.url)),
-          formats: ["es"],
-          fileName: "budget-dom",
-        },
-        rolldownOptions: { output: { codeSplitting: false } },
-      },
-    })
-    const { harness } = (await import(
-      pathToFileURL(`${outDir}/budget-dom.js`).href
-    )) as typeof import("./dom-entry.tsx")
+    const { harness } = await loadHarness()
     const root = dom.document.createElement("main")
     dom.document.body.append(root)
     const api = harness(root as unknown as HTMLElement)
@@ -176,11 +198,58 @@ test("native header/settings remain reactive, compact, shared and opt-in across 
     expect(reopened.requests).toBe(0)
   } finally {
     dispose?.()
-    for (const name of names) {
-      const value = previous.get(name)
-      if (value) Object.defineProperty(globalThis, name, value)
-      else Reflect.deleteProperty(globalThis, name)
+    restoreDom(previous)
+    await dom.happyDOM.close()
+  }
+})
+
+test("header churn and silent client replacement never restart the polling lease", async () => {
+  const dom = new Window({ url: "https://budget-widget.localhost" })
+  const previous = installDom(dom)
+  let dispose: (() => void) | undefined
+  try {
+    const { harness } = await loadHarness()
+    const root = dom.document.createElement("main")
+    dom.document.body.append(root)
+    const api = harness(
+      root as unknown as HTMLElement,
+      { enabled: true, provider: "go", mode: "monthly", weeklyUSD: 300 },
+      // One visible header: the real desktop shape where the lease has a
+      // single listener, so every teardown aborts the in-flight read.
+      1,
+    )
+    dispose = api.dispose
+    const tick = () => Bun.sleep(0)
+    await tick()
+    // Both headers share one window lease: the initial load runs exactly once.
+    expect(api.requests).toBe(1)
+    // Host churn: an equal settings object re-emitted and header re-renders
+    // re-run the reactive effect. Every churn cycle used to abort the in-flight
+    // read (a 499 in the server log) and restart it, turning render churn at
+    // rate R into R provider requests per second. None may reach the network.
+    for (let i = 0; i < 5; i++) {
+      api.setSettings({ ...api.settings() })
+      api.setCompact(i % 2 === 0)
+      await tick()
     }
+    expect(api.requests).toBe(1)
+    // A replaced API client under the same server ref is read fresh on the next
+    // use; the lease itself must not be rebuilt for it.
+    api.replaceClient()
+    await tick()
+    expect(api.requests).toBe(1)
+    expect(api.getRequestCounts()).toEqual([1, 0])
+    // A real reconnect flips the connected gate: the lease is rebuilt, and the
+    // rebuild reads through the replacement client.
+    api.setConnected(false)
+    await tick()
+    api.setConnected(true)
+    await tick()
+    expect(api.requests).toBe(2)
+    expect(api.getRequestCounts()).toEqual([1, 1])
+  } finally {
+    dispose?.()
+    restoreDom(previous)
     await dom.happyDOM.close()
   }
 })

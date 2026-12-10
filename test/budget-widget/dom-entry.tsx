@@ -7,28 +7,41 @@ import { defaults, unavailable } from "../../src/budget/contract.ts"
 import type { Settings, Usage } from "../../src/budget/contract.ts"
 import { parseGo } from "../../src/budget/usage.ts"
 
-export function harness(root: HTMLElement, initial: Settings = defaults) {
+export function harness(root: HTMLElement, initial: Settings = defaults, headerCount = 2) {
   const [settings, setSettings] = createSignal(initial)
   const [active, setActive] = createSignal(true)
   const [compact, setCompact] = createSignal(false)
   const [connected, setConnected] = createSignal(true)
   const [clientVersion, setClientVersion] = createSignal(0)
   let requestCount = 0
+  const requestCounts = [0, 0]
   let usage: Usage = parseGo({
     usage: {
       monthly: { percent: 60, status: "ok", resetsAt: "2026-11-23T00:00:00Z" },
       rolling: { percent: 112.3, status: "ok", resetsAt: "2026-11-09T06:00:00Z" },
     },
   })
-  const clients = [0, 1].map(() => ({
+  const clients = [0, 1].map((index) => ({
     rpc: () => ({
       read: async () => {
         requestCount++
+        requestCounts[index]!++
         return usage
       },
     }),
     event: { subscribe: async function* () {} },
   }))
+  // The host keeps one ServerRef per server id; its client is read fresh on
+  // every use because a restarted or re-authenticated server gets a new
+  // controller under the same ref. Mirror that stability here.
+  const server = {
+    get client() {
+      return clients[clientVersion()]
+    },
+    get connected() {
+      return connected()
+    },
+  }
   let saved = JSON.stringify(initial)
   const store = {
     get value() {
@@ -147,7 +160,7 @@ export function harness(root: HTMLElement, initial: Settings = defaults) {
             <>
               <div class="fixture-header">
                 <span>Session · context</span>
-                {[0, 1].map(() =>
+                {Array.from({ length: headerCount }, () =>
                   slot.render({
                     get active() {
                       return active()
@@ -156,14 +169,7 @@ export function harness(root: HTMLElement, initial: Settings = defaults) {
                       return compact()
                     },
                     session: {
-                      server: {
-                        get client() {
-                          return clients[clientVersion()]
-                        },
-                        get connected() {
-                          return connected()
-                        },
-                      },
+                      server,
                     },
                   }),
                 )}
@@ -189,6 +195,7 @@ export function harness(root: HTMLElement, initial: Settings = defaults) {
     get requests() {
       return requestCount
     },
+    getRequestCounts: () => [...requestCounts],
     get openedPage() {
       return openedPage
     },
