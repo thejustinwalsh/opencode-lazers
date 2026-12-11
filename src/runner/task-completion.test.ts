@@ -203,6 +203,9 @@ test("a legacy policy without a failure limit still caps deterministic check fai
     state: "completed",
   }
   expect(session.turn).toMatchObject({ inputID: "legacy-input", state: "completed" })
+  // The live idle hook runs before the scheduler settles the ended turn: it must not
+  // re-remind a capped route (that would re-arm the failure cap on a fresh assignment).
+  await f.runtime.checkIdleSubmission(attempt.session_id)
   await drive(f.runtime, 2)
   expect(f.store.attempt(attempt.id)?.state).toBe("failed")
 })

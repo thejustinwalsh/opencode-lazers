@@ -977,7 +977,14 @@ export class TaskRuntime {
       const pending = outstandingResult(db, current, inputID, worker?.turn?.restartInputs)
       if (policy.completionFailureLimit) {
         if (pending && ["checking", "passed", "failed"].includes(pending.row.route_state)) return
-      } else if (pending && pending.row.state !== "rejected") return
+      } else if (
+        pending &&
+        // State alone cannot distinguish a capped route from an ordinary feedback
+        // rejection — both are rejected. A terminal legacy route belongs to the
+        // scheduler's settlement, not to a reminder that would re-arm the cap.
+        (pending.row.state !== "rejected" || pending.row.route_state === "failed")
+      )
+        return
       if (alreadyReminded(this.store, current)) return
       remindMissingResult(
         this.store,

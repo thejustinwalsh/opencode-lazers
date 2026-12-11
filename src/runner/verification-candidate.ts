@@ -641,7 +641,9 @@ export class VerificationCandidate {
         return { result: "held" }
       this.hold(
         plan,
-        `Mechanical candidate preparation failed (${receipt.command}, exit ${receipt.exitCode ?? "unknown"}); the original attempt was preserved without a worker repair`,
+        receipt.setupFailed === true
+          ? `Mechanical candidate preparation did not run: ${receipt.stderr.trim().split("\n")[0] || "candidate dependency setup failed"}; the original attempt was preserved without a worker repair`
+          : `Mechanical candidate preparation failed (${receipt.command}, exit ${receipt.exitCode ?? "unknown"}); the original attempt was preserved without a worker repair`,
         ["reconcile", "resume", "audit", "cancel"],
       )
       return { result: "held" }
