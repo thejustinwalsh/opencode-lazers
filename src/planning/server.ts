@@ -10,13 +10,12 @@ import type { TaskRepository } from "../storage.ts"
 import { externalDecider } from "./decision/deciders.ts"
 import type { ConfiguredDecisions } from "./decision/configured.ts"
 import { PlanningDecisions } from "./decision/step.ts"
-import { currentRepoMap } from "../context/repo-map-store.ts"
+import { currentRepoMap, currentSourceFiles } from "../context/repo-map-store.ts"
 import type { AgentRouteReader } from "../models/agent-route-apply.ts"
 import {
   PROJECT_RECONCILIATION_INTERVAL_MS,
   sharedScheduler,
 } from "../runner/scheduler-coordinator.ts"
-import { mapPathsOf } from "./checks.ts"
 import { planningHost, planningModel, type PlanningNative } from "./host.ts"
 import { PlanningReviews, type PlanningReviewsDeps } from "./reviews.ts"
 import { PlanningRpc } from "./rpc-contract.ts"
@@ -136,7 +135,15 @@ export function createPlanningReviews(
     now: Date.now,
     mapFor: async (directory) => {
       const map = await currentRepoMap(repository, directory, repository.projectDirectory)
-      return { text: map.text, hash: map.hash, tokens: map.tokens, paths: mapPathsOf(map.text) }
+      // Path validation uses the full source selection, not the bounded map's text: a map cut
+      // by its token budget still lists every file the selection authority selects.
+      const selection = await currentSourceFiles(repository, directory, repository.projectDirectory)
+      return {
+        text: map.text,
+        hash: map.hash,
+        tokens: map.tokens,
+        paths: new Set(selection.files),
+      }
     },
     notify: async (sessionID, id, text) => {
       await Effect.runPromise(

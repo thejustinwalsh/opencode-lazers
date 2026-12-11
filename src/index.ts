@@ -65,7 +65,6 @@ import { registerContextTools } from "./context/tools.ts"
 import { ensureArchitectMap } from "./context/architect-map.ts"
 import { registerProfileTools } from "./projects/profile-tools.ts"
 import { ensureArchitectProfileGuidance, ensureSetupPointer } from "./projects/profile-guidance.ts"
-import { freezePlanMap } from "./context/repo-map-store.ts"
 import { registerTrajectoryTools } from "./trajectory/tools.ts"
 import { authorize as authorizeRead } from "./observability/rpc.ts"
 import { projectIdsFor } from "./project-key.ts"
@@ -470,20 +469,7 @@ export default Plugin.define({
                 core.runtime.fallowGate(),
               ),
               submitPlan: (input, sessionID, beforeCommit) =>
-                submitPlanReceipt(
-                  core.runtime,
-                  async (planID) => {
-                    return freezePlanMap(
-                      repository,
-                      planID,
-                      core.runtime.store.planWorkspaceDirectory(planID),
-                      repository.projectDirectory,
-                    )
-                  },
-                  input,
-                  sessionID,
-                  beforeCommit,
-                ),
+                submitPlanReceipt(core.runtime, undefined, input, sessionID, beforeCommit),
               headCommit: async (sessionID) =>
                 (await core.runtime.creatorPlanWorkspace(sessionID)).observation.head,
               cancelReviews: (planningID, reason) =>
@@ -559,16 +545,7 @@ export default Plugin.define({
         }).pipe(Effect.orDie),
       )
       yield* sectionEffect("setup:ArchitectAutomation", () => registerArchitectAutomation(ctx))
-      yield* sectionEffect("setup:RunnerTools", () =>
-        registerRunnerTools(ctx, runtime, async (planID) => {
-          return freezePlanMap(
-            repository,
-            planID,
-            runtime.store.planWorkspaceDirectory(planID),
-            repository.projectDirectory,
-          )
-        }),
-      )
+      yield* sectionEffect("setup:RunnerTools", () => registerRunnerTools(ctx, runtime))
       yield* sectionEffect("setup:Progress", () =>
         Effect.sync(() => guidanceLedgerFor(repository)).pipe(
           Effect.flatMap((guidanceLedger) =>

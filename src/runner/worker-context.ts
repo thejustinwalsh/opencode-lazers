@@ -35,7 +35,8 @@ function sections(text: string) {
     /\n\n(?:## Source context\nWorker workspace |Source context is unavailable\.|## Applicable Gambit \(advisory\)\n)/,
   )
   const prefix = tail === -1 ? text : text.slice(0, tail)
-  const map = prefix.indexOf("\n\n## Repository map\nNames files and exports as of plan start;")
+  // The map block's fixed prefix, independent of the as-of value that follows it.
+  const map = prefix.indexOf("\n\n## Repository map\nNames files and exports as of ")
   return {
     task: map === -1 ? prefix : prefix.slice(0, map),
     map: map === -1 ? "" : prefix.slice(map + 2),

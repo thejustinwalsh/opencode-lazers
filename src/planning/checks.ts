@@ -23,9 +23,10 @@ function scopeOf(proposal: unknown): Scope {
 }
 
 /**
- * Files a draft may write that the repository map does not list, as findings with no model. A
- * path is fine when it is in the map, or is created by the draft (a `createScope` file, or under a
- * `createScope` folder). A glob must match a map path or sit under a created folder.
+ * Files a draft may write that the selected source does not list, as findings with no model. A
+ * path is fine when it is in the source selection, or is created by the draft (a `createScope`
+ * file, or under a `createScope` folder). A glob must match a selected path or sit under a
+ * created folder. The selection — not the bounded map's text — is the authority.
  */
 export function pathCheck(
   body: PlanningBody,
@@ -50,9 +51,9 @@ export function pathCheck(
         severity: "major",
         confidence: "confirmed",
         target: { unit: task.draftID, field: "write-scope" },
-        what: `${path} is in the write scope but not in the repository map.`,
+        what: `${path} is in the write scope but not in the selected source.`,
         failureScenario: `A worker cannot edit ${path} because no such file exists, so the task cannot be completed as written.`,
-        evidence: [`${path} is not in the repository map (hash ${mapHash})`],
+        evidence: [`${path} is not in the selected source (map hash ${mapHash})`],
         suggestion: `Correct the path, or list it under createScope if the task creates it.`,
       })
     }
@@ -80,20 +81,4 @@ export function rulesAdd(body: PlanningBody): { agent: PlanningAgentId; ruleID: 
     if (hit) out.push({ agent: rule.agent, ruleID: rule.id })
   }
   return out
-}
-
-/** The paths a repository map lists: the lines under its "Source files:" heading, `path: names`. */
-export function mapPathsOf(mapText: string): Set<string> {
-  const paths = new Set<string>()
-  let inFiles = false
-  for (const line of mapText.split("\n")) {
-    if (line.startsWith("Source files:")) {
-      inFiles = true
-      continue
-    }
-    if (!inFiles) continue
-    const colon = line.indexOf(": ")
-    if (colon > 0 && !line.startsWith(" ")) paths.add(line.slice(0, colon))
-  }
-  return paths
 }

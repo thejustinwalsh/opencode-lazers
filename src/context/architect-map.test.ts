@@ -93,6 +93,42 @@ test("workers and other agents are skipped", async () => {
   expect(f.puts).toEqual([])
 })
 
+test("the Architect session map is bounded: tree, usage ranking, one-line entries and the search pointer", async () => {
+  const f = fixture()
+  // A hub file imported by many leaves ranks first; the leaves overflow the budget.
+  writeFileSync(join(f.root, "src", "hub.ts"), "export const hubShared = 1\n")
+  for (let n = 0; n < 200; n++) {
+    const names = Array.from({ length: 25 }, (_, k) => `v${n}_${k}`).join(", ")
+    writeFileSync(
+      join(f.root, "src", `leaf${String(n).padStart(3, "0")}.ts`),
+      `import { hubShared } from "./hub"\nexport const ${names} = 0\n`,
+    )
+  }
+  f.agents.set("ses_architect3", "architect")
+  expect(await ensureArchitectMap(f.session, f.repository, "ses_architect3")).toBe(true)
+  const text = f.entries.get("ses_architect3")!.get(architectMapKey)!
+  expect(text).toContain("as of session start")
+  expect(text).toContain("Verify with lz-source-search before editing")
+  expect(text).toContain("Folders (parentheses: source files directly inside):")
+  expect(text).toContain("Omitted ")
+  const row = f.repository.read((db) =>
+    db
+      .query<{ role: string; map_hash: string; map_tokens: number }, []>(
+        "SELECT role,map_hash,map_tokens FROM repo_map_deliveries WHERE session_id='ses_architect3'",
+      )
+      .get(),
+  )
+  expect(row).toMatchObject({ role: "architect" })
+  expect(row!.map_tokens).toBeLessThanOrEqual(8_000)
+  // Usage ranks the imported hub above the leaves, which fill the rest of the budget.
+  const listed = text
+    .split("\n")
+    .filter((line) => line.startsWith("src/"))
+    .map((line) => line.split(":")[0]!)
+  expect(listed[0]).toBe("src/hub.ts")
+  expect(listed.length).toBeLessThan(202)
+})
+
 test("a session that already holds the entry, as after a restart, is left alone", async () => {
   const f = fixture()
   f.agents.set("ses_architect2", "architect")

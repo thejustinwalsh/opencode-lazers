@@ -8,7 +8,7 @@ import {
   submitTask,
   taskSubmissionSummary,
 } from "./submission.ts"
-import { TaskSubmissionSchema } from "./task.ts"
+import { TaskSubmissionSchema, type TaskProposal } from "./task.ts"
 import {
   AgentGetInput,
   GetInstructionsOutput,
@@ -24,11 +24,13 @@ import { prepareWorkerPacketGambits } from "./gambits/delivery/task-packet.ts"
 import { addGambitReadTool } from "./gambits/delivery/tool.ts"
 import type { ProjectIndex } from "./context/index.ts"
 import {
-  freezePlanMap,
+  currentTaskRepoMap,
+  planObjectiveOf,
   planOfSession,
   recordMapDelivery,
   repoMapBlock,
 } from "./context/repo-map-store.ts"
+import { buildMapSeed } from "./context/repo-map-ranking.ts"
 import type { RepoMap } from "./context/repo-map.ts"
 import { isWorkerAgent, matchesAttemptWorkerAgent } from "./runner/worker-agent.ts"
 import { renderTaskHandoff } from "./runner/task-handoff-view.ts"
@@ -207,6 +209,23 @@ export function taskSubmitter(
       input,
       sessionID,
     )
+}
+
+/**
+ * The seed that ranks one worker's map for its task: the task's objective and acceptance
+ * assertions, its write and create scope patterns, and the plan objective as the base signal.
+ */
+function taskMapSeed(
+  repository: Pick<TaskRepository, "read">,
+  planID: string,
+  proposal: TaskProposal,
+) {
+  return buildMapSeed({
+    objective: proposal.objective,
+    assertions: proposal.acceptance.map((item) => item.assertion),
+    patterns: [...proposal.writeScope, ...(proposal.createScope?.map((entry) => entry.path) ?? [])],
+    base: planObjectiveOf(repository, planID),
+  })
 }
 
 type TaskToolContext = {
@@ -436,7 +455,7 @@ export function registerTaskTools(
     editor.add({
       name: "lz-get-task",
       description:
-        "Get a task by ID or project reference. Workers receive the complete readable task, advice, optional skill summaries, the plan's repository map and the source the task names in one call; other agents receive structured task/execution data. Optional format overrides that default. Read source directly as needed.",
+        "Get a task by ID or project reference. Workers receive the complete readable task, advice, optional skill summaries, a repository map ranked for this task and the source the task names in one call; other agents receive structured task/execution data. Optional format overrides that default. Read source directly as needed.",
       input: AgentGetInput.extend({
         format: z.enum(["instructions", "structured"]).optional(),
       }),
@@ -492,19 +511,20 @@ export function registerTaskTools(
                     if (handoff)
                       instructions += `\n\n## Current durable handoff\n${renderTaskHandoff(handoff)}`
                     const taskText = instructions
-                    // One orientation map per plan, captured when the plan was submitted, so every
-                    // worker of the plan carries identical bytes ahead of the task's own source.
+                    // One orientation map per worker fetch, ranked for this task: the task's
+                    // objective, acceptance and scope seed the ranking over the plan's cached
+                    // inventory, usage breaks ties. Deterministic for the task and repo state.
                     const planID = planOfSession(repository, context.sessionID)
                     let map: RepoMap | undefined
                     if (planID) {
                       try {
-                        map = await freezePlanMap(
+                        map = await currentTaskRepoMap(
                           repository,
-                          planID,
                           ctx.location.directory,
+                          taskMapSeed(repository, planID, detail.task.proposal),
                           repository.projectDirectory,
                         )
-                        instructions += `\n\n${repoMapBlock(map, "plan start")}`
+                        instructions += `\n\n${repoMapBlock(map, "task start")}`
                       } catch {
                         signal.throwIfAborted()
                       }

@@ -7,11 +7,26 @@ import { TaskRepository } from "../storage.ts"
 import {
   buildRepoMap,
   deriveSourceDefinition,
-  mapLine,
+  mapInventory,
   scanExports,
   sourceFiles,
+  taskRepoMap,
 } from "./repo-map.ts"
-import { currentRepoMap, currentRepoMapSource, currentSourceFiles } from "./repo-map-store.ts"
+import {
+  MAP_BUDGET_TOKENS,
+  buildMapSeed,
+  mapLine,
+  rankByTask,
+  rankByUsage,
+  type MapEntry,
+} from "./repo-map-ranking.ts"
+import {
+  currentRepoMap,
+  currentRepoMapSource,
+  currentSourceFiles,
+  currentTaskRepoMap,
+  repoMapBlock,
+} from "./repo-map-store.ts"
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -163,7 +178,7 @@ test("the map lists folders by name and source files with exports; documentation
   const root = tree(fixture)
   const map = await buildRepoMap(root, await deriveSourceDefinition(root))
   expect(map.text)
-    .toBe(`Repository map. Source files by path, each with its exported names in source order.
+    .toBe(`Repository map: source files ranked by usage, one line each — path, then exported names in source order.
 Kinds: fn function, class, type type/interface/enum, const, re re-export (*module is export *), default.
 
 Folders (parentheses: source files directly inside):
@@ -182,7 +197,9 @@ src/ui/panel.tsx: fn Panel
 `)
   expect(map.files).toBe(5)
   expect(map.names).toBe(11)
+  expect(map.omitted).toBe(0)
   expect(map.tokens).toBeGreaterThan(50)
+  expect(map.tokens).toBeLessThanOrEqual(MAP_BUDGET_TOKENS)
   expect(map.text).not.toContain("notCode")
   expect(map.text).not.toContain("vendored")
   expect(map.text).not.toContain("generated")
@@ -198,22 +215,125 @@ test("the same tree yields identical bytes on every run and in another checkout"
   expect(again.hash).toBe(first.hash)
   expect(other.hash).toBe(first.hash)
   expect(first.hash).toMatch(/^[0-9a-f]{64}$/)
-  // Plain path order: no ranking, no usage-based ordering.
-  const paths = first.text
-    .split("\n")
-    .filter((l) => l.startsWith("src/"))
-    .map((l) => l.split(":")[0]!)
-  expect(paths).toEqual([...paths].sort())
 })
 
-test("a large map is delivered whole", async () => {
+test("a large map is bounded: the tree stays whole, entries stop at the budget, omissions counted", async () => {
   const files: Record<string, string> = {}
-  for (let n = 0; n < 700; n++)
-    files[`src/m${String(n).padStart(3, "0")}.ts`] = `export const v${n} = ${n}\n`
+  for (let n = 0; n < 300; n++) {
+    const names = Array.from({ length: 25 }, (_, k) => `v${n}_${k}`).join(", ")
+    files[`src/m${String(n).padStart(3, "0")}.ts`] = `export const ${names} = 0\n`
+  }
   const root = tree(files)
   const map = await buildRepoMap(root, await deriveSourceDefinition(root))
-  expect(map.files).toBe(700)
-  expect(map.text).toContain("src/m699.ts: const v699")
+  expect(map.files).toBe(300)
+  expect(map.omitted).toBeGreaterThan(0)
+  expect(map.text).toContain(`Omitted ${map.omitted} of 300 source files`)
+  expect(map.text).toContain("Folders (parentheses: source files directly inside):")
+  expect(map.text).toContain("src/m000.ts: const")
+  expect(map.tokens).toBeLessThanOrEqual(MAP_BUDGET_TOKENS)
+  // Every listed entry is exactly one line.
+  const listed = map.text.split("\n").filter((line) => line.startsWith("src/"))
+  expect(listed.length).toBe(300 - map.omitted)
+})
+
+const entry = (path: string, importedBy = 0): MapEntry => ({ path, exports: [], importedBy })
+
+test("task ranking puts scope roots and objective terms above unrelated high-usage files", () => {
+  const entries = [
+    entry("src/alpha/alpha.ts"),
+    entry("src/beta/hub.ts", 50),
+    entry("src/beta/other.ts", 5),
+  ]
+  const seed = buildMapSeed({
+    objective: "Fix the alpha widget",
+    assertions: ["The alpha widget renders"],
+    patterns: ["src/alpha/**"],
+  })
+  expect(rankByTask(entries, seed).map((e) => e.path)).toEqual([
+    "src/alpha/alpha.ts",
+    "src/beta/hub.ts",
+    "src/beta/other.ts",
+  ])
+  // The unseeded order is usage-only: hub.ts leads it. The task order is led by the scope
+  // root even though hub.ts is imported far more.
+  expect(rankByUsage(entries).map((e) => e.path)).toEqual([
+    "src/beta/hub.ts",
+    "src/beta/other.ts",
+    "src/alpha/alpha.ts",
+  ])
+})
+
+test("two tasks with disjoint scopes rank differently, each deterministic for its task", () => {
+  const entries = [entry("src/context/repo-map.ts"), entry("src/planning/checks.ts")]
+  const mapSeed = buildMapSeed({
+    objective: "Rank the repository map",
+    assertions: [],
+    patterns: ["src/context/**"],
+  })
+  const checkSeed = buildMapSeed({
+    objective: "Validate the planning paths",
+    assertions: [],
+    patterns: ["src/planning/**"],
+  })
+  expect(rankByTask(entries, mapSeed).map((e) => e.path)).toEqual([
+    "src/context/repo-map.ts",
+    "src/planning/checks.ts",
+  ])
+  expect(rankByTask(entries, checkSeed).map((e) => e.path)).toEqual([
+    "src/planning/checks.ts",
+    "src/context/repo-map.ts",
+  ])
+  expect(rankByTask(entries, mapSeed)).toEqual(rankByTask(entries, mapSeed))
+})
+
+test("the inventory is computed once per repo revision and the task map is deterministic", async () => {
+  const root = tree(fixture)
+  const definition = await deriveSourceDefinition(root)
+  const first = await mapInventory(root, definition)
+  const second = await mapInventory(root, definition)
+  expect(second).toBe(first)
+  writeFileSync(join(root, "src", "a.ts"), "export const changed = 1\n")
+  const third = await mapInventory(root, definition)
+  expect(third).not.toBe(first)
+  expect(third.entries.find((e) => e.path === "src/a.ts")!.exports).toEqual([
+    { kind: "const", name: "changed" },
+  ])
+  const seed = buildMapSeed({ objective: "Keep the map", assertions: [], patterns: ["src/**"] })
+  const one = await taskRepoMap(third, seed)
+  const again = await taskRepoMap(third, seed)
+  expect(again.text).toBe(one.text)
+  expect(again.hash).toBe(one.hash)
+})
+
+test("the task-ranked map seeds from the task and differs from the usage-ranked map", async () => {
+  const root = tree(fixture)
+  const repository = new TaskRepository(join(root, "tasks.sqlite"), root)
+  cleanup.push(() => repository.close())
+  const usage = await currentRepoMap(repository, root)
+  const seed = buildMapSeed({
+    objective: "The panel component",
+    assertions: ["The panel renders"],
+    patterns: ["src/ui/**"],
+  })
+  const task = await currentTaskRepoMap(repository, root, seed)
+  const order = (text: string) =>
+    text
+      .split("\n")
+      .filter((line) => line.startsWith("src/"))
+      .map((line) => line.split(":")[0]!)
+  expect(order(task.text)[0]).toBe("src/ui/panel.tsx")
+  expect(order(usage.text)[0]).toBe("src/a.ts")
+  expect(task.text).not.toBe(usage.text)
+})
+
+test("the map block states the starting point and names the search tool, in both forms", () => {
+  const map = { text: "map", hash: "h", tokens: 1, files: 1, names: 0, omitted: 0 }
+  for (const asOf of ["task start", "session start"] as const) {
+    const block = repoMapBlock(map, asOf)
+    expect(block).toContain(`Names files and exports as of ${asOf};`)
+    expect(block).toContain("The map is a starting point")
+    expect(block).toContain("Verify with lz-source-search before editing")
+  }
 })
 
 test("untracked source in the checkout appears; a checkout that is not a git repository still maps", async () => {

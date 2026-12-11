@@ -11,7 +11,6 @@ import { git } from "../runner/artifacts.ts"
 import { TaskRepository } from "../storage.ts"
 import { ProjectIndex } from "./index.ts"
 import { RunnerStore } from "../runner/store.ts"
-import { frozenPlanMap } from "./repo-map-store.ts"
 import { registerContextTools } from "./tools.ts"
 import { installRequiredDatabase } from "../storage/installation/required.ts"
 import { registerTaskTools } from "../tools.ts"
@@ -188,7 +187,7 @@ const fetchAs = (f: Awaited<ReturnType<typeof setup>>, taskID: string, session: 
 const sessionOf = (value: string) =>
   Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand("SessionID")))(value)
 
-test("one canonical worker fetch delivers task, the plan's map, then the named source read live", async () => {
+test("one canonical worker fetch delivers task, the task-ranked map, then the named source read live", async () => {
   const f = await setup()
   const taskID = await submit(f)
   const planID = plan(f, [taskID, "worker-1"])
@@ -201,7 +200,8 @@ test("one canonical worker fetch delivers task, the plan's map, then the named s
   expect(text).toContain("## Implementation guidance")
   expect(text).not.toContain('"proposal"')
   expect(text).toContain("## Repository map")
-  expect(text).toContain("as of plan start")
+  expect(text).toContain("as of task start")
+  expect(text).toContain("Verify with lz-source-search before editing")
   expect(text).toContain("src/feature.ts: fn run; type Options")
   expect(text.indexOf("## Repository map")).toBeLessThan(text.indexOf("## Source context"))
   expect(text).toContain("live checkout text")
@@ -215,8 +215,7 @@ test("one canonical worker fetch delivers task, the plan's map, then the named s
       .get(),
   )!
   expect(row.plan_id).toBe(planID)
-  expect(text).toContain(frozenPlanMap(f.repository, planID)!.text)
-  expect(row.map_hash).toBe(frozenPlanMap(f.repository, planID)!.hash)
+  expect(row.map_hash).toMatch(/^[0-9a-f]{64}$/)
   expect(row.map_tokens).toBeGreaterThan(0)
   expect(row.source_context_tokens).toBeGreaterThan(0)
   f.deniedPaths.add("README.md")
@@ -225,22 +224,51 @@ test("one canonical worker fetch delivers task, the plan's map, then the named s
   expect(denied).toContain("## Repository map")
 })
 
-test("every worker of a plan gets the same map bytes; a new plan gets a fresh one", async () => {
+async function submitScoped(f: Fixture, key: string, objective: string, writeScope: string[]) {
+  const task = await Effect.runPromise(
+    f.tools.get("lz-submit-task")!.execute(
+      {
+        ...validProposal(),
+        idempotencyKey: key,
+        objective,
+        writeScope,
+        context: [{ reference: "README.md", revision: null }],
+      },
+      callContext("architect"),
+    ),
+  )
+  return JSON.parse(String(task.content)).taskID as string
+}
+
+test("worker maps rank for their own task, stay deterministic, and follow repo changes", async () => {
   const f = await setup()
-  const taskID = await submit(f)
-  const otherID = await submit(f, "second")
-  const sibling = await submit(f, "sibling")
+  mkdirSync(join(f.root, "src", "alpha"))
+  writeFileSync(join(f.root, "src", "alpha", "alpha.ts"), "export const alphaHelper = 1\n")
+  mkdirSync(join(f.root, "src", "beta"))
+  writeFileSync(join(f.root, "src", "beta", "beta.ts"), "export const betaHelper = 1\n")
+  const taskID = await submitScoped(f, "alpha", "Render the alpha widget", ["src/alpha/**"])
+  const sibling = await submitScoped(f, "beta", "Render the beta widget", ["src/beta/**"])
   plan(f, [taskID, "worker-a"], [sibling, "worker-b"])
-  plan(f, [otherID, "worker-c"])
   const block = (text: string) =>
     text.slice(text.indexOf("## Repository map"), text.indexOf("## Source context"))
-  const first = block(String((await fetchAs(f, taskID, "worker-a")).output))
+  const firstA = block(String((await fetchAs(f, taskID, "worker-a")).output))
+  const firstB = block(String((await fetchAs(f, sibling, "worker-b")).output))
+  // Two tasks of one plan with disjoint scopes receive different rankings.
+  expect(firstA).not.toBe(firstB)
+  const pathsIn = (map: string) =>
+    map
+      .split("\n")
+      .filter((line) => line.startsWith("src/"))
+      .map((line) => line.split(":")[0]!)
+  expect(pathsIn(firstA)[0]).toBe("src/alpha/alpha.ts")
+  expect(pathsIn(firstB)[0]).toBe("src/beta/beta.ts")
+  // The same task and repo state yield identical bytes across repeated fetches.
+  expect(block(String((await fetchAs(f, taskID, "worker-a")).output))).toBe(firstA)
+  // A repo change is a new revision: the next fetch reflects it.
   writeFileSync(join(f.root, "src", "added.ts"), "export const added = 1\n")
-  const second = block(String((await fetchAs(f, sibling, "worker-b")).output))
-  const next = block(String((await fetchAs(f, otherID, "worker-c")).output))
-  expect(second).toBe(first)
-  expect(first).not.toContain("src/added.ts")
-  expect(next).toContain("src/added.ts: const added")
+  const afterChange = block(String((await fetchAs(f, taskID, "worker-a")).output))
+  expect(afterChange).toContain("src/added.ts: const added")
+  expect(afterChange).not.toBe(firstA)
   const hashes = f.repository.read((db) =>
     db
       .query<{ session_id: string; map_hash: string }, []>(
@@ -248,8 +276,8 @@ test("every worker of a plan gets the same map bytes; a new plan gets a fresh on
       )
       .all(),
   )
-  expect(hashes[0]!.map_hash).toBe(hashes[1]!.map_hash)
-  expect(hashes[2]!.map_hash).not.toBe(hashes[0]!.map_hash)
+  expect(hashes).toHaveLength(2)
+  expect(hashes[0]!.map_hash).not.toBe(hashes[1]!.map_hash)
 })
 
 test("named code files arrive as outlines, cited line ranges as exact lines", async () => {

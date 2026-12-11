@@ -16,8 +16,6 @@ import { decodeHit, encodeHit, MAX_TOTAL_SOURCE_BYTES } from "../../../src/conte
 import {
   currentSourceFiles,
   currentRepoMap,
-  frozenPlanMap,
-  freezePlanMap,
   repoMapSource,
 } from "../../../src/context/repo-map-store.ts"
 import { ContextSourceSearchStore } from "../../../src/context/search/store.ts"
@@ -127,7 +125,6 @@ test("registered search ranks exact symbols, returns current declaration context
       "",
     ].join("\n"),
   })
-  const frozen = await freezePlanMap(fixture.repository, "plan-search", fixture.root)
 
   const first = (await callTool(fixture, "lz-source-search", { query: "recoverCache" })).output
   expect(first.hits[0]).toMatchObject({
@@ -157,7 +154,6 @@ test("registered search ranks exact symbols, returns current declaration context
     range: first.hits[0].range,
   })
   expect(expanded.code).toContain("return value + strategy")
-  expect(frozenPlanMap(fixture.repository, "plan-search")).toEqual(frozen)
 })
 
 test("exact paths and literals outrank lexical topic matches with stable bounded results", async () => {

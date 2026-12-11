@@ -4,14 +4,17 @@ import type { TaskRepository } from "../storage.ts"
 import {
   buildRepoMap,
   deriveSourceDefinition,
+  mapInventory,
   sourceFiles,
+  taskRepoMap,
   type RepoMap,
   type SourceDefinition,
 } from "./repo-map.ts"
+import type { MapSeed } from "./repo-map-ranking.ts"
 
 type Storage = Pick<TaskRepository, "read" | "atomic">
 
-/** Tables, per project source setting, per plan frozen map, and per session delivery facts. */
+/** Tables, per project source setting, and per session delivery facts. */
 export function installRepoMapSchema(repository: TaskRepository): void {
   const module = schemaModules["repo-map"]
   repository.installSchema("repo-map", module.generation, module.tables, (db) => {
@@ -109,9 +112,11 @@ export async function currentSourceFiles(
 }
 
 /**
- * Build the map for a checkout. The source is, in order: the project's confirmed profile (any
- * language, exported names for TypeScript only), a stored source filter, else the derived default.
- * `projectDirectory` names the project whose profile applies; it defaults to the checkout.
+ * Build the bounded map for a checkout, ranked by usage (no task seed: the Architect session
+ * start and planning reviews). The source is, in order: the project's confirmed profile (any
+ * language, exported names for TypeScript only), a stored source filter, else the derived
+ * default. `projectDirectory` names the project whose profile applies; it defaults to the
+ * checkout.
  */
 export async function currentRepoMap(
   repository: Pick<TaskRepository, "read">,
@@ -124,54 +129,45 @@ export async function currentRepoMap(
   })
 }
 
-type FrozenRow = {
-  hash: string
-  tokens: number
-  files: number
-  names: number
-  text: string
-}
-
-export function frozenPlanMap(
-  repository: Pick<TaskRepository, "read">,
-  planID: string,
-): RepoMap | undefined {
-  return (
-    repository.read((db) =>
-      db
-        .query<FrozenRow, [string]>(
-          "SELECT hash,tokens,files,names,text FROM repo_maps WHERE plan_id=?",
-        )
-        .get(planID),
-    ) ?? undefined
-  )
-}
-
 /**
- * Capture the map for a plan: the first capture wins, so every worker of the plan reads the same
- * bytes whichever of plan submission and first worker read gets here first.
+ * The bounded map ranked for one task: the same source selection and cached inventory as
+ * `currentRepoMap`, scored by the task's seed instead of usage alone. The same task and repo
+ * state yield the same bytes.
  */
-export async function freezePlanMap(
-  repository: Storage,
-  planID: string,
+export async function currentTaskRepoMap(
+  repository: Pick<TaskRepository, "read">,
   directory: string,
+  seed: MapSeed,
   projectDirectory: string = directory,
 ): Promise<RepoMap> {
-  const existing = frozenPlanMap(repository, planID)
-  if (existing) return existing
-  const map = await currentRepoMap(repository, directory, projectDirectory)
-  repository.atomic((db) => {
-    db.query("INSERT OR IGNORE INTO repo_maps VALUES(?,?,?,?,?,?,?)").run(
-      planID,
-      map.hash,
-      map.tokens,
-      map.files,
-      map.names,
-      map.text,
-      Date.now(),
-    )
+  const selection = await currentSourceSelection(repository, directory, projectDirectory)
+  const inventory = await mapInventory(directory, selection.definition, {
+    ...(selection.profileRevision !== null ? { anyExtension: true } : {}),
   })
-  return frozenPlanMap(repository, planID) ?? map
+  return await taskRepoMap(inventory, seed)
+}
+
+/** The plan's objective, a base ranking signal shared by the plan's worker maps. */
+export function planObjectiveOf(
+  repository: Pick<TaskRepository, "read">,
+  planID: string,
+): string | undefined {
+  return repository.read((db) => {
+    const table = db
+      .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_plans'")
+      .get()
+    if (!table) return undefined
+    const body = db
+      .query<{ body: string }, [string]>("SELECT body FROM runner_plans WHERE id=?")
+      .get(planID)?.body
+    if (!body) return undefined
+    try {
+      const parsed = JSON.parse(body) as { objective?: unknown }
+      return typeof parsed.objective === "string" && parsed.objective ? parsed.objective : undefined
+    } catch {
+      return undefined
+    }
+  })
 }
 
 /** The plan a worker session belongs to, from its attempt record. */
@@ -223,7 +219,10 @@ export function recordMapDelivery(
   })
 }
 
-/** The block agents read. Its single staleness line is part of the frozen prefix. */
-export function repoMapBlock(map: RepoMap, asOf: "plan start" | "session start"): string {
-  return `## Repository map\nNames files and exports as of ${asOf}; it does not follow later edits. Use the host's read and grep for current content.\n\n${map.text}`
+/**
+ * The block agents read. Its staleness line is part of the cached prefix; the sentences after
+ * it say the map is a starting point and name the tool that verifies it before editing.
+ */
+export function repoMapBlock(map: RepoMap, asOf: "task start" | "session start"): string {
+  return `## Repository map\nNames files and exports as of ${asOf}; it does not follow later edits. The map is a starting point, not the full repository. Verify with lz-source-search before editing. Use the host's read and grep for current content.\n\n${map.text}`
 }
