@@ -846,9 +846,13 @@ export class AttemptAdvance {
           staged ? session.turn?.restartInputs : [],
         )
         if (pending?.row.route_state === "failed") {
-          const reason = pending.row.verdict
-            ? JSON.parse(pending.row.verdict)
-            : "Mechanical checks exhausted the route failure limit"
+          // failAttempt binds the reason positionally: a verdict of a non-text shape
+          // must not wedge settlement into a re-throw loop.
+          const parsed = pending.row.verdict ? JSON.parse(pending.row.verdict) : undefined
+          const reason =
+            typeof parsed === "string" && parsed
+              ? parsed
+              : "Mechanical checks exhausted the route failure limit"
           this.failAttempt(plan, attempt, reason, this.terminalWorkerObservation(attempt, session))
           return false
         }

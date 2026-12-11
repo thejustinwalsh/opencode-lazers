@@ -431,6 +431,18 @@ export function observeCompletion(
   const persisted = completionRow(db, attempt, input)
   const previous = persisted?.state ?? "awaiting"
   if (previous === "complete" || (previous === "settled" && fact.type === "SETTLE")) return previous
+  // The routed machine refuses events from its final states; legacy rows carry no
+  // machine, so a re-submission against a terminal route is refused here instead.
+  // Admitting one would re-arm the failure cap, or produce a row state the settlement
+  // cannot consume: a check passing on a failed route leaves the lifecycle at
+  // 'submitted' under a terminal route, which failAttempt cannot bind.
+  if (!limit && fact.type === "CHECK") {
+    const routeState = persisted?.route_state
+    if (routeState === "failed" || routeState === "passed")
+      throw new Error(
+        "The mechanical failure limit was reached; the completion route is terminal. End this turn.",
+      )
+  }
   const state = lifecycleTransition("completion", previous, fact.type)
   db.query(
     `INSERT INTO runner_task_results(attempt_id,assignment_id,input_id,state,result,assistant_id,route_state,failure_limit)
