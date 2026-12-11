@@ -30,7 +30,7 @@ const context = (agent: string) =>
     ),
     id: Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand("Tool.CallID")))("source-call"),
     progress: () => Effect.void,
-  }) satisfies Parameters<RegisteredTool["execute"]>[1]
+  }) as unknown as Parameters<RegisteredTool["execute"]>[1]
 
 /** Distinct current/canonical roots, registered task tools and native permission resource adapter. */
 export async function sourceFixture(references: string[]) {

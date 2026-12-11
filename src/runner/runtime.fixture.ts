@@ -885,7 +885,7 @@ export async function registeredPlanCommand(runtime: TaskRuntime, sessionID = "o
           messageID: SessionMessage.ID.make("msg_test"),
           id: Tool.CallID.make("call_test"),
           progress: () => Effect.void,
-        } as Parameters<RegisteredRunnerTool["execute"]>[1]),
+        } as unknown as Parameters<RegisteredRunnerTool["execute"]>[1]),
       ),
   }
 }
@@ -917,7 +917,7 @@ export async function registeredIntegrationReview(runtime: TaskRuntime, sessionI
           messageID: SessionMessage.ID.make("msg_review_test"),
           id: Tool.CallID.make("call_review_test"),
           progress: () => Effect.void,
-        } as Parameters<RegisteredRunnerTool["execute"]>[1]),
+        } as unknown as Parameters<RegisteredRunnerTool["execute"]>[1]),
       )
       if (typeof result.content !== "string")
         throw new Error("Registered integration-review returned no JSON content")

@@ -60,7 +60,7 @@ test("the native review tool checks permission before reading review state and r
     messageID: SessionMessage.ID.create(),
     id: Tool.CallID.make("review-call"),
     progress: () => Effect.void,
-  }
+  } as unknown as Tool.Context
   const input = { task: validProposal(), request: "Keep submitted tasks after restart" }
   await expect(Effect.runPromise(tool!.execute(input, context))).rejects.toThrow("Denied review")
   expect(reads).toBe(0)

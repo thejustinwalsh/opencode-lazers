@@ -31,7 +31,7 @@ export async function nativeTools(
     ),
     id: Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand("Tool.CallID")))("call"),
     progress: () => Effect.void,
-  } satisfies Parameters<RegisteredTool["execute"]>[1]
+  } as unknown as Parameters<RegisteredTool["execute"]>[1]
   const editor: ToolEditor = {
     add: (tool) => {
       tools.set(tool.name, tool)

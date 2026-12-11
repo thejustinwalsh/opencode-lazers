@@ -31,7 +31,7 @@ const callContext = (agent: string) =>
     messageID: SessionMessage.ID.make("msg_test"),
     id: Tool.CallID.make("call_test"),
     progress: () => Effect.void,
-  }) as Parameters<RegisteredTool["execute"]>[1]
+  }) as unknown as Parameters<RegisteredTool["execute"]>[1]
 
 test("authorized callers read native catalog advice; only orchestration requires Architect", async () => {
   const tools = new Map<string, RegisteredTool>()

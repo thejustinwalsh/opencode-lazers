@@ -7,7 +7,6 @@ import type { OpenCodeClient } from "@opencode/client/promise"
 import { ScriptedProvider, setConfiguredScriptedProvider } from "./native-host.fixture.ts"
 import { waitFor } from "./native-scheduler-support.ts"
 
-const NATIVE_VERSION = "2.4.2"
 const NATIVE_ENDPOINT = "http://native-provider-loop.lazers.invalid"
 
 export type NativeServerFixture = {
@@ -106,9 +105,16 @@ export async function withNativeServer<A>(
     if (fixtureOptions.remoteURL)
       await $`git -C ${root} remote add origin ${fixtureOptions.remoteURL}`.quiet()
     await mkdir(join(xdgState, "opencode"), { recursive: true })
+    // Report the host version the fixture actually runs: the hostSource checkout
+    // when set, otherwise the installed @opencode/server. A hardcoded label would
+    // misroute version-branching journeys when a scratch tree carries a newer host.
+    const installedServerManifest = new URL(
+      "../../node_modules/@opencode/server/package.json",
+      import.meta.url,
+    )
     const hostVersion = hostSource
       ? (await Bun.file(join(hostSource, "packages/server/package.json")).json()).version
-      : NATIVE_VERSION
+      : (await Bun.file(installedServerManifest).json()).version
     await writeFile(
       join(xdgState, "opencode", "service.json"),
       JSON.stringify({

@@ -129,7 +129,7 @@ function toolContext(agent = "architect") {
     ),
     id: Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand("Tool.CallID")))("call"),
     progress: () => Effect.void,
-  } satisfies Parameters<RegisteredTool["execute"]>[1]
+  } as unknown as Parameters<RegisteredTool["execute"]>[1]
 }
 
 function registeredEditor() {

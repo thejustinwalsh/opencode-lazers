@@ -49,6 +49,18 @@ jobs:
         id: update
         run: |
           bun add -d @opencode/ai@latest @opencode/client@latest @opencode/plugin@latest @opencode/schema@latest @opencode/sdk@latest @opencode/server@latest
+          # bun's incremental upgrade can leave byte-identical nested @opencode/schema
+          # copies under each @opencode package; instanceof identity across those
+          # packages depends on one hoisted copy. Re-resolve from the bumped lockfile
+          # so every later step sees the flat tree, and verify no nesting remains.
+          rm -rf node_modules
+          bun install
+          nested="$(find node_modules/@opencode -type d -path '*/node_modules/@opencode')"
+          if [ -n "$nested" ]; then
+            echo "nested @opencode copies remain after the clean reinstall:" >&2
+            echo "$nested" >&2
+            exit 1
+          fi
           version="$(node -p 'JSON.parse(require("fs").readFileSync("node_modules/@opencode/server/package.json", "utf8")).version')"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "### Canary target: OpenCode $version" >> "$GITHUB_STEP_SUMMARY"
