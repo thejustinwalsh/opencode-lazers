@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test"
 import { drive, fixture, runPlan, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
-import { completionContracts, finishSubmissionChecks } from "./task-completion.ts"
+import {
+  completionContracts,
+  finishSubmissionChecks,
+  observeCompletion,
+} from "./task-completion.ts"
 import { completionCallReply } from "./completion-replay.ts"
 
 useRuntimeFixtureCleanup()
@@ -190,6 +194,40 @@ test("a legacy policy without a failure limit still caps deterministic check fai
   ).toMatchObject({
     status: "failed",
     failures: 5,
+    next: "The mechanical failure limit was reached. End this turn.",
+  })
+  // A re-submission against the capped route must not re-arm it. Legacy rows carry
+  // no routed machine to refuse the event, so the terminal route state has to survive
+  // the observation's own write.
+  f.store.atomic((db) => {
+    expect(
+      observeCompletion(f.store, db, attempt, "legacy-input", {
+        type: "CHECK",
+        result: JSON.stringify({ summary: "Fixed it", evidence: ["a.txt"] }),
+        assistantID: "assistant",
+        callID: "call-6",
+      }),
+    ).toBe("checking")
+  })
+  expect(row().route_state).toBe("failed")
+  expect(row().failure_count).toBe(5)
+  // The re-submitted work is still capped: its check failure keeps the terminal route,
+  // and the worker is told the limit was reached again.
+  expect(finish("call-7")).toBe(true)
+  expect(row().route_state).toBe("failed")
+  expect(row().failure_count).toBe(6)
+  expect(
+    f.store.read((db) =>
+      completionCallReply(db, {
+        operationID: attempt.id,
+        inputID: "legacy-input",
+        assistantID: "assistant",
+        callID: "call-7",
+      }),
+    ),
+  ).toMatchObject({
+    status: "failed",
+    failures: 6,
     next: "The mechanical failure limit was reached. End this turn.",
   })
   // The capped worker ends its turn. The ended turn must settle the attempt through
