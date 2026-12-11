@@ -1789,3 +1789,107 @@ test("cleanup observations are child rows: appends leave the receipt document al
     ).toBe(before.receipt)
   })
 })
+
+function insertProjectTask(repository: TaskRepository, projectDirectory: string) {
+  return repository.insert({
+    schemaVersion: 1,
+    id: crypto.randomUUID(),
+    revision: 1,
+    status: "submitted",
+    createdAt: new Date().toISOString(),
+    provenance: {
+      projectID: "project",
+      projectDirectory,
+      workspaceDirectory: projectDirectory,
+      sessionID: "owner",
+      startingRevision: { kind: "unborn" },
+    },
+    proposal: validProposal(),
+  }).id
+}
+
+test("a cancelled, never-dispatched plan releases its tasks for re-planning", () => {
+  const f = fixture("replan-cancelled-plan")
+  const taskID = f.input.nodes[0]!.taskID
+  const secondTaskID = insertProjectTask(f.repository, f.projectDirectory)
+  const input = {
+    ...f.input,
+    nodes: [
+      { taskID, revision: 1 as const },
+      { taskID: secondTaskID, revision: 1 as const },
+    ],
+    dependencies: [{ prerequisite: taskID, successor: secondTaskID }],
+    integrationOrder: [taskID, secondTaskID],
+  }
+  const first = f.store.submit(input, "owner")
+  // Cancelled before any dispatch: the plan is dead history, its nodes are not live work.
+  f.repository.atomic((db) => {
+    db.query("UPDATE runner_nodes SET state='cancelled' WHERE plan_id=?").run(first.planID)
+    db.query("UPDATE runner_plans SET state='cancelled' WHERE id=?").run(first.planID)
+  })
+
+  const second = f.store.submit({ ...input, requestID: "replan-cancelled-plan-2" }, "owner")
+  expect(second.planID).not.toBe(first.planID)
+
+  // The dead plan's nodes and dependency edges are released; the new plan owns both tasks.
+  const nodes = f.repository.read((db) =>
+    db
+      .query<{ plan_id: string; state: string }, [string]>(
+        "SELECT plan_id,state FROM runner_nodes WHERE task_id=? ORDER BY plan_id",
+      )
+      .all(taskID),
+  )
+  expect(nodes).toEqual([{ plan_id: second.planID, state: "queued" }])
+  const deps = f.repository.read((db) =>
+    db
+      .query<{ plan_id: string }, [string, string]>(
+        "SELECT plan_id FROM runner_dependencies WHERE prerequisite=? OR successor=?",
+      )
+      .all(taskID, secondTaskID),
+  )
+  expect(deps).toEqual([{ plan_id: second.planID }])
+  // The release is journaled on the dead plan, once per released task.
+  const journal = f.repository.read((db) =>
+    db
+      .query<{ n: number }, [string]>(
+        "SELECT COUNT(*) AS n FROM runner_transitions WHERE plan_id=? AND event='NODE_RELEASED_FOR_REPLANNING'",
+      )
+      .get(first.planID)!,
+  )
+  expect(journal.n).toBe(2)
+
+  // A task already planned in a live plan is rejected with a clear reason, not a constraint error.
+  expect(() => f.store.submit({ ...input, requestID: "replan-cancelled-plan-3" }, "owner")).toThrow(
+    /already planned/,
+  )
+})
+
+test("a cancelled plan that dispatched its task keeps the node against re-planning", () => {
+  const f = fixture("replan-dispatched-cancelled")
+  const taskID = f.input.nodes[0]!.taskID
+  const plan = f.store.submit(f.input, "owner")
+  // One dispatched attempt, then cancellation: the work is history, not a dead draft.
+  f.repository.atomic((db) => {
+    db.query(
+      `INSERT INTO runner_attempts(
+        id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,started_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,'failed',?)`,
+    ).run(
+      `attempt-${taskID}`,
+      plan.planID,
+      taskID,
+      1,
+      "ses-replan",
+      "msg-replan",
+      f.projectDirectory,
+      "c".repeat(40),
+      "{}",
+      Date.now(),
+    )
+    db.query("UPDATE runner_nodes SET state='cancelled' WHERE plan_id=?").run(plan.planID)
+    db.query("UPDATE runner_plans SET state='cancelled' WHERE id=?").run(plan.planID)
+  })
+  expect(() =>
+    f.store.submit({ ...f.input, requestID: "replan-dispatched-cancelled-2" }, "owner"),
+  ).toThrow(/already planned/)
+})

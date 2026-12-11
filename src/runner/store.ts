@@ -3932,6 +3932,51 @@ export class RunnerStore {
         for (const relation of plan.dispositions)
           if (!this.repository.get(relation.otherTaskID)) throw new Error("Foreign relation target")
         const id = crypto.randomUUID()
+        // A task whose only plan was cancelled before dispatching it is re-plannable: release
+        // that dead plan's node rows, with their dependency and reviewed-parent edges, so this
+        // submission can insert. A live plan, or a plan that dispatched the task, keeps the
+        // one-plan-per-task invariant.
+        for (const node of plan.nodes) {
+          // One node row per (task, spec_revision); the constant writer revision keeps the
+          // result tiny, and the bound keeps the read mechanical rather than historical.
+          const rows = db
+            .query<{ plan_id: string; state: string }, [string]>(
+              "SELECT n.plan_id,p.state FROM runner_nodes n JOIN runner_plans p ON p.id=n.plan_id WHERE n.task_id=? LIMIT 32",
+            )
+            .all(node.taskID)
+          if (!rows.length) continue
+          const release: string[] = []
+          const held: string[] = []
+          for (const row of rows) {
+            const dispatched = db
+              .query("SELECT 1 FROM runner_attempts WHERE plan_id=? AND task_id=? LIMIT 1")
+              .get(row.plan_id, node.taskID)
+            if (row.state === "cancelled" && !dispatched) release.push(row.plan_id)
+            else held.push(`${row.plan_id} (${row.state})`)
+          }
+          if (held.length)
+            throw new Error(
+              `Task ${node.taskID} is already planned (${held.join(", ")}); only a cancelled, never-dispatched plan releases its tasks for re-planning`,
+            )
+          for (const releasedPlanID of release) {
+            db.query(
+              "DELETE FROM runner_dependencies WHERE plan_id=? AND (prerequisite=? OR successor=?)",
+            ).run(releasedPlanID, node.taskID, node.taskID)
+            db.query(
+              "DELETE FROM runner_reviewed_parent_refs WHERE child_plan_id=? AND child_task_id=?",
+            ).run(releasedPlanID, node.taskID)
+            db.query("DELETE FROM runner_nodes WHERE plan_id=? AND task_id=?").run(
+              releasedPlanID,
+              node.taskID,
+            )
+            this.record(releasedPlanID, node.taskID, "NODE_RELEASED_FOR_REPLANNING", {
+              taskID: node.taskID,
+              releasedPlanID,
+              planID: id,
+              owner,
+            })
+          }
+        }
         db.query(
           "INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact) VALUES(?,?,?,1,1,'draft',?,NULL,NULL,NULL)",
         ).run(id, this.repository.projectDirectory, owner, JSON.stringify(plan))
