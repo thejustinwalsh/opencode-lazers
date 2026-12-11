@@ -186,6 +186,8 @@ export function fixture(
     architectIdleWindowMs?: number
     autoResume?: boolean
     compactionHost?: Pick<RunnerHost, "requestCompaction" | "message">
+    /** Give the host a completionInput so dispatch stamps the managed-completion policy. */
+    managedCompletion?: boolean
     architectPromptHook?: boolean
     wakeScheduler?: () => void
     stackWatchHost?: StackWatchHost
@@ -335,6 +337,7 @@ export function fixture(
   const admissionOwners = new Map<string, string>()
   const host: RunnerHost = {
     ...options.compactionHost,
+    ...(options.managedCompletion ? { completionInput: async () => undefined } : {}),
     workerModel: async () => options.workerModel ?? { providerID: "openai", id: "test-model" },
     workerAgentDefinition: async (agentID) => {
       if (

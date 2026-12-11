@@ -360,8 +360,13 @@ export class WorkerPreparation {
         const agent = workerAgent(policy.agent ?? "lazers-implementor")
         await this.host.create({
           id: attempt.session_id,
-          // Managed completion is delivered by the task phase. Native children also notify their parent.
-          ...(policy.completionTool ? {} : { parentID: plan.owner }),
+          // Workers are native children of the plan owner: the host renders them as
+          // subagent sessions — no composer to derail a running worker, and the status
+          // bar carries the session's real agent and model. Managed completion is
+          // delivered by the task phase; the host's child settlement report reaches the
+          // owner only when an execution fails or is interrupted — a successful turn
+          // carries no Job report and stays quiet.
+          parentID: plan.owner,
           agent,
           model: attemptModel(this.store, attempt),
           directory: attempt.workspace,
