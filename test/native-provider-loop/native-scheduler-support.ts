@@ -17,13 +17,15 @@ export async function assertNativeWorkerBinding(
     message_id: string
     workspace: string
   },
-  projectID: string,
+  owner: { id: string; projectID: string },
 ) {
   const session = await client.session.get({ sessionID: attempt.session_id })
-  expect(session.parentID).toBeUndefined()
+  // Workers are native children of the plan owner: the host renders them as subagent
+  // sessions — no composer to derail a running worker.
+  expect(session.parentID).toBe(owner.id)
   expect(session).toMatchObject({
     id: attempt.session_id,
-    projectID,
+    projectID: owner.projectID,
     agent: "implementor",
     model: NATIVE_MODEL,
     location: { directory: attempt.workspace },

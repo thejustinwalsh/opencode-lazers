@@ -339,7 +339,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       state: "running",
       artifact: expect.any(String),
     })
-    await assertNativeWorkerBinding(client, retainedAttempt, owner.projectID)
+    await assertNativeWorkerBinding(client, retainedAttempt, owner)
     expect(attemptForTask(independentPlanID, independentTask)).toMatchObject({
       session_id: independentSession,
       state: "accepted",
@@ -427,7 +427,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       base_commit: retainedAttempt.base_commit,
       state: "accepted",
     })
-    await assertNativeWorkerBinding(client, acceptedAttempt, owner.projectID)
+    await assertNativeWorkerBinding(client, acceptedAttempt, owner)
 
     expect(
       states()
@@ -468,7 +468,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     if (!independentAttempt) throw new Error("The independent attempt disappeared")
     const independentArtifact = independentAttempt.artifact
     const independentWorkspace = independentAttempt.workspace
-    await assertNativeWorkerBinding(client, independentAttempt, owner.projectID)
+    await assertNativeWorkerBinding(client, independentAttempt, owner)
     const independentEffects = effectsForPlan(independentPlanID)
     expect(independentEffects).toContainEqual(
       expect.objectContaining({
