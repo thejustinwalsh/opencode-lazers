@@ -431,6 +431,18 @@ export function observeCompletion(
   const persisted = completionRow(db, attempt, input)
   const previous = persisted?.state ?? "awaiting"
   if (previous === "complete" || (previous === "settled" && fact.type === "SETTLE")) return previous
+  // The routed machine refuses events from its final states; legacy rows carry no
+  // machine, so a re-submission against a terminal route is refused here instead.
+  // Admitting one would re-arm the failure cap, or produce a row state the settlement
+  // cannot consume: a check passing on a failed route leaves the lifecycle at
+  // 'submitted' under a terminal route, which failAttempt cannot bind.
+  if (!limit && fact.type === "CHECK") {
+    const routeState = persisted?.route_state
+    if (routeState === "failed" || routeState === "passed")
+      throw new Error(
+        "The mechanical failure limit was reached; the completion route is terminal. End this turn.",
+      )
+  }
   const state = lifecycleTransition("completion", previous, fact.type)
   db.query(
     `INSERT INTO runner_task_results(attempt_id,assignment_id,input_id,state,result,assistant_id,route_state,failure_limit)
@@ -460,15 +472,7 @@ export function observeCompletion(
         "SUBMIT_WORK",
         transition,
       )
-    // The routed machine refuses events from its final states, but legacy rows carry
-    // no machine: without this guard a re-submission would overwrite a terminal route
-    // with 'awaiting_work' and re-arm the cap that the terminal settlement and the
-    // idle-hook guard both key on.
-    const routeState = persisted?.route_state
-    const route =
-      routeState === "failed" || routeState === "passed"
-        ? routeState
-        : (transition?.routeState ?? "awaiting_work")
+    const route = transition?.routeState ?? "awaiting_work"
     db.query(
       "UPDATE runner_task_results SET route_state=?,call_id=?,packet=NULL,jev_feedback=NULL,jev_score=NULL WHERE attempt_id=? AND assignment_id=? AND input_id=?",
     ).run(route, fact.callID ?? null, ...key)

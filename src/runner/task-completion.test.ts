@@ -107,11 +107,14 @@ test("a legacy policy without a failure limit still caps deterministic check fai
   const planID = f.receipt.planID
   // A policy admitted before the staged-completion protocol: the completion tool is
   // stamped, but no completionFailureLimit — so the routed machine never counted
-  // this attempt's check failures.
+  // this attempt's check failures. commitHandoff keeps the ended-turn settlement
+  // from rewriting the verdict through the workspace-changed path, so the defense
+  // below reaches the failed-route branch with the row state intact.
   const legacyPolicy = JSON.parse(attempt.policy) as Record<string, unknown>
   delete legacyPolicy.completionFailureLimit
   legacyPolicy.completionTool = "lz-complete-implementation"
   legacyPolicy.inlineChecks = true
+  legacyPolicy.commitHandoff = true
   f.store.atomic((db) => {
     db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(
       JSON.stringify(legacyPolicy),
@@ -196,39 +199,30 @@ test("a legacy policy without a failure limit still caps deterministic check fai
     failures: 5,
     next: "The mechanical failure limit was reached. End this turn.",
   })
-  // A re-submission against the capped route must not re-arm it. Legacy rows carry
-  // no routed machine to refuse the event, so the terminal route state has to survive
-  // the observation's own write.
-  f.store.atomic((db) => {
-    expect(
+  // A re-submission against the capped route is refused — mirroring the routed
+  // machine's final states, which legacy rows lack. Admitting one would re-arm the
+  // failure cap, or produce a row state the settlement cannot consume: a passing
+  // check on a failed route.
+  expect(() =>
+    f.store.atomic((db) =>
       observeCompletion(f.store, db, attempt, "legacy-input", {
         type: "CHECK",
         result: JSON.stringify({ summary: "Fixed it", evidence: ["a.txt"] }),
         assistantID: "assistant",
         callID: "call-6",
       }),
-    ).toBe("checking")
-  })
-  expect(row().route_state).toBe("failed")
-  expect(row().failure_count).toBe(5)
-  // The re-submitted work is still capped: its check failure keeps the terminal route,
-  // and the worker is told the limit was reached again.
-  expect(finish("call-7")).toBe(true)
-  expect(row().route_state).toBe("failed")
-  expect(row().failure_count).toBe(6)
-  expect(
-    f.store.read((db) =>
-      completionCallReply(db, {
-        operationID: attempt.id,
-        inputID: "legacy-input",
-        assistantID: "assistant",
-        callID: "call-7",
-      }),
     ),
-  ).toMatchObject({
-    status: "failed",
-    failures: 6,
-    next: "The mechanical failure limit was reached. End this turn.",
+  ).toThrow(/terminal/)
+  expect(row().route_state).toBe("failed")
+  expect(row().state).toBe("rejected")
+  expect(row().failure_count).toBe(5)
+  // Defense in depth: even the row state a passing re-submission would have produced
+  // before the refusal must not wedge settlement — failAttempt binds the reason
+  // positionally, so a non-text verdict falls back to the route's reason.
+  f.store.atomic((db) => {
+    db.query(
+      "UPDATE runner_task_results SET state='submitted', verdict=? WHERE attempt_id=? AND input_id='legacy-input'",
+    ).run(JSON.stringify({ summary: "Fixed it", evidence: ["a.txt"] }), attempt.id)
   })
   // The capped worker ends its turn. The ended turn must settle the attempt through
   // the terminal route — not leave the plan in the remind/hold paths. restartInputs
