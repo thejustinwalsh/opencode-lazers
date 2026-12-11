@@ -1,0 +1,95 @@
+name: OpenCode canary
+
+# Watches the latest published OpenCode packages for compatibility with LAZERS.
+# OpenCode ships about daily and users cannot pin its version, so this canary
+# moves the @opencode/* dev pins to `latest` on a throwaway checkout, then
+# type-checks, rebuilds the server and Desktop bundles, and runs the native
+# provider journeys (test/native-provider-loop) against the updated host.
+#
+# Out of scope for v1: a full OpenCode Desktop render test. The GUI coverage
+# here is the plugin-side contract only — the @opencode/plugin/gui vite build,
+# the bundle load smoke (scripts/verify-gui-bundle.ts) and the type-check of
+# src/gui.tsx — not the Desktop renderer itself.
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opencode-canary
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    name: Latest OpenCode compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install pinned Bun
+        run: |
+          version="$(node -p 'require("./package.json").packageManager.replace(/^bun@/, "")')"
+          npm install --prefix "$RUNNER_TEMP/lazers-bun" --no-audit --no-fund "bun@$version"
+          # The npm launcher resolves to bun.exe even on Linux. Isolated checks
+          # discover `bun` beside the running executable when PATH is stripped.
+          launcher="$RUNNER_TEMP/lazers-bun/node_modules/.bin/bun"
+          install -Dm755 "$("$launcher" -p 'process.execPath')" "$RUNNER_TEMP/lazers-bin/bun"
+          echo "$RUNNER_TEMP/lazers-bin" >> "$GITHUB_PATH"
+      - run: bun install --frozen-lockfile
+      - name: Update @opencode packages to latest
+        id: update
+        run: |
+          bun add -d @opencode/ai@latest @opencode/client@latest @opencode/plugin@latest @opencode/schema@latest @opencode/sdk@latest @opencode/server@latest
+          version="$(node -p 'JSON.parse(require("fs").readFileSync("node_modules/@opencode/server/package.json", "utf8")).version')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "### Canary target: OpenCode $version" >> "$GITHUB_STEP_SUMMARY"
+          node -e '
+            const { readFileSync } = require("node:fs")
+            for (const name of ["ai", "client", "plugin", "schema", "sdk", "server"]) {
+              const manifest = JSON.parse(readFileSync("node_modules/@opencode/" + name + "/package.json", "utf8"))
+              console.log("- @opencode/" + name + " " + manifest.version)
+            }
+          ' >> "$GITHUB_STEP_SUMMARY"
+      # Every diagnostic runs once the update succeeded, so one failing run still
+      # reports the full drift picture (types, bundles and journeys together).
+      - name: Type-check against the latest OpenCode
+        if: ${{ steps.update.outcome == 'success' && !cancelled() }}
+        run: bun check
+      - name: Build the Desktop bundle against the latest OpenCode
+        if: ${{ steps.update.outcome == 'success' && !cancelled() }}
+        run: bun run build:gui
+      - name: Build the server bundle against the latest OpenCode
+        if: ${{ steps.update.outcome == 'success' && !cancelled() }}
+        run: bun run build:server
+      - name: Run the native provider journeys against the latest OpenCode
+        if: ${{ steps.update.outcome == 'success' && !cancelled() }}
+        env:
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/lazers-test.gitconfig
+        run: |
+          # Retain the fallback when a test isolates HOME; repository-local identity still wins.
+          git config --global user.name "LAZERS CI"
+          git config --global user.email ci@example.invalid
+          bun run test ./test/native-provider-loop/native-provider-loop.test.ts
+      - name: Report the canary failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CANARY_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bun scripts/canary-report.ts failure "${{ steps.update.outputs.version }}"
+      - name: Close recovered canary issues
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CANARY_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bun scripts/canary-report.ts recovered "${{ steps.update.outputs.version }}"
