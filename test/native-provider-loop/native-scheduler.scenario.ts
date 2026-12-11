@@ -367,7 +367,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
     expect(selectedPaths).toEqual([RECEIPT_PATH])
     expect(excludedPaths).toEqual([])
     expect(handoff.checked_workspace).not.toBe(attempts[0]!.workspace)
-    await assertNativeWorkerBinding(client, attempts[0]!, owner.projectID)
+    await assertNativeWorkerBinding(client, attempts[0]!, owner)
     expect((await client.session.get({ sessionID: worker })).title).toMatch(
       /^🛠️ .+-[0-9]+ · Fix receipt delivery$/,
     )

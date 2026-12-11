@@ -278,8 +278,8 @@ test("a terminal native provider failure stays failed while an independent eligi
       session_id: sessions[1],
       state: "accepted",
     })
-    await assertNativeWorkerBinding(client, failedAttempts[0]!, owner.projectID)
-    await assertNativeWorkerBinding(client, successfulAttempts[0]!, owner.projectID)
+    await assertNativeWorkerBinding(client, failedAttempts[0]!, owner)
+    await assertNativeWorkerBinding(client, successfulAttempts[0]!, owner)
     expect(failedWorker).toBe(sessions[0])
     expect(successfulWorker).toBe(sessions[1])
 
