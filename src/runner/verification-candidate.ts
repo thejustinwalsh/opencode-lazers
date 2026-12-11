@@ -548,6 +548,7 @@ export class VerificationCandidate {
             endedAt: Date.now(),
             exitCode: 1,
             timedOut: false,
+            setupFailed: true,
             stdout: "",
             stderr: `Candidate dependency setup failed: ${errorText(error)}`,
           }
@@ -625,9 +626,11 @@ export class VerificationCandidate {
     if (!covering) return { previous: own.at(-1) }
     const receipt = preparationReceipt(covering)!
     if (!checkSucceeded(receipt)) {
+      // Hold-classified failures (no usable result came from the check) are the
+      // Architect's decision on every route, staged or legacy.
       if (
         checkResourcesSettled(receipt) &&
-        !(JSON.parse(attempt.policy).completionFailureLimit && checkFailureHolds(receipt)) &&
+        !checkFailureHolds(receipt) &&
         rejectCheckingSubmission(
           this.core,
           attempt,
@@ -638,7 +641,9 @@ export class VerificationCandidate {
         return { result: "held" }
       this.hold(
         plan,
-        `Mechanical candidate preparation failed (${receipt.command}, exit ${receipt.exitCode ?? "unknown"}); the original attempt was preserved without a worker repair`,
+        receipt.setupFailed === true
+          ? `Mechanical candidate preparation did not run: ${receipt.stderr.trim().split("\n")[0] || "candidate dependency setup failed"}; the original attempt was preserved without a worker repair`
+          : `Mechanical candidate preparation failed (${receipt.command}, exit ${receipt.exitCode ?? "unknown"}); the original attempt was preserved without a worker repair`,
         ["reconcile", "resume", "audit", "cancel"],
       )
       return { result: "held" }
@@ -1187,6 +1192,7 @@ export class VerificationCandidate {
               endedAt: Date.now(),
               exitCode: 1,
               timedOut: false,
+              setupFailed: true,
               stdout: "",
               stderr: `Candidate dependency setup failed: ${errorText(error)}`,
             }

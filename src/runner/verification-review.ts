@@ -270,12 +270,10 @@ export class VerificationReview {
     const reject = (message: string) =>
       verificationCurrent() && rejectCheckingSubmission(this.core, attempt, fence, message)
     const first = failures[0]
-    if (
-      inline &&
-      first &&
-      checkResourcesSettled(first) &&
-      !(JSON.parse(attempt.policy).completionFailureLimit && checkFailureHolds(first))
-    ) {
+    // A hold-classified failure (no usable result came from the check) is the
+    // Architect's decision on every route, staged or legacy: feeding it back as
+    // worker-repairable feedback only burns cycles on an environment failure.
+    if (inline && first && checkResourcesSettled(first) && !checkFailureHolds(first)) {
       const receiptID = this.store.read(
         (db) =>
           db

@@ -104,6 +104,8 @@ export function isConclusiveNonTimeoutInterruption(receipt: RunnerCheckReceipt):
 
 export function checkFailureReason(receipt: RunnerCheckReceipt) {
   if (receipt.aborted) return `Verification ${receipt.id} was interrupted before completion`
+  if (receipt.setupFailed === true)
+    return `Verification ${receipt.id} did not run: ${receipt.stderr.trim().split("\n")[0] || "candidate dependency setup failed"}`
   if (receipt.phasesComplete === false && receipt.exitCode === 0 && !receipt.timedOut)
     return `Verification ${receipt.id} did not complete every declared phase`
   if (receipt.timedOut) return `Verification ${receipt.id} timed out`

@@ -720,6 +720,8 @@ export type RunnerCheckReceipt = {
   endedAt: number
   exitCode: number | null
   timedOut: boolean
+  /** True when dependency setup was rejected before the check command ever ran. */
+  setupFailed?: boolean
   stopCause?: "inactivity" | "hard-backstop" | "cancelled" | null
   inactivityTimeoutMs?: number
   hardTimeoutMs?: number
@@ -1236,6 +1238,7 @@ export function checkResourcesSettled(receipt: RunnerCheckReceipt): boolean {
 export function checkFailureHolds(receipt: RunnerCheckReceipt): boolean {
   return (
     receipt.timedOut ||
+    receipt.setupFailed === true ||
     receipt.exitCode === 126 ||
     receipt.exitCode === 127 ||
     !checkResourcesSettled(receipt)

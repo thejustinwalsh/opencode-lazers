@@ -835,9 +835,16 @@ export class AttemptAdvance {
             input,
           )
         const tool = JSON.parse(attempt.policy).completionTool
-        const pending = staged
-          ? outstandingResult(db, attempt, input, session.turn?.restartInputs)
-          : undefined
+        // Legacy attempts keep their route row without the staged machine: a terminal
+        // failed route (the completion cap was reached) fails the attempt here instead
+        // of leaving the ended turn to the remind/hold paths. Restart-input filtering
+        // stays staged-only, matching the routed read above.
+        const pending = outstandingResult(
+          db,
+          attempt,
+          input,
+          staged ? session.turn?.restartInputs : [],
+        )
         if (pending?.row.route_state === "failed") {
           const reason = pending.row.verdict
             ? JSON.parse(pending.row.verdict)
