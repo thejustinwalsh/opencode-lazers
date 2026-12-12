@@ -10,6 +10,7 @@ import {
   projectSettings,
   setGlobalSetting,
   setProjectSetting,
+  withProjectWorkspaceMode,
 } from "./settings.ts"
 
 const cleanups: (() => void)[] = []
@@ -172,6 +173,26 @@ test("a database written before structured values reads unchanged", () => {
     spendCeilingTokens: null,
     planningAutoDispatch: true,
     worktreeCopyOnWrite: false,
+    planWorkspaceMode: "isolated",
     setupDismissedAt: null,
   })
+})
+
+test("an omitted plan workspaceMode resolves through the project setting; an explicit mode wins", async () => {
+  const repo = repository()
+  const { key } = await registerProject(repo, { directory: "/repo", opencodeProjectID: "p" })
+  const omitted = withProjectWorkspaceMode({ requestID: "r", objective: "o" }, repo, "/repo")
+  expect((omitted as { workspaceMode: string }).workspaceMode).toBe("isolated")
+  setProjectSetting(repo, key, "planWorkspaceMode", "shared")
+  const shared = withProjectWorkspaceMode({ requestID: "r", objective: "o" }, repo, "/repo")
+  expect((shared as { workspaceMode: string }).workspaceMode).toBe("shared")
+  const explicit = withProjectWorkspaceMode(
+    { requestID: "r", objective: "o", workspaceMode: "shared" },
+    repo,
+    "/repo",
+  )
+  expect((explicit as { workspaceMode: string }).workspaceMode).toBe("shared")
+  // An unregistered directory leaves the input untouched for the schema default.
+  const unknown = withProjectWorkspaceMode({ requestID: "r", objective: "o" }, repo, "/other")
+  expect(unknown).toEqual({ requestID: "r", objective: "o" })
 })

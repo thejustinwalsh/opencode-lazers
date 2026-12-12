@@ -58,6 +58,7 @@ import { AttemptAdvance } from "./attempt-advance.ts"
 import { Cancellation } from "./cancellation.ts"
 import { activeProfile, profileRevisionByID } from "../projects/profile-store.ts"
 import { adoptionProfileInput, checkRunProfile } from "../projects/profile-runtime.ts"
+import { withProjectWorkspaceMode } from "../projects/settings.ts"
 import { CheckActivities } from "./check-activities.ts"
 import { VerificationCandidate } from "./verification-candidate.ts"
 import { EffectReconciliation } from "./effect-reconciliation.ts"
@@ -1635,7 +1636,9 @@ export class TaskRuntime {
   private async submitPlanNow(input: unknown, owner: string, beforeCommit?: PlanSubmitCommit) {
     const refused = await this.fallowGate()
     if (refused) return refused
-    const submission = PlanSubmissionInput.parse(input)
+    const submission = PlanSubmissionInput.parse(
+      withProjectWorkspaceMode(input, this.store.repository, this.directory),
+    )
     const { binding, observation } = await this.creatorPlanWorkspace(owner)
     const baseCommit = submission.baseCommit ?? observation.head
     if (

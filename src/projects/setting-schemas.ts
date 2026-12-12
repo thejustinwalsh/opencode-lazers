@@ -104,6 +104,13 @@ export const projectSettingDefs = {
   spendCeilingTokens: setting(count.nullable(), null),
   planningAutoDispatch: setting(z.boolean(), true),
   worktreeCopyOnWrite: setting(z.boolean(), false),
+  /**
+   * The default workspace mode for plans that omit one: an architect override per plan still
+   * wins. PR-based delivery is the workflow direction, so isolated (each task in its own native
+   * worktree) is the built-in default; shared is the coalescing exception, where one checkout
+   * serializes the plan's writers.
+   */
+  planWorkspaceMode: setting(z.enum(["shared", "isolated"]), "isolated"),
   /** When the owner dismissed the "no verification profile" notice, as epoch milliseconds. */
   setupDismissedAt: setting(count.nullable(), null),
 }

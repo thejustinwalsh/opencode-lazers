@@ -162,6 +162,24 @@ export function repositoryReviewIn(db: Database, directory: string) {
   return key ? projectSettingsIn(db, key).repositoryReview : builtInProject.repositoryReview
 }
 
+/**
+ * An omitted plan workspaceMode is a project setup question: the project setting decides, and
+ * its built-in default (isolated, the PR-based workflow) answers when nothing is stored. An
+ * explicit mode on the submission is the Architect override and always wins.
+ */
+export function withProjectWorkspaceMode(
+  input: unknown,
+  repository: Pick<TaskRepository, "read">,
+  directory: string,
+): unknown {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return input
+  const raw = input as Record<string, unknown>
+  if (raw.workspaceMode !== undefined) return input
+  const key = projectKeyOfDirectory(repository, directory)
+  if (!key) return input
+  return { ...raw, workspaceMode: projectSettings(repository, key).planWorkspaceMode }
+}
+
 function write(
   repository: Controls,
   scope: string,
