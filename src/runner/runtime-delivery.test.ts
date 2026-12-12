@@ -649,12 +649,21 @@ test("replacing an unread rejected review cannot deliver the next Architect's re
   expect(original.text).toContain(first.id)
   const originalRow = f.store.outboxRowByMessage("owner", original.id)!
   const control = await registeredIntegrationReview(f.runtime)
-  await control.execute({
-    action: "reject",
-    reviewID: first.id,
-    requestID: "reject-unread-review",
-    reason: "The next Architect will stage a fresh review.",
-  })
+  const nativeNotify = f.host.notify
+  const initialCount = f.notifications.length
+  f.host.notify = async (input, beforeSubmit) => {
+    await control.execute({
+      action: "reject",
+      reviewID: first.id,
+      requestID: "reject-unread-review",
+      reason: "The next Architect will stage a fresh review.",
+    })
+    return nativeNotify(input, beforeSubmit)
+  }
+  backlog.emit(backlog.ids[0]!, { status: "blocked", reason: "An unrelated plan needs attention." })
+  expect(await deliverPendingOutcomes(f)).toBe(true)
+  expect(f.notifications).toHaveLength(initialCount)
+  f.host.notify = nativeNotify
   handOverPlan(f, plan.id)
   f.auditor.report = (report) => ({
     ...report,
@@ -1008,3 +1017,78 @@ test("an unreadable old inbox is recorded once and never blocks the new owner", 
   expect(transitions(f, ids[0]!, "OUTCOME_OLD_INBOX_UNREADABLE")).toHaveLength(1)
   expect(f.inbox.get("owner-2")).toHaveLength(1)
 })
+
+test("each unread landing survives replacement in the same plan until the Architect consumes it", async () => {
+  const f = fixture()
+  const { ids, emit, deliver } = architectBacklog(f, 1)
+  const planID = ids[0]!
+  const assertLandings = () => {
+    const text = f.notifications.at(-1)!.text
+    expect(f.inbox.get("owner")).toHaveLength(1)
+    for (const number of [105, 106]) {
+      expect(text).toContain(`landing-${number}`)
+      expect(text).toContain(`https://github.com/acme/demo/pull/${number}`)
+    }
+  }
+  for (const number of [105, 106]) {
+    emit(planID, {
+      status: "pr-merged",
+      taskID: `landing-${number}`,
+      pullRequestURL: `https://github.com/acme/demo/pull/${number}`,
+    })
+    await deliver()
+  }
+  assertLandings()
+  const first = f.inbox.get("owner")![0]!
+  expect(first.metadata?.lazersOutboxIDs).toHaveLength(2)
+  emit(planID, { status: "blocked", reason: "Another duty" })
+  await deliverPendingOutcomes(reopenRuntime(f))
+  assertLandings()
+  const replacement = f.inbox.get("owner")!.shift()!
+  f.sessions.get("owner")!.messages.push({
+    id: replacement.id,
+    type: "synthetic",
+    metadata: replacement.metadata,
+    text: "",
+  })
+  emit(planID, { status: "blocked", reason: "After consumption" })
+  await deliverPendingOutcomes(reopenRuntime(f))
+  expect(f.notifications.at(-1)!.text).not.toContain("landing-105")
+  expect(f.notifications.at(-1)!.text).not.toContain("landing-106")
+  emit(planID, { status: "pr-merged", taskID: "landing-107" })
+  await deliverPendingOutcomes(reopenRuntime(f))
+  expect(f.notifications.at(-1)!.text).toContain("landing-107")
+  f.store.atomic((db) =>
+    db.query("UPDATE runner_plans SET state='integrated' WHERE id=?").run(planID),
+  )
+  emit(planID, { status: "integrated", reason: "All landing work has completed" })
+  await deliverPendingOutcomes(reopenRuntime(f))
+  expect(f.inbox.get("owner")).toHaveLength(1)
+  expect(f.notifications.at(-1)!.text).not.toContain("landing-107")
+})
+
+test.each(["pause", "transfer"] as const)(
+  "a %s during native lookup prevents admission to the original Architect",
+  async (change) => {
+    const f = fixture()
+    const { ids, emit, deliver } = architectBacklog(f, 1)
+    const planID = ids[0]!
+    const notify = f.host.notify
+    f.host.notify = async (input, beforeSubmit) => {
+      if (change === "pause") f.store.setArchitectContact("paused", "Stop contact now")
+      else handOverPlan(f, planID)
+      beforeSubmit?.()
+      await notify(input)
+    }
+    emit(planID, { status: "pr-merged", taskID: "landing-105" })
+    await deliver()
+    expect(f.notifications).toHaveLength(0)
+    expect(f.store.outboxForDelivery()).toHaveLength(1)
+    f.host.notify = notify
+    if (change === "pause") f.store.setArchitectContact("enabled", "")
+    await deliver()
+    expect(f.notifications.map((item) => item.sessionID)).toEqual([
+      change === "pause" ? "owner" : "owner-2",
+    ])
+  },
+)

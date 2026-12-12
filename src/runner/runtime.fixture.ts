@@ -643,7 +643,8 @@ export function fixture(
       entries.splice(index, 1)
       events.push(`cancel:${input.inboxID}`)
     },
-    notify: async (input) => {
+    notify: async (input, beforeSubmit) => {
+      beforeSubmit?.()
       const admittedTo = admissionOwners.get(input.id)
       if (admittedTo && admittedTo !== input.sessionID)
         throw new Error("Native lifecycle conflict: message ID belongs to another session")

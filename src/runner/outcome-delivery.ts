@@ -238,7 +238,11 @@ export class OutcomeDelivery {
   ) {
     const { store } = this.runtime
     if (payload.status === "pr-merged")
-      return plan.state === "integrated" || plan.state === "cancelled"
+      return (
+        ["integrated", "cancelling", "cancelled"].includes(plan.state) ||
+        (typeof payload.taskID === "string" &&
+          store.node(plan.id, payload.taskID)?.state === "cancelled")
+      )
     if (payload.status === "recovery-bundle" && Array.isArray(payload.items))
       return payload.items.some((item) => {
         if (typeof item.planID !== "string") return false
@@ -278,6 +282,26 @@ export class OutcomeDelivery {
       plan,
       typeof payload.taskID === "string" ? payload.taskID : undefined,
     )
+  }
+
+  private noticeCurrentFor(
+    row: OutboxRow,
+    sessionID: string,
+    decisions: Map<string, IntegrationReviewRecord>,
+  ) {
+    const plan = this.runtime.store.plan(row.plan_id)
+    if (!plan) return false
+    const payload = JSON.parse(row.payload)
+    if (
+      (row.state === "pending" || payload.status === "pr-merged") &&
+      this.obsoleteReviewReminder(plan, payload, sessionID)
+    )
+      return false
+    if (!isReviewDecisionRow(row)) return isRecoveryBundleRow(row) || plan.owner === sessionID
+    const review = boundReviewDecision(this.runtime.store, row, sessionID)
+    if (!review) return false
+    decisions.set(row.id, review)
+    return true
   }
 
   private async currentRows(ordered: OutboxRow[], plan: PlanRow, fence: number) {
@@ -554,7 +578,11 @@ export class OutcomeDelivery {
           standing.set(RECOVERY_BUNDLE_STATUS, row)
         continue
       }
-      if (isHealthCheckRow(row) || isReviewDecisionRow(row)) {
+      if (
+        JSON.parse(row.payload).status === "pr-merged" ||
+        isHealthCheckRow(row) ||
+        isReviewDecisionRow(row)
+      ) {
         standing.set(row.id, row)
         continue
       }
@@ -600,6 +628,7 @@ export class OutcomeDelivery {
       await ledger.refreshNativeBoundary(this.runtime.host.messages, sessionID)
     const guidance = new Delivery(sessionID, ledger)
     let carried: string[] = []
+    const authorityChanged = new Error("Architect notice authority changed before submission")
     try {
       const dispatch = await prepareColdDispatch(
         this.runtime.store,
@@ -643,42 +672,52 @@ export class OutcomeDelivery {
       if (this.runtime.store.architectContactPaused()) return false
       if (!this.runtime.validArchitect(recipient)) return true
       const decisions = new Map<string, IntegrationReviewRecord>()
-      for (const row of rows) {
-        const current = this.runtime.store.outboxRowByID(row.id)
-        if (
-          !current ||
-          current.state !== "pending" ||
-          current.session_id !== sessionID ||
-          current.message_id !== row.message_id ||
-          (current.metadata !== null && !this.ownership(current))
-        )
-          return true
-        const plan = this.runtime.store.plan(current.plan_id)
-        const payload = JSON.parse(current.payload)
-        if (!plan || this.obsoleteReviewReminder(plan, payload, sessionID)) return true
-        if (payload.status === "integration-review") {
-          const review = boundReviewDecision(this.runtime.store, current, sessionID)
-          if (!review) return true
-          decisions.set(row.id, review)
-        } else if (!isRecoveryBundleRow(current) && plan.owner !== sessionID) return true
-      }
+      const currentSummary = summary.filter((row) =>
+        this.noticeCurrentFor(row, sessionID, decisions),
+      )
+      const included = new Set(currentSummary.map((row) => row.id))
+      if (rows.some((row) => !included.has(row.id))) return true
+      const pendingCurrent = () =>
+        !this.runtime.store.architectContactPaused() &&
+        rows.every((row) => {
+          const current = this.runtime.store.outboxRowByID(row.id)
+          return (
+            current?.state === "pending" &&
+            current.session_id === sessionID &&
+            current.message_id === row.message_id &&
+            (current.metadata === null || !!this.ownership(current))
+          )
+        })
+      if (!pendingCurrent()) return true
       const notice = buildOutcomeNotice(
         this.runtime.store,
-        summary,
+        currentSummary,
         sessionID,
         decisions,
         guidance,
         dispatch === "compacted",
       )
       carried = notice.outboxIDs
-      await host.notify({
-        sessionID,
-        id: carrier.message_id,
-        text: notice.text,
-        resume: rows.some((row) => Boolean(row.resume)),
-        metadata: carried.length > 1 ? { ...ownership, lazersOutboxIDs: carried } : ownership,
-      })
+      await host.notify(
+        {
+          sessionID,
+          id: carrier.message_id,
+          text: notice.text,
+          resume: rows.some((row) => Boolean(row.resume)),
+          metadata: carried.length > 1 ? { ...ownership, lazersOutboxIDs: carried } : ownership,
+        },
+        () => {
+          this.runtime.store.fenced(this.runtime.owner, fence, () => {
+            if (
+              !pendingCurrent() ||
+              !currentSummary.every((row) => this.noticeCurrentFor(row, sessionID, decisions))
+            )
+              throw authorityChanged
+          })
+        },
+      )
     } catch (error) {
+      if (error === authorityChanged) return !this.runtime.store.architectContactPaused()
       // A lost response may still have admitted the notice. If it is queued or already
       // consumed it was delivered; otherwise it stays pending and the next tick retries.
       const seen = await this.outcomeObservation(carrier, sessionID, ownership).catch(
