@@ -150,6 +150,7 @@ export const t = stylex.create({
 })
 
 export const releaseVersion = rootPackage.version
+export const openCodeVersion = rootPackage.peerDependencies["@opencode/plugin"]
 
 export const links = {
   docs: "https://github.com/thejustinwalsh/opencode-lazers/tree/main/docs",

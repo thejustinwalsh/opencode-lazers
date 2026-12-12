@@ -9,7 +9,18 @@ import { Demo } from "./Demo"
 import { DEMOS } from "./demos"
 import { LiveChat } from "./live/Loader"
 import { bp, color, type } from "./tokens.stylex"
-import { BeamCanvas, Cat, Field, Stripes, links, releaseVersion, srOnly, t, useBeamKit } from "./ui"
+import {
+  BeamCanvas,
+  Cat,
+  Field,
+  Stripes,
+  links,
+  openCodeVersion,
+  releaseVersion,
+  srOnly,
+  t,
+  useBeamKit,
+} from "./ui"
 
 /* Scroll-driven transitions: elements marked data-reveal are animated by scroll.css
    (animation-timeline: view()); where that is unsupported, motion.ts writes --p (0..1
@@ -1305,7 +1316,7 @@ export function Install() {
         <div {...stylex.props(in_.top)}>
           <Heading id="install-title">Install v{releaseVersion}</Heading>
           <ul aria-label="Requirements" {...stylex.props(in_.facts)}>
-            <li {...stylex.props(in_.fact)}>OpenCode Desktop 2.4.2</li>
+            <li {...stylex.props(in_.fact)}>OpenCode Desktop {openCodeVersion}</li>
             <li {...stylex.props(in_.fact)}>No build step</li>
           </ul>
         </div>
