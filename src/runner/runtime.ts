@@ -1704,8 +1704,22 @@ export class TaskRuntime {
     )
     const plan = this.store.plan(receipt.planID)
     if (!plan || plan.state !== "draft" || explicitDraft(plan)) return receipt
-    await this.admitPlan(plan, `submit-admit:${plan.id}`)
+    const admission = await this.admitPlan(plan, `submit-admit:${plan.id}`)
     await this.requestTick()
+    if (
+      admission &&
+      typeof admission === "object" &&
+      "status" in admission &&
+      admission.status === "blocked"
+    )
+      return {
+        ...receipt,
+        status: "submitted",
+        admitted: false,
+        ...("reason" in admission && typeof admission.reason === "string"
+          ? { reason: admission.reason }
+          : {}),
+      }
     return { ...receipt, status: "submitted", admitted: true }
   }
 

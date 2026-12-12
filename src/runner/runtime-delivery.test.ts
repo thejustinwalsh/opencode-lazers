@@ -51,6 +51,20 @@ test("submitting a plan admits it; only an explicit draft waits for run", async 
   expect(f.store.plan(drafted.planID)!.state).toBe("running")
 })
 
+test("submission reports a blocked admission without claiming a worker could start", async () => {
+  const f = fixture({ startOnly: true, shared: true })
+  f.host.workerModel = async () => undefined
+  const receipt = await f.runtime.submitPlan(withoutDraft(f.inputFor(f.tasks)), "owner")
+  if (!("planID" in receipt)) throw new Error("Submission did not save the plan")
+  expect(receipt).toMatchObject({
+    status: "submitted",
+    admitted: false,
+    reason: expect.stringContaining("Select a native model"),
+  })
+  expect(f.store.plan(receipt.planID)?.state).toBe("blocked")
+  expect(f.store.attempts(receipt.planID)).toHaveLength(0)
+})
+
 test("a draft that was never explicitly drafted is admitted by the scheduler", async () => {
   const f = fixture({ startOnly: true })
   const { planID } = f.store.submit(
