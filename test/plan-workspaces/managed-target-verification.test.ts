@@ -292,12 +292,21 @@ test.each(["protected", "divergence"] as const)(
 
     git(f.root, ["update-ref", ref, f.base, advance])
     await drive(f.runtime, 5)
-    expect(f.store.nodes(planID)[0]?.state).toBe("verifying")
-    expect(f.store.plan(planID)).toMatchObject({ state: "blocked" })
-    expect(f.store.latestTransition(planID, taskID, "SCOPE_DECISION_REQUIRED")).toMatchObject({
-      kind,
-      paths: [path],
-    })
+    if (kind === "protected") {
+      expect(f.store.nodes(planID)[0]?.state).toBe("verifying")
+      expect(f.store.plan(planID)).toMatchObject({ state: "blocked" })
+      expect(f.store.latestTransition(planID, taskID, "SCOPE_DECISION_REQUIRED")).toMatchObject({
+        kind,
+        paths: [path],
+      })
+    } else {
+      // A scope divergence no longer gates completion: it rides acceptance with its report.
+      expect(f.store.nodes(planID)[0]?.state).toBe("accepted")
+      expect(f.store.plan(planID)).toMatchObject({ state: "accepted" })
+      expect(taskEvents(f, planID, taskID, "SCOPE_DECISION_REQUIRED")).toHaveLength(0)
+      const reported = JSON.parse(taskEvents(f, planID, taskID, "SCOPE_REPORTED").at(-1)!.payload)
+      expect(reported.divergences.map((item: { path: string }) => item.path)).toContain(path)
+    }
     expect(taskEvents(f, planID, taskID, "REPAIR")).toEqual([])
 
     git(f.root, ["update-ref", ref, advance, f.base])
