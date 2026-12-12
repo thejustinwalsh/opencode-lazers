@@ -8,6 +8,7 @@ export type ReviewEnrollmentPolicy = {
   previousReviewers?: readonly string[]
   workflowReviewers?: readonly string[]
   draftChecks?: readonly string[]
+  mentionApps?: readonly string[]
 }
 
 export type ReviewEnrollmentInput = {
@@ -19,6 +20,7 @@ export type ReviewEnrollmentInput = {
   expectedBaseBranch: string
   expectedBaseRevision: string
   canPromoteDraft?: () => boolean
+  canMentionApp?: (login: string) => boolean
   policy: ReviewEnrollmentPolicy
 }
 
@@ -26,10 +28,16 @@ export type ReviewEnrollmentResult = {
   status: "unchanged" | "pending" | "updated"
   promoted: boolean
   requestedReviewers: string[]
+  mentionedApps?: string[]
   missingChecks: string[]
   failedChecks: string[]
   pendingChecks: string[]
   reason?: string
+}
+
+export const reviewMentionMarker = "<!-- lazers-review-request -->"
+export function reviewMentionBody(login: string, head: string) {
+  return `@${login} Please review commit \`${head}\` and report your findings.\n\n${reviewMentionMarker}`
 }
 
 type PullRequestFacts = {
@@ -317,8 +325,32 @@ export async function enrollPullRequest(
     }
     requestedReviewers.push(...pending.map(([, name]) => name))
   }
+  const mentionedApps: string[] = []
+  for (const login of input.policy.mentionApps ?? []) {
+    if ((await readFacts()).draft) break
+    if (input.canMentionApp && !input.canMentionApp(login)) continue
+    const result = await command(
+      input.directory,
+      "gh",
+      [
+        "api",
+        "--hostname",
+        host,
+        "--method",
+        "POST",
+        `repos/${path}/issues/${input.pullRequestNumber}/comments`,
+        "-f",
+        `body=${reviewMentionBody(login, input.expectedHead)}`,
+      ],
+      signal,
+    )
+    if (result.code !== 0)
+      throw new Error(result.stderr || `GitHub could not request review from @${login}`)
+    mentionedApps.push(login)
+  }
   return {
-    status: promoted || requestedReviewers.length ? "updated" : "unchanged",
+    status: promoted || requestedReviewers.length || mentionedApps.length ? "updated" : "unchanged",
+    ...(mentionedApps.length && { mentionedApps }),
     promoted,
     requestedReviewers,
     missingChecks,

@@ -9,7 +9,9 @@ import { readReviewWatchIn } from "./review-watch.ts"
 import { PrDeliveryService } from "./service.ts"
 import { installPrDelivery, type PrDeliveryObservation } from "./store.ts"
 import type { PrDeliveryHost } from "./host.ts"
-import { enrollPullRequest } from "./review-enrollment.ts"
+import { enrollPullRequest, reviewMentionBody } from "./review-enrollment.ts"
+import { registerProject } from "../../project-key.ts"
+import { setProjectSetting } from "../../projects/settings.ts"
 import { factsFor, review } from "./review.fixture.ts"
 
 test("review requests retry after restart and reopen once for the next reviewed head", async () => {
@@ -20,6 +22,7 @@ test("review requests retry after restart and reopen once for the next reviewed 
   let head = "a".repeat(40)
   let now = 100
   const enrollments: { head: string; reviewer: string }[] = []
+  const mentions: string[] = []
   const remote: PrDeliveryObservation = {
     repository: "github.com/acme/demo",
     pullRequestNumber: 21,
@@ -110,6 +113,23 @@ test("review requests retry after restart and reopen once for the next reviewed 
       return enrollPullRequest(
         input,
         async (_directory, _executable, args) => {
+          if (args.includes("repos/acme/demo/issues/21/comments")) {
+            const body = args.find((arg) => arg.startsWith("body="))!.slice(5)
+            mentions.push(body)
+            remote.review?.comments.push({
+              id: 73,
+              author: "git-service",
+              authorType: "User",
+              body,
+              createdAt: new Date(now).toISOString(),
+              updatedAt: null,
+              commit: null,
+              path: null,
+              line: null,
+              url: null,
+            })
+            return { code: 0, stdout: "{}", stderr: "" }
+          }
           if (args.includes("POST")) {
             expect(args).toContain(
               "repos/acme/demo/pulls/21/requested_reviewers" +
@@ -179,6 +199,46 @@ test("review requests retry after restart and reopen once for the next reviewed 
     now += 240_000
     await running.tick()
     expect(enrollments).toHaveLength(3)
+    expect(mentions).toEqual([])
+    const { key } = await registerProject(repository, { directory, opencodeProjectID: "project" })
+    setProjectSetting(repository, key, "repositoryReview", {
+      requiredHumanApprovals: 0,
+      retryTestJobs: [],
+      reviewMentionApps: ["@pullfrog", "already-running"],
+    })
+    remote.review = factsFor(head, {
+      viewerLogin: "git-service",
+      requestedBots: ["already-running[bot]"],
+    })
+    const watchBeforeMention = repository.read((db) => readReviewWatchIn(db, directory, targetID))
+    now = watchBeforeMention!.openedAt + 479_999
+    await running.tick()
+    expect(mentions).toEqual([])
+    now++
+    await running.tick()
+    expect(mentions).toEqual([reviewMentionBody("pullfrog", head)])
+    expect(repository.read((db) => readReviewWatchIn(db, directory, targetID))).toMatchObject({
+      state: "waiting",
+      enrollment: { mentioned: { pullfrog: now } },
+    })
+    // Lose the local acknowledgement as if the GitHub response was lost before restart.
+    repository.atomic((db) =>
+      db
+        .query(
+          "UPDATE runner_pr_review_watches SET snapshot=json_remove(snapshot,'$.enrollment.mentioned') WHERE target_id=?",
+        )
+        .run(targetID),
+    )
+    now += 240_000
+    await running.tick()
+    expect(mentions).toHaveLength(1)
+    expect(repository.read((db) => readReviewWatchIn(db, directory, targetID)?.state)).toBe(
+      "reviewSetup",
+    )
+    setProjectSetting(repository, key, "repositoryReview", {
+      requiredHumanApprovals: 0,
+      retryTestJobs: [],
+    })
     remote.review = undefined
     remote.draft = true
     repository.atomic((db) =>

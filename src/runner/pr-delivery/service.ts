@@ -26,6 +26,7 @@ import {
   PrDeliveryStore,
   publicationRewriteParent,
   readMergeAuthorityIn,
+  readPrDeliveryIn,
   restackedParent,
   type PrDeliveryInput,
   type PrDeliveryObservation,
@@ -647,6 +648,9 @@ export class PrDeliveryService {
       requiredReviewers: [],
       requiredHumanApprovals: 0,
       ...targetPolicy,
+      reviewApps: [
+        ...new Set([...(targetPolicy?.reviewApps ?? []), ...(repoRules.reviewMentionApps ?? [])]),
+      ],
       draftChecks: requiredDraftChecks,
     }
     const watchDraft = requiredDraftChecks.length > 0 || repoRules.retryTestJobs.length > 0
@@ -839,10 +843,10 @@ export class PrDeliveryService {
     const reviewers = policy.requiredReviewers ?? []
     const apps = policy.reviewApps ?? []
     const draftChecks = Array.isArray(policy.draftChecks) ? policy.draftChecks : []
-    if (!policy.promoteDraft && !reviewers.length) return
     const watch = this.options.repository.read((db) =>
       readReviewWatchIn(db, row.projectDirectory, row.targetID),
     )
+    const mentionApps = watch?.mentionDue ?? []
     const attempted = watch?.enrollment?.head === observation.head ? watch.enrollment.attempted : []
     const appNames = new Set(apps.map((reviewer) => reviewer.toLowerCase().replace(/^@/, "")))
     const pendingReviewers = reviewers.filter(
@@ -857,9 +861,17 @@ export class PrDeliveryService {
     )
     const reviewed = reviews.filter((review) => review.commit === observation.head)
     const previous = reviews.filter((review) => review.commit !== observation.head)
-    if (!observation.draft && !pendingReviewers.length && !watch?.enrollment?.failure) return
+    if (observation.draft && !policy.promoteDraft && !reviewers.length) return
+    if (
+      !observation.draft &&
+      !pendingReviewers.length &&
+      !mentionApps.length &&
+      !watch?.enrollment?.failure
+    )
+      return
     let problem: string | undefined
     let requested: string[] = []
+    let mentioned: string[] = []
     const canPromoteDraft = () =>
       this.options.repository.read((db) =>
         mayPromoteDraftIn(db, this.targets, row, observation, draftChecks),
@@ -875,9 +887,17 @@ export class PrDeliveryService {
           expectedBaseBranch: row.expectedBaseBranch,
           expectedBaseRevision: observation.baseRevision,
           canPromoteDraft,
+          canMentionApp: (login) =>
+            this.options.repository.read(
+              (db) =>
+                readPrDeliveryIn(db, row.projectDirectory, row.targetID)?.version === row.version &&
+                repositoryReviewIn(db, row.projectDirectory).reviewMentionApps?.includes(login) ===
+                  true,
+            ),
           policy: {
             promoteDraft: policy.promoteDraft === true && canPromoteDraft(),
             draftChecks,
+            mentionApps,
             reviewers: pendingReviewers,
             workflowReviewers: apps,
             reviewedReviewers: reviewed.map((review) => review.author!),
@@ -888,6 +908,7 @@ export class PrDeliveryService {
       )
       signal.throwIfAborted()
       requested = result.requestedReviewers
+      mentioned = result.mentionedApps ?? []
       if (watch && policy.promoteDraft && result.missingChecks.length) {
         const timing = this.options.repository.read(globalSettingsIn)
         const due =
@@ -900,17 +921,19 @@ export class PrDeliveryService {
       problem =
         "GitHub review setup failed: " + (error instanceof Error ? error.message : String(error))
     }
-    if (requested.length || watch?.enrollment?.failure !== problem) {
+    if (requested.length || mentioned.length || watch?.enrollment?.failure !== problem) {
       this.options.repository.atomic((db) => {
         const current = this.store.read(row.projectDirectory, row.targetID)
         if (!current || current.version !== row.version) return
-        if (requested.length)
+        if (requested.length || mentioned.length)
           markReviewEnrollmentIn(
             db,
             row.projectDirectory,
             row.targetID,
             observation.head,
             requested,
+            mentioned,
+            this.now(),
           )
         markReviewEnrollmentFailureIn(
           db,
