@@ -4,6 +4,7 @@ import type { AttemptRow } from "./store.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import { gitAsync } from "./artifacts.ts"
 import { VerificationReviewBasisError } from "./verification-review-basis-error.ts"
+import { sharedReturnBase } from "./runtime-helpers.ts"
 
 /**
  * Isolated verification follows a task's registered integration target, not an unrelated plan-home
@@ -15,7 +16,7 @@ export async function verificationReviewHead(
   attempt: AttemptRow,
 ): Promise<string | undefined> {
   const { store } = core
-  if (store.isPlanHomeWorkspace(planID, attempt.workspace)) return undefined
+  if (store.isPlanHomeWorkspace(planID, attempt.workspace)) return sharedReturnBase(attempt)
 
   let selected: ReturnType<CodeReviewIntegrationTargetStore["targetForTask"]>
   try {

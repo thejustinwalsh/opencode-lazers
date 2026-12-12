@@ -13,6 +13,7 @@ import {
   isRecord,
   sameVerificationCheckIdentity,
   errorText,
+  sharedReturnBase,
   workspaceBaselinePaths,
   withBaselineAttestation,
 } from "./runtime-helpers.ts"
@@ -279,6 +280,7 @@ export class VerificationCandidate {
         const selected = await snapshotBoundSelection({
           directory: attempt.workspace,
           attemptBase: attempt.base_commit,
+          sharedReturnBase: sharedReturnBase(attempt),
           commitPaths: authoredCommitPaths,
           leaveUncommittedPaths: baseline.length
             ? withBaselineAttestation(

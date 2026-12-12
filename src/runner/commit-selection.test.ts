@@ -208,6 +208,7 @@ test("a precommitted path cannot also be declared uncommitted", async () => {
 test("a precommitted selection with unrelated commits is preserved with bound recovery guidance", async () => {
   const root = fixtureRepo()
   const base = commitFile(root, "tracked.txt", "base\n", "chore(test): seed repository")
+  const returnBase = commitFile(root, "reviewed.txt", "earlier work\n", "feat(test): land sibling")
   writeFileSync(join(root, "tracked.txt"), "selected\n")
   writeFileSync(join(root, "unrelated.txt"), "other work\n")
   git(root, ["add", "tracked.txt", "unrelated.txt"])
@@ -221,6 +222,14 @@ test("a precommitted selection with unrelated commits is preserved with bound re
       commitPaths: ["tracked.txt"],
     }),
   ).rejects.toThrow("current HEAD against this attempt's assigned base")
+  await expect(
+    snapshotBoundSelection({
+      directory: root,
+      attemptBase: base,
+      sharedReturnBase: returnBase,
+      commitPaths: ["tracked.txt"],
+    }),
+  ).rejects.toThrow("Committed changes outside this selection were found (unrelated.txt).")
   expect(git(root, ["rev-parse", "HEAD"])).toBe(head)
   expect(git(root, ["show", `${head}:unrelated.txt`])).toBe("other work")
 })

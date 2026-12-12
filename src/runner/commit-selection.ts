@@ -195,12 +195,12 @@ export async function snapshotSelectedCommit(input: CommitSelectionInput): Promi
 }
 
 /**
- * Select work the bound worker already committed after its assigned base. Reuse the current
+ * Select work the bound worker already committed after dispatch or the Architect's return. Reuse the current
  * candidate only when its committed path changes are fully named by the worker. If unrelated
  * commits moved the checkout, leave them in place and return recovery guidance to the worker.
  */
 export async function snapshotBoundSelection(
-  input: CommitSelectionInput & { attemptBase: string },
+  input: CommitSelectionInput & { attemptBase: string; sharedReturnBase?: string },
 ): Promise<SelectedCommit> {
   const requested = uniquePaths(input.directory, input.commitPaths)
   const leave = uniquePaths(input.directory, input.leaveUncommittedPaths)
@@ -208,7 +208,8 @@ export async function snapshotBoundSelection(
   if (overlap.length)
     throw new CommitSelectionError("A path cannot be both committed and left uncommitted", overlap)
   const head = input.parent ?? (await gitAsync(input.directory, ["rev-parse", "HEAD"]))
-  if (requested.length === 0) return snapshotSelectedCommit({ ...input, parent: head })
+  if (requested.length === 0 && !input.sharedReturnBase)
+    return snapshotSelectedCommit({ ...input, parent: head })
 
   const recovery = (reason: string) =>
     new CommitSelectionError(
@@ -223,7 +224,11 @@ export async function snapshotBoundSelection(
   }
   if (!based) throw recovery("The current HEAD has diverged from the assigned attempt base.")
 
-  const committed = await candidatePaths(input.directory, input.attemptBase, head)
+  const selectionBase = input.sharedReturnBase ?? input.attemptBase
+  const returned = selectionBase !== input.attemptBase
+  if (returned && !(await commitIsAncestor(input.directory, selectionBase, head)))
+    throw recovery("The current HEAD has diverged from the shared checkout at return.")
+  const committed = await candidatePaths(input.directory, selectionBase, head)
   const requestedSet = new Set(requested)
   const unrelated = committed.filter((path) => !requestedSet.has(path))
   if (unrelated.length)
@@ -233,7 +238,12 @@ export async function snapshotBoundSelection(
   const dirtySet = new Set(dirty)
   const selectedDirty = requested.filter((path) => dirtySet.has(path))
   const committedSet = new Set(committed)
-  const unavailable = requested.filter((path) => !committedSet.has(path) && !dirtySet.has(path))
+  let unavailable = requested.filter((path) => !committedSet.has(path) && !dirtySet.has(path))
+  // A returned worker can keep an unchanged path from the original work in its selection.
+  if (returned && unavailable.length) {
+    const prior = new Set(await candidatePaths(input.directory, input.attemptBase, selectionBase))
+    unavailable = unavailable.filter((path) => !prior.has(path))
+  }
   if (unavailable.length)
     throw recovery(
       `Selected paths have no current committed or dirty content (${unavailable.join(", ")}).`,

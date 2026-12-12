@@ -261,6 +261,12 @@ export type CommandContext = {
   obs: GitObservations
 }
 
+/** The shared checkout head when the Architect returned an accepted assignment. */
+export function sharedReturnBase(attempt: Pick<AttemptRow, "policy">): string | undefined {
+  const { sharedReturnBase: base } = JSON.parse(attempt.policy) as { sharedReturnBase?: unknown }
+  return typeof base === "string" && isCommitID(base) ? base : undefined
+}
+
 /** The workspace paths already dirty when an attempt started, recorded in its policy. */
 export function workspaceBaselinePaths(attempt: Pick<AttemptRow, "policy">): string[] {
   try {

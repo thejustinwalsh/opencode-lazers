@@ -114,8 +114,8 @@ export class CommandsRetained {
       this.store.repository.taskDisposition(taskID)
     )
       throw new Error("This task has already landed or been retired")
-    if (JSON.parse(attempt.policy).takeover)
-      throw new Error("The Architect owns this takeover; use takeover-submit")
+    const policy = JSON.parse(attempt.policy)
+    if (policy.takeover) throw new Error("The Architect owns this takeover; use takeover-submit")
     this.assertNoDispatchedDependents(plan, taskID, PlanInput.parse(JSON.parse(plan.body)))
     if (
       !existsSync(attempt.workspace) ||
@@ -129,6 +129,10 @@ export class CommandsRetained {
       throw new Error(
         "The assigned workspace is missing or occupied; inspect the task before requesting changes",
       )
+    // An accepted task can return after other work lands in the same checkout. A task sent back
+    // mid-verification must still account for the candidate the Architect asked it to correct.
+    if (expectedState === "accepted" && this.store.isPlanHomeWorkspace(plan.id, attempt.workspace))
+      policy.sharedReturnBase = ctx.obs.git(attempt.workspace, ["rev-parse", "HEAD"])
     const pendingReviews = db.query<{ id: string }, [string, string]>(
       "SELECT id FROM runner_integration_reviews WHERE plan_id=? AND state IN ('staged','reported','stopped') AND EXISTS (SELECT 1 FROM json_each(task_ids_json) WHERE value=?) LIMIT 1",
     )
@@ -157,8 +161,8 @@ export class CommandsRetained {
       taskID,
     )
     db.query(
-      "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'preparing'),message_id=?,session_id=? WHERE id=?",
-    ).run(nextInput, worker, attempt.id)
+      "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'preparing'),message_id=?,session_id=?,policy=? WHERE id=?",
+    ).run(nextInput, worker, JSON.stringify(policy), attempt.id)
     db.query(
       "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),artifact=NULL,reason=NULL,wait_context=NULL,version=version+1 WHERE id=?",
     ).run(plan.id)

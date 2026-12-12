@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { git } from "./artifacts.ts"
 import {
   drive,
@@ -10,6 +12,103 @@ import {
 import { latestCommitHandoff } from "./commit-handoff-store.ts"
 
 useRuntimeFixtureCleanup()
+
+test("shared review feedback verifies a warm worker after the checkout advances", async () => {
+  const f = fixture({
+    shared: true,
+    delayed: true,
+    managedCompletion: true,
+    workerAgent: "lazers-implementor",
+    taskFiles: [{ name: "a", path: "a.txt" }],
+    protectedScope: ["sibling.txt"],
+    checkCommand: "test -f a.txt",
+    combinedCheckCommand: "test -f a.txt",
+  })
+  const planID = f.receipt.planID
+  f.host.completionInput = async (sessionID) => ({
+    inputID: f.sessions.get(sessionID)!.turn!.inputID!,
+    restartInputs: [],
+  })
+  f.runtime.setCompletionJevJudge(async () => ({ accepted: true, score: 1, feedback: "accepted" }))
+  await runPlan(f)
+  await drive(f.runtime, 2)
+  const initial = f.store.attempts(planID)[0]!
+  const packet = {
+    selfEvaluation: {
+      worked: "The selected change passed its required check.",
+      wentWrong: "No check failed.",
+      struggled: "No obstacle remained.",
+      recommendations: "Ready for Architect review.",
+    },
+  }
+  const complete = async (round: string) => {
+    const submit = (input: unknown, step: string) =>
+      f.runtime.submitTaskResult(
+        "lz-complete-implementation",
+        input,
+        initial.session_id,
+        "lazers-implementor",
+        `assistant-${round}`,
+        undefined,
+        `call-${round}-${step}`,
+      )
+    const checked = submit(
+      {
+        summary: "Implemented a",
+        evidence: ["a.txt has the selected change"],
+        commitPaths: ["a.txt"],
+        commitMessage: `feat(test): implement ${round}`,
+      },
+      "work",
+    )
+    await drive(f.runtime, 8)
+    expect(await checked).toMatchObject({ status: "need-self-eval-packet" })
+    const result = await submit(packet, "packet")
+    expect(result).toHaveProperty("approvedCommit")
+    f.completeWorker(initial.session_id)
+    await drive(f.runtime, 8)
+    expect(f.store.node(planID, initial.task_id)?.state).toBe("accepted")
+  }
+  await complete("initial")
+
+  const commit = (path: string, content: string) => {
+    writeFileSync(join(f.root, path), content)
+    git(f.root, ["add", "--", path])
+    git(f.root, [
+      "-c",
+      "user.name=fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "-m",
+      `feat(test): update ${path}`,
+    ])
+    return git(f.root, ["rev-parse", "HEAD"])
+  }
+  const sibling = commit("sibling.txt", "Already integrated sibling work\n")
+  const returned = await f.runtime.command(
+    {
+      requestID: "return-shared-worker",
+      planID,
+      taskID: initial.task_id,
+      action: "request-changes",
+      reason: "Refine a.txt on the current shared branch.",
+    },
+    "owner",
+  )
+  expect(returned).toMatchObject({
+    status: "changes-requested",
+    attemptID: initial.id,
+    sessionID: initial.session_id,
+  })
+  await drive(f.runtime, 3)
+  const revision = commit("a.txt", "Revised after feedback\n")
+  await complete("revision")
+  expect(f.store.attempts(planID)).toHaveLength(1)
+  expect(f.store.node(planID, initial.task_id)?.artifact).toBe(revision)
+  expect(git(f.root, ["rev-parse", `${revision}^`])).toBe(sibling)
+  expect(git(f.root, ["show", `${revision}:sibling.txt`])).toBe("Already integrated sibling work")
+})
 
 test("retries Git finalization after Jev without judging the packet twice", async () => {
   const f = fixture({

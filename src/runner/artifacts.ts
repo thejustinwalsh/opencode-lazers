@@ -611,12 +611,7 @@ export async function commitArtifact(
 ): Promise<{ commit: string; paths: string[]; identity: string; scopeBase: string }> {
   const head = await gitAsync(directory, ["rev-parse", "HEAD"])
   await gitAsync(directory, ["merge-base", "--is-ancestor", base, head])
-  const scopeBase = await reviewedScopeBase(
-    directory,
-    base,
-    head,
-    snapshot ? reviewedHead : undefined,
-  )
+  const scopeBase = await reviewedScopeBase(directory, base, head, reviewedHead)
   const paths = await changedPaths(directory, scopeBase)
   // Only the hard boundary stops the candidate here; a divergence is reviewed after the checks.
   const violations = protectedPaths(paths, guard)
