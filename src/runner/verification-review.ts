@@ -26,7 +26,6 @@ import {
   classifyChanges,
   divergenceReason,
   scopeReportEmpty,
-  scopeRepairText,
   type ScopeReport,
   type ScopeOwner,
 } from "./scope.ts"
@@ -295,7 +294,7 @@ export class VerificationReview {
       ? undefined
       : await this.fallowReviewResult(plan, attempt, artifact, repairID, fence)
     if (review === "pending") return
-    const reasons = this.verificationReasons(attempt, failures, review, scope)
+    const reasons = this.verificationReasons(attempt, failures, review)
     if (reasons.length) {
       if (inline) {
         this.store.fencedAtomic(this.owner, fence, () => {
@@ -310,19 +309,13 @@ export class VerificationReview {
       if (!verificationCurrent()) return
       this.store.fenced(this.owner, fence, () => {
         if (late) this.recordAttemptArtifact(plan, attempt, late, fence)
-        this.decideVerification(plan, attempt, failures, review, scope)
+        this.decideVerification(plan, attempt, failures, review)
       })
       return
     }
-    if (this.decideVerification(plan, attempt, failures, review, scope)) return
-    // No repair is left to carry the divergence, so the Architect decides it before acceptance.
-    if (scope.divergences.length) {
-      if (inline) {
-        reject(scopeRepairText(scope))
-        return
-      }
-      return this.holdScopeDivergence(plan, attempt, scope, fence)
-    }
+    if (this.decideVerification(plan, attempt, failures, review)) return
+    // Scope divergences no longer gate completion: the worker writes the files the task needs,
+    // and the report rides acceptance so the Architect detects and decides from it.
     artifact = await this.captureAutomaticFixes(plan, attempt, artifact, fence, verificationCurrent)
     if (!artifact) return
     const missing = await this.missingEvidence(
@@ -362,14 +355,13 @@ export class VerificationReview {
     attempt: AttemptRow,
     failures: RunnerCheckReceipt[],
     review: FallowReviewResult | undefined,
-    scope: ScopeReport,
   ): boolean {
     if (review?.status === "unavailable")
       this.store.recordOnce(plan.id, attempt.task_id, "FALLOW_UNAVAILABLE", {
         attemptID: attempt.id,
         reason: review.reason ?? "Fallow audit unavailable",
       })
-    const reasons = this.verificationReasons(attempt, failures, review, scope)
+    const reasons = this.verificationReasons(attempt, failures, review)
     if (!reasons.length) return false
     const reason = reasons.join("; ")
     if (this.feedbackAvailable(attempt))
@@ -388,7 +380,6 @@ export class VerificationReview {
     attempt: AttemptRow,
     failures: RunnerCheckReceipt[],
     review: FallowReviewResult | undefined,
-    scope: ScopeReport,
   ): string[] {
     const reviewed = review?.package
     const reasons = failures.map(checkFailureReason)
@@ -406,11 +397,6 @@ export class VerificationReview {
             payload: { attemptID: attempt.id, kind: "check-feedback" },
           })
     if (reviewed && reported) reasons.push(fallowReasonText(reviewed))
-    // A divergence never spends the repair by itself: it rides only when checks or the audit already send the work back.
-    if (scope.divergences.length && reasons.length)
-      reasons.push(
-        `Scope divergence: ${scope.divergences.length} change(s) outside the task's scope`,
-      )
     return reasons
   }
   /**
@@ -973,26 +959,13 @@ export class VerificationReview {
     const sections = failing.map((receipt) => {
       return `- ${receipt.id}: \`${receipt.command}\` exit ${receipt.exitCode ?? "unknown"}${ownFailure && !resumed?.source ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`
     })
-    const reported = this.store.latestTransition<ScopeReport>(
-      attempt.plan_id,
-      attempt.task_id,
-      "SCOPE_REPORTED",
-    )
     const sentBack = this.store.latestTransition<{ attemptID: string; reason: string }>(
       attempt.plan_id,
       attempt.task_id,
       "SCOPE_SENT_BACK",
     )
-    // A retry's reason is the Architect's decision on that attempt; its scope may be amended since.
-    const scope =
-      !retry && reported?.attemptID === previous.id
-        ? [
-            scopeRepairText(reported),
-            sentBack?.attemptID === previous.id ? `Architect: ${sentBack.reason}` : "",
-          ]
-            .filter(Boolean)
-            .join("\n\n")
-        : ""
+    // A retry's reason is the Architect's decision on that attempt.
+    const scope = sentBack?.attemptID === previous.id ? `Architect: ${sentBack.reason}` : ""
     if (continuing && resumed.source) {
       const details = sections.join("\n")
       return `${correction}\n${details}\n${scope}\nFull check output: lz-inspect-plan ${attempt.plan_id}.`

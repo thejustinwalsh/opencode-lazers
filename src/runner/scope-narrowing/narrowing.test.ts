@@ -279,7 +279,7 @@ test("an unstarted task narrows at once; naming a protected path releases nothin
   ).toEqual([a.id, b.id].sort())
 })
 
-test("an edit outside the narrowed scope holds at verification", async () => {
+test("an edit outside the narrowed scope is recorded, not held", async () => {
   const f = fixture({ ...broad, taskFiles: [broad.taskFiles[0]!] })
   const planID = f.receipt.planID
   const a = f.tasks[0]!
@@ -295,8 +295,16 @@ test("an edit outside the narrowed scope holds at verification", async () => {
   f.completeWorker(attempt.session_id)
   await drive(f.runtime, 8)
   const plan = f.store.plan(planID)!
-  expect(plan.state).toBe("blocked")
-  expect(plan.reason ?? "").toContain("src/a/late.txt")
+  expect(plan.state).toBe("accepted")
+  const reported = JSON.parse(
+    f.store
+      .activity(planID, a.id)
+      .filter((event) => event.event === "SCOPE_REPORTED")
+      .at(-1)!.payload,
+  )
+  expect(reported.divergences.map((item: { path: string }) => item.path)).toContain(
+    "src/a/late.txt",
+  )
 })
 
 const single = { ...broad, taskFiles: [broad.taskFiles[0]!] }

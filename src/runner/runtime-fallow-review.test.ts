@@ -113,7 +113,7 @@ test("a warnings-only receipt recorded before a restart as exit 1 accepts and st
   expect(fallowReceipts(f, reopened.store)[0]!.exitCode).toBe(1)
 })
 
-test("warnings beside an out-of-scope change leave the Architect's decision and the repair intact", async () => {
+test("audit warnings beside an out-of-scope change accept with the report intact", async () => {
   const review = scriptedReview(reviewOf(fallowFinding("src/a.ts", 12)))
   const f = fixture({
     repair: true,
@@ -129,25 +129,15 @@ test("warnings beside an out-of-scope change leave the Architect's decision and 
   expect(
     f.store.activity(planID, taskID).filter((event) => event.event === "CHECK_FEEDBACK"),
   ).toEqual([])
-  expect(f.store.plan(planID)?.state).toBe("blocked")
-  expect(f.store.plan(planID)?.reason).toContain("Scope divergence")
-  await f.runtime.command(
-    {
-      requestID: "accept-divergence",
-      planID,
-      action: "amend-scope",
-      taskID,
-      scopeAdditions: ["seed.txt"],
-      reason: "The seed change belongs to this task.",
-    },
-    "owner",
-  )
-  await drive(f.runtime, 6)
+  // Warnings never gate and the divergence no longer holds: acceptance carries both.
   expect(f.store.plan(planID)?.state).toBe("accepted")
   expect(f.store.attempts(planID)).toHaveLength(1)
   expect(taskAcceptedOutcomes(f)[0]!.fallow).toMatchObject({
     package: { findings: [{ file: "src/a.ts", severity: "warn" }] },
   })
+  expect(
+    f.store.activity(planID, taskID).filter((event) => event.event === "SCOPE_DECISION_REQUIRED"),
+  ).toHaveLength(0)
 })
 
 test("audit errors alone send one repair carrying the guidance, then accept with the remainder", async () => {

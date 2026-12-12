@@ -4,10 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { TaskRepository } from "../storage.ts"
 import { git } from "./artifacts.ts"
-import type { HostSession } from "./host.ts"
 import { RunnerStore } from "./store.ts"
-import type { RunnerCheckReceipt } from "./artifacts.ts"
-import { EffectReconciliation } from "./effect-reconciliation.ts"
 import { getTaskDetail } from "../tasks/stream-query.ts"
 import { taskInstructions } from "../tasks/instructions.ts"
 import { settleVerification } from "../../test/runner/verification-driver.ts"
@@ -376,7 +373,7 @@ test("a protected change holds without spending repair; naming the exact path re
   expect(f.store.attempts(planID)).toHaveLength(1)
 })
 
-test("an edit to an existing file outside the scope does not block: the Architect accepts it with a recorded amendment", async () => {
+test("an edit to an existing file outside the scope is accepted with a recorded divergence report", async () => {
   const f = fixture({
     writes: [{ path: "seed.txt", content: "changed by the worker\n" }],
     taskFiles: [{ name: "a", path: "a.txt" }],
@@ -385,77 +382,29 @@ test("an edit to an existing file outside the scope does not block: the Architec
   const task = f.tasks[0]!
   await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
   await drive(f.runtime, 4)
-  // Checks ran on the whole change and passed; only the decision is outstanding.
-  const blocked = f.store.plan(planID)!
+  // Checks passed; the divergence rides acceptance instead of holding the plan.
+  expect(f.store.plan(planID)!.state).toBe("accepted")
   const attempt = f.store.attempts(planID)[0]!
-  expect(blocked.state).toBe("blocked")
-  expect(blocked.reason).toStartWith("Scope divergence needs a decision")
-  expect(blocked.reason).toContain("seed.txt (existing file, modified")
-  expect(attempt.state).toBe("verifying")
-  expect(f.store.nodes(planID)[0]!.state).toBe("verifying")
+  expect(attempt.state).toBe("accepted")
+  expect(f.store.nodes(planID)[0]!.state).toBe("accepted")
   expect(
     f.store
       .effects(planID)
       .some((effect) => effect.kind === "verify:content" && effect.state === "completed"),
   ).toBe(true)
   expect(taskEvents(f, planID, task.id, "REPAIR")).toHaveLength(0)
-  const required = JSON.parse(
-    taskEvents(f, planID, task.id, "SCOPE_DECISION_REQUIRED").at(-1)!.payload,
-  )
-  expect(required).toMatchObject({ kind: "divergence", paths: ["seed.txt"] })
-  const detail = f.store.detail(planID) as { delivery: { payload: string }[] }
-  const notice = detail.delivery
-    .map((row) => JSON.parse(row.payload))
-    .findLast((p) => p.status === "blocked")
-  expect(notice.allowedActions).toEqual(
-    expect.arrayContaining(["amend-scope", "retained-repair", "reconcile", "cancel"]),
-  )
-  // It waits, with no churn.
+  expect(taskEvents(f, planID, task.id, "SCOPE_DECISION_REQUIRED")).toHaveLength(0)
+  const reported = JSON.parse(taskEvents(f, planID, task.id, "SCOPE_REPORTED").at(-1)!.payload)
+  expect(reported.divergences.map((item: { path: string }) => item.path)).toEqual(["seed.txt"])
+  // It stays accepted with no churn.
+  const version = f.store.plan(planID)!.version
   const history = f.store.activity(planID, task.id)
   await drive(f.runtime, 5)
-  expect(f.store.plan(planID)!.version).toBe(blocked.version)
+  expect(f.store.plan(planID)!.version).toBe(version)
   expect(f.store.activity(planID, task.id)).toEqual(history)
-  // It is recoverable from the bundle while nobody answers.
-  const { RecoveryBundles } = await import("./recovery-bundle.ts")
-  const bundles = new RecoveryBundles({
-    store: f.store,
-    host: f.host,
-    directory: f.root,
-    projectID: "project",
-    owner: "owner",
-    now: () => Date.now() + 3 * 60 * 60 * 1000,
-    validArchitect: (session): session is HostSession =>
-      Boolean(session && !session.archived && session.agent === "architect"),
-    ensureArchitectOwner: async () => f.sessions.get("owner")!,
-  })
-  const items = await bundles.collect()
-  expect(items.find((item) => item.planID === planID)).toMatchObject({
-    holdFamily: "scope-divergence",
-    recommendation: { action: "amend-scope" },
-  })
-  await f.runtime.command(
-    {
-      requestID: "accept-divergence",
-      planID,
-      action: "amend-scope",
-      taskID: task.id,
-      scopeAdditions: ["seed.txt"],
-      reason: "The seed file needs the matching change.",
-    },
-    "owner",
-  )
-  // The amendment is the decision: the verified candidate continues with no separate reconcile.
-  await drive(f.runtime, 5)
-  expect(f.store.plan(planID)!.state).toBe("accepted")
-  expect(f.store.attempts(planID)).toHaveLength(1)
-  const scope = acceptedScope(f, planID)!
-  expect(scope.divergences).toEqual([])
-  expect(scope.accepted).toEqual([
-    { path: "seed.txt", reason: "The seed file needs the matching change." },
-  ])
 })
 
-test("an additive scope amendment after preparation and checks continues the same candidate", async () => {
+test("a verified candidate with an out-of-scope edit is accepted without amendment or replay", async () => {
   const f = fixture({
     taskFiles: [{ name: "a", path: "src/change.ts" }],
     writes: [{ path: "seed.ts", content: "export const seed=1\n" }],
@@ -467,62 +416,24 @@ test("an additive scope amendment after preparation and checks continues the sam
   await runPlan(f)
   await drive(f.runtime, 5)
 
-  const blocked = f.store.plan(planID)!
   const attempt = f.store.attempts(planID)[0]!
   const preparation = f.store.effects(planID).filter((effect) => effect.kind === "mechanical-fix")
   const checks = f.store.effects(planID).filter((effect) => effect.kind === "verify:content")
-  expect(blocked.state).toBe("blocked")
-  expect(blocked.reason).toStartWith("Scope divergence needs a decision")
-  expect(attempt.state).toBe("verifying")
+  expect(f.store.plan(planID)!.state).toBe("accepted")
+  expect(attempt.state).toBe("accepted")
   expect(preparation).toHaveLength(1)
   expect(preparation[0]!.state).toBe("completed")
   expect(checks).toHaveLength(1)
   expect(checks[0]!.state).toBe("completed")
-  const prompts = f.events.filter((event) => event.startsWith("prompt:")).length
-  const workerSessionID = attempt.session_id
-
-  await f.runtime.command(
-    {
-      requestID: "amend-after-verified-candidate",
-      planID,
-      action: "amend-scope",
-      taskID: task.id,
-      scopeAdditions: ["seed.ts"],
-      reason: "The verified seed adjustment is needed by the implementation.",
-    },
-    "owner",
-  )
-  const receiptCheck = (JSON.parse(preparation[0]!.receipt!) as { check: RunnerCheckReceipt }).check
-  const reconciliation = Reflect.get(f.runtime, "effectReconciliation") as EffectReconciliation
-  expect(
-    await reconciliation.checkReceiptMatchesEffect(
-      preparation[0]!,
-      JSON.parse(preparation[0]!.payload),
-      receiptCheck,
-    ),
-  ).toBe(true)
-  await drive(f.runtime, 6)
-
-  expect(f.store.plan(planID)!.state).toBe("accepted")
+  // One attempt, one prompt, no amendment decision: acceptance carries the divergence report.
   expect(f.store.attempts(planID)).toHaveLength(1)
-  expect(f.store.attempts(planID)[0]!.id).toBe(attempt.id)
-  expect(f.store.effects(planID).filter((effect) => effect.kind === "mechanical-fix")).toHaveLength(
-    1,
-  )
-  expect(f.store.effects(planID).filter((effect) => effect.kind === "verify:content")).toHaveLength(
-    1,
-  )
-  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(prompts)
-  expect(f.store.attempts(planID)[0]!.session_id).toBe(workerSessionID)
-  expect(acceptedScope(f, planID)?.accepted).toEqual([
-    {
-      path: "seed.ts",
-      reason: "The verified seed adjustment is needed by the implementation.",
-    },
-  ])
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(1)
+  expect(taskEvents(f, planID, task.id, "SCOPE_DECISION_REQUIRED")).toHaveLength(0)
+  const reported = JSON.parse(taskEvents(f, planID, task.id, "SCOPE_REPORTED").at(-1)!.payload)
+  expect(reported.divergences.map((item: { path: string }) => item.path)).toEqual(["seed.ts"])
 })
 
-test("an additive scope amendment rechecks changed candidate input without replaying the worker", async () => {
+test("workspace changes after the candidate checks do not replay the worker or re-open acceptance", async () => {
   const f = fixture({
     taskFiles: [{ name: "a", path: "src/change.ts" }],
     writes: [{ path: "seed.ts", content: "export const seed=1\n" }],
@@ -530,44 +441,26 @@ test("an additive scope amendment rechecks changed candidate input without repla
     combinedCheckCommand: "true",
   })
   const planID = f.receipt.planID
-  const task = f.tasks[0]!
   await runPlan(f)
   await drive(f.runtime, 5)
   const attempt = f.store.attempts(planID)[0]!
-  expect(f.store.plan(planID)!.state).toBe("blocked")
-  expect(f.store.effects(planID).find((effect) => effect.kind === "mechanical-fix")?.state).toBe(
-    "completed",
-  )
-  expect(f.store.effects(planID).find((effect) => effect.kind === "verify:content")?.state).toBe(
-    "completed",
-  )
+  expect(f.store.plan(planID)!.state).toBe("accepted")
   writeFileSync(join(attempt.workspace, "src/change.ts"), "export const changedAfterCheck = 1\n")
 
-  await f.runtime.command(
-    {
-      requestID: "amend-after-candidate-input-change",
-      planID,
-      action: "amend-scope",
-      taskID: task.id,
-      scopeAdditions: ["seed.ts"],
-      reason: "Accept the seed file, but do not accept changes after its checks.",
-    },
-    "owner",
-  )
   await drive(f.runtime, 4)
 
   expect(f.store.plan(planID)!.state).toBe("accepted")
   expect(f.store.attempts(planID)).toHaveLength(1)
   expect(f.store.effects(planID).filter((effect) => effect.kind === "mechanical-fix")).toHaveLength(
-    2,
+    1,
   )
   expect(f.store.effects(planID).filter((effect) => effect.kind === "verify:content")).toHaveLength(
-    2,
+    1,
   )
   expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(1)
 })
 
-test("a divergence rides in the one combined repair with the failing check and is cleared when moved back", async () => {
+test("a failing check repairs on its own cause and the divergence rides acceptance afterwards", async () => {
   const marker = join(tmpdir(), `lazers-scope-tries-${crypto.randomUUID()}`)
   cleanup.push(() => rmSync(marker, { force: true }))
   const f = fixture({
@@ -587,26 +480,24 @@ test("a divergence rides in the one combined repair with the failing check and i
   await settleVerification(f.runtime)
   const repairs = taskEvents(f, planID, task.id, "CHECK_FEEDBACK")
   expect(repairs).toHaveLength(1)
-  expect(JSON.stringify(repairs[0])).toContain(
-    "Scope divergence: 1 change(s) outside the task's scope",
-  )
+  // The repair carries the check failure only; scope pressure is gone.
+  expect(JSON.stringify(repairs[0])).not.toContain("outside the task's scope")
   const attempts = f.store.attempts(planID)
   expect(attempts).toHaveLength(1)
   await f.runtime.tick()
   const prompt = f.sessions.get(attempts[0]!.session_id)!.messages.at(-1)!.text
   expect(prompt).toContain("first-try-fails")
-  expect(prompt).toContain(
-    "These changes are outside the task's scope: move/remove them or say why they are needed.",
-  )
-  expect(prompt).toContain("seed.txt (existing file, modified")
+  expect(prompt).not.toContain("These changes are outside the task's scope")
   f.completeWorker(attempts[0]!.session_id)
   await settleVerification(f.runtime)
   await drive(f.runtime, 3)
   expect(f.store.plan(planID)!.state).toBe("accepted")
   expect(taskEvents(f, planID, task.id, "SCOPE_DECISION_REQUIRED")).toHaveLength(0)
+  const reported = JSON.parse(taskEvents(f, planID, task.id, "SCOPE_REPORTED").at(-1)!.payload)
+  expect(reported.divergences.map((item: { path: string }) => item.path)).toContain("seed.txt")
 })
 
-test("a divergence alone holds for the Architect with the repair unspent and the worker's reason quoted", async () => {
+test("a divergence alone accepts the task with the repair unspent and no hold", async () => {
   const f = fixture({
     repair: true,
     writes: [{ path: "seed.txt", content: "kept on purpose\n" }],
@@ -626,29 +517,13 @@ test("a divergence alone holds for the Architect with the repair unspent and the
   expect(f.store.attempts(planID)).toHaveLength(1)
   expect(taskEvents(f, planID, task.id, "REPAIR")).toHaveLength(0)
   const plan = f.store.plan(planID)!
-  expect(plan.state).toBe("blocked")
-  expect(plan.reason).toStartWith("Scope divergence needs a decision")
-  expect(plan.reason).toContain("seed must match a.txt")
-  expect(plan.reason).toContain("(final message)")
-  const feedback = "Keep the seed file untouched."
-  const result = await f.runtime.command(
-    {
-      requestID: "return-scope",
-      action: "request-changes",
-      planID,
-      taskID: task.id,
-      reason: feedback,
-    },
-    "owner",
-  )
-  expect(result).toMatchObject({ status: "changes-requested", sessionID: session })
-  await f.runtime.tick()
-  const prompt = f.sessions.get(session)!.messages.at(-1)!.text
-  expect(prompt).toContain(feedback)
-  expect(prompt).toContain("seed.txt")
+  expect(plan.state).toBe("accepted")
+  expect(taskEvents(f, planID, task.id, "SCOPE_DECISION_REQUIRED")).toHaveLength(0)
+  const reported = JSON.parse(taskEvents(f, planID, task.id, "SCOPE_REPORTED").at(-1)!.payload)
+  expect(reported.divergences.map((item: { path: string }) => item.path)).toEqual(["seed.txt"])
 })
 
-test("a held divergence says no reason given when the worker gave none", async () => {
+test("a divergence accepts without any worker reason on record", async () => {
   const f = fixture({
     repair: true,
     writes: [{ path: "seed.txt", content: "x\n" }],
@@ -656,85 +531,25 @@ test("a held divergence says no reason given when the worker gave none", async (
   })
   await f.runtime.command({ requestID: "run", planID: f.receipt.planID, action: "run" }, "owner")
   await drive(f.runtime, 4)
-  expect(f.store.plan(f.receipt.planID)!.reason).toContain("Worker's reason: no reason given")
+  expect(f.store.plan(f.receipt.planID)!.state).toBe("accepted")
+  expect(f.store.plan(f.receipt.planID)!.reason).toBeNull()
 })
 
-test("retained-repair sends a held divergence back through the one repair; it then clears or returns to the Architect", async () => {
-  for (const keeps of [false, true]) {
-    const f = fixture({
-      repair: true,
-      writes: [
-        { path: "seed.txt", content: "changed\n", turn: 1 },
-        { path: "seed.txt", content: keeps ? "changed again\n" : "baseline\n", turn: 2 },
-      ],
-      taskFiles: [{ name: "a", path: "a.txt" }],
-    })
-    const planID = f.receipt.planID
-    const task = f.tasks[0]!
-    await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
-    await drive(f.runtime, 4)
-    const held = f.store.attempts(planID)[0]!
-    expect(f.store.plan(planID)!.state).toBe("blocked")
-    await f.runtime.command(
-      {
-        requestID: "send-back",
-        planID,
-        action: "retained-repair",
-        taskID: task.id,
-        attemptID: held.id,
-        artifact: held.artifact!,
-        reason: "Keep the seed file untouched.",
-      },
-      "owner",
-    )
-    expect(taskEvents(f, planID, task.id, "SCOPE_SENT_BACK")).toHaveLength(1)
-    await f.runtime.tick()
-    const attempts = f.store.attempts(planID)
-    expect(attempts).toHaveLength(1)
-    const prompt = f.sessions.get(attempts[0]!.session_id)!.messages.at(-1)!.text
-    expect(prompt).toContain(
-      "These changes are outside the task's scope: move/remove them or say why they are needed.",
-    )
-    expect(prompt).toContain("seed.txt (existing file, modified")
-    expect(prompt).toContain("Architect: Keep the seed file untouched.")
-    f.completeWorker(attempts[0]!.session_id)
-    await settleVerification(f.runtime)
-    await drive(f.runtime, 4)
-    const plan = f.store.plan(planID)!
-    if (!keeps) expect(plan.state).toBe("accepted")
-    else {
-      // Back with the Architect: accept or cancel remain; a second send-back is refused.
-      expect(plan.state).toBe("blocked")
-      expect(plan.reason).toStartWith("Scope divergence needs a decision")
-      await expect(
-        f.runtime.command(
-          {
-            requestID: "send-back-again",
-            planID,
-            action: "retained-repair",
-            taskID: task.id,
-            attemptID: attempts[0]!.id,
-            artifact: f.store.attempts(planID)[0]!.artifact!,
-            reason: "Again.",
-          },
-          "owner",
-        ),
-      ).rejects.toThrow("one repair is spent")
-      await f.runtime.command(
-        {
-          requestID: "accept",
-          planID,
-          action: "amend-scope",
-          taskID: task.id,
-          scopeAdditions: ["seed.txt"],
-          reason: "Needed after all.",
-        },
-        "owner",
-      )
-      await drive(f.runtime, 5)
-      expect(f.store.plan(planID)!.state).toBe("accepted")
-    }
-  }
+test("a kept divergence still accepts without spending the repair or a send-back", async () => {
+  const f = fixture({
+    repair: true,
+    writes: [{ path: "seed.txt", content: "changed\n" }],
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  const planID = f.receipt.planID
+  const task = f.tasks[0]!
+  await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
+  await drive(f.runtime, 4)
+  expect(f.store.plan(planID)!.state).toBe("accepted")
+  expect(taskEvents(f, planID, task.id, "SCOPE_SENT_BACK")).toHaveLength(0)
+  expect(taskEvents(f, planID, task.id, "REPAIR")).toHaveLength(0)
+  const reported = JSON.parse(taskEvents(f, planID, task.id, "SCOPE_REPORTED").at(-1)!.payload)
+  expect(reported.divergences.map((item: { path: string }) => item.path)).toEqual(["seed.txt"])
 })
 
 test("reservations include created paths, so two tasks creating in one folder run serially", async () => {
