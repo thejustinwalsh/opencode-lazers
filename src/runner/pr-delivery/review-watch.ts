@@ -1,3 +1,4 @@
+import { landingCancelledIn } from "./landing-binding.ts"
 import {
   reviewVersion,
   sameAccount,
@@ -618,7 +619,8 @@ export function observeReviewWatchIn(
       !repoRules.retryTestJobs.length) ||
     !row.currentHead ||
     row.reviewedHead !== row.currentHead ||
-    !row.currentBaseBranch
+    !row.currentBaseBranch ||
+    landingCancelledIn(db, project, target, row.taskID)
   ) {
     if (previous) clearReviewWatchIn(db, project, target)
     return !!previous
@@ -920,7 +922,11 @@ function reviewActionClaimCurrentIn(
          AND d.reviewed_head=d.current_head AND d.reviewed_head=?`,
     )
     .get(action.id, action.projectDirectory, action.targetID, owner, leaseUntil, now, action.head)
-  if (!claimed) return false
+  if (
+    !claimed ||
+    (requireDue && landingCancelledIn(db, action.projectDirectory, action.targetID, action.taskID))
+  )
+    return false
   const watch = readReviewWatchIn(db, action.projectDirectory, action.targetID)
   return watch?.actionID === action.id && watch.state === action.kind && watch.head === action.head
 }

@@ -22,17 +22,27 @@ export function pendingTaskCancel(
   planID: string,
   taskID: string,
 ): TaskCancelIntent | undefined {
-  const entry = store.activityEvents(planID, taskID, {
-    events: [TASK_CANCEL_REQUESTED, TASK_CANCEL_SETTLED],
-    newest: true,
-    limit: 1,
-  })[0]
+  return store.read((db) => pendingTaskCancelIn(db, planID, taskID))
+}
+
+export function pendingTaskCancelIn(
+  db: Database,
+  planID: string,
+  taskID: string,
+): TaskCancelIntent | undefined {
+  const entry = db
+    .query<{ event: string; payload: string }, [string, string]>(
+      `SELECT event,payload FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id=?
+     AND event IN ('TASK_CANCEL_REQUESTED','TASK_CANCEL_SETTLED') ORDER BY id DESC LIMIT 1`,
+    )
+    .get(planID, taskID)
   if (entry?.event !== TASK_CANCEL_REQUESTED) return undefined
   const intent = JSON.parse(entry.payload) as Partial<TaskCancelIntent>
-  const latest = store
-    .attempts(planID)
-    .filter((attempt) => attempt.task_id === taskID)
-    .at(-1)
+  const latest = db
+    .query<{ id: string }, [string, string]>(
+      "SELECT id FROM runner_attempts WHERE plan_id=? AND task_id=? ORDER BY started_at DESC,number DESC LIMIT 1",
+    )
+    .get(planID, taskID)
   if (!intent.attemptID || latest?.id !== intent.attemptID) return undefined
   return {
     attemptID: intent.attemptID,

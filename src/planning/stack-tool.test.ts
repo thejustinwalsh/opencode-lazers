@@ -380,7 +380,7 @@ test("stack merge stops before GitHub when the current review gate is pending", 
     undefined,
     undefined,
     undefined,
-    async ({ members }) => {
+    ({ members }) => {
       calls.push(members.map((member) => member.number))
       return { allowed: false, reason: "Pullfrog review is still pending" }
     },
@@ -708,6 +708,17 @@ test("production reconciliation and review gate submit only the ready bottom pre
   const [taskID, , number, branch, tip] = targets[0]!
   const head = tip.repeat(40),
     base = "a".repeat(40)
+  // Give the selected member a runner placement while siblings remain independently eligible.
+  repository.atomic((db) => {
+    db.exec(
+      "CREATE TABLE runner_plans(id TEXT,project_directory TEXT,owner TEXT,state TEXT); CREATE TABLE runner_nodes(plan_id TEXT,task_id TEXT,spec_revision INTEGER,state TEXT)",
+    )
+    db.query("INSERT INTO runner_plans VALUES('landing',?,'owner','accepted')").run(
+      repository.projectDirectory,
+    )
+    db.query("INSERT INTO runner_nodes VALUES('landing',?,1,'accepted')").run(taskID)
+  })
+  let cancelDuringPreflight = false
   let now = 1,
     merges = 0
   const directory = repository.projectDirectory
@@ -759,8 +770,11 @@ test("production reconciliation and review gate submit only the ready bottom pre
   const command: StackHostCommand = async (_dir, executable, args) => {
     if (executable === "git")
       return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
-    if (args.some((a) => a.endsWith("/stacks/101")))
+    if (args.some((a) => a.endsWith("/stacks/101"))) {
+      if (cancelDuringPreflight)
+        repository.atomic((db) => db.exec("UPDATE runner_plans SET state='cancelling'"))
       return { code: 1, stdout: "", stderr: "HTTP 404" }
+    }
     if (args.includes("merge")) {
       expect(args).toContain("101")
       merges++
@@ -794,6 +808,18 @@ test("production reconciliation and review gate submit only the ready bottom pre
       ).status,
     ).toBe("selected")
     now += 300000
+    cancelDuringPreflight = true
+    const stopped = await controls.call(
+      { action: "merge", taskID, mergeMethod: "merge", authorized: true },
+      { sessionID: "owner" },
+    )
+    expect(stopped).toMatchObject({
+      status: "unavailable",
+      reason: expect.stringContaining("cancelled"),
+    })
+    expect(merges).toBe(0)
+    cancelDuringPreflight = false
+    repository.atomic((db) => db.exec("UPDATE runner_plans SET state='accepted'"))
     const result = await controls.call(
       { action: "merge", taskID, mergeMethod: "merge", authorized: true },
       { sessionID: "owner" },

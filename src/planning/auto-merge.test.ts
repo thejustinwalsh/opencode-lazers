@@ -4,8 +4,20 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { TaskRepository } from "../storage.ts"
 import { installPrDelivery, PrDeliveryStore } from "../runner/pr-delivery/store.ts"
+import { taskHandoff } from "../runner/task-handoff.ts"
+import { nextDuty } from "../runner/task-handoff-view.ts"
+import { readTaskPrDeliveryIn } from "../code-review/integrations/task-delivery.ts"
 import { autoMergeReviewAction } from "./auto-merge.ts"
-import { deliverDueReviewActions } from "../runner/pr-delivery/review-watch.ts"
+import { acceptPlan, fixture, useRuntimeFixtureCleanup, drive } from "../runner/runtime.fixture.ts"
+import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
+import { factsFor, head, observation } from "../runner/pr-delivery/review.fixture.ts"
+import {
+  observeReviewWatchIn,
+  readReviewWatchIn,
+  deliverDueReviewActions,
+} from "../runner/pr-delivery/review-watch.ts"
+
+useRuntimeFixtureCleanup()
 
 test("auto merge submits a standalone PR with its current reviewed head and confirms GitHub state", async () => {
   const root = mkdtempSync(join(tmpdir(), "lazers-auto-merge-"))
@@ -259,6 +271,13 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   expect(calls.map((args) => args[0])).toEqual(["api"])
   calls.length = 0
   changePolicy("auto")
+  const duty = () =>
+    nextDuty(
+      "available",
+      "architect",
+      repository.read((db) => readTaskPrDeliveryIn(db, "/project", targetID)),
+    )
+  expect(duty()).toMatchObject({ role: "architect", action: "mergeReady" })
   const standalone = await host.observePullRequest()
   expect(
     await autoMergeReviewAction({
@@ -464,6 +483,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   expect(calls.filter((args) => args[0] === "pr")).toHaveLength(1)
   expect(storedAction).toEqual({ disposition: "submitted", due_at: null, attempts: 1 })
   expect(notifications).toBe(0)
+  expect(duty()).toMatchObject({ role: "runtime", action: "observePullRequest" })
   repository.close()
   rmSync(root, { recursive: true, force: true })
 })
@@ -495,4 +515,115 @@ test("feedback actions never enter the auto-merge path", async () => {
   expect(result).toBe("manual")
   repository.close()
   rmSync(root, { recursive: true, force: true })
+})
+
+test("a public plan cancel during capability discovery prevents this and subsequent automatic merges", async () => {
+  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  const taskID = f.tasks[0]!.id,
+    planID = f.receipt.planID
+  await acceptPlan(f, planID)
+  const targets = new CodeReviewIntegrationTargetStore(f.repository)
+  installPrDelivery(f.repository)
+  const delivery = new PrDeliveryStore(f.repository)
+  const revision = head("a"),
+    remote = observation(revision, factsFor(revision))
+  const { target } = f.repository.atomic((db) =>
+    targets.createOrExtendIn(db, {
+      projectID: "project",
+      taskIDs: [taskID],
+      landingTaskID: taskID,
+      branch: remote.branch,
+      baseBranch: remote.base,
+      baseRevision: head("b"),
+      expectedHead: revision,
+      currentHead: revision,
+      remote: "github",
+      repository: remote.repository,
+      mergePolicy: "auto",
+      pullRequest: { id: "PR_73", number: 73, url: remote.pullRequestURL!, title: null },
+    }),
+  )
+  delivery.bind({
+    projectDirectory: f.root,
+    taskID,
+    targetID: target.id,
+    remote: "github",
+    repository: remote.repository,
+    pullRequestID: "PR_73",
+    pullRequestNumber: 73,
+    pullRequestURL: remote.pullRequestURL!,
+    branch: remote.branch,
+    baseBranch: remote.base,
+    baseRevision: head("b"),
+    reviewedHead: revision,
+  })
+  const row = delivery.observe(f.root, target.id, remote)
+  const watch = f.repository.atomic((db) => {
+    observeReviewWatchIn(db, row, remote.review, undefined, 1)
+    observeReviewWatchIn(db, row, remote.review, undefined, 600001)
+    return readReviewWatchIn(db, f.root, target.id)!
+  })
+  expect(watch.state).toBe("mergeReady")
+  const handoff = () =>
+    f.store.read((db) => taskHandoff(db, { projectDirectory: f.root, taskID, planID }))?.nextDuty
+  expect(handoff()).toMatchObject({ role: "architect", action: "mergeReady" })
+  // Legacy enrollments can have the PR Watch binding before the target names its landing task.
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE code_review_integration_targets SET landing_task_id=NULL WHERE target_id=?")
+      .run(target.id),
+  )
+  expect(handoff()).toMatchObject({ role: "architect", action: "mergeReady" })
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE code_review_integration_targets SET landing_task_id=? WHERE target_id=?")
+      .run(taskID, target.id),
+  )
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_pr_review_actions SET disposition='submitted' WHERE id=?")
+      .run(watch.actionID),
+  )
+  expect(handoff()).toMatchObject({ role: "runtime", action: "observePullRequest" })
+  f.store.atomic((db) =>
+    db.query("UPDATE runner_pr_review_actions SET disposition=NULL WHERE id=?").run(watch.actionID),
+  )
+  const action = {
+    id: watch.actionID!,
+    kind: "mergeReady" as const,
+    brief: watch.brief,
+    taskID,
+    targetID: target.id,
+    projectDirectory: f.root,
+    head: revision,
+    pullRequestNumber: 73,
+    pullRequestURL: remote.pullRequestURL!,
+  }
+  const calls: string[] = []
+  const attempt = () =>
+    autoMergeReviewAction({
+      repository: f.repository,
+      directory: f.root,
+      action,
+      host: { observePullRequest: async () => remote },
+      controls: { call: async () => ({ status: "unavailable", reason: "Standalone PR" }) } as never,
+      command: async (_directory, _executable, args) => {
+        calls.push(args[0]!)
+        if (args[0] === "api") {
+          await f.runtime.command(
+            { requestID: "stop-published-plan", planID, action: "cancel" },
+            "owner",
+          )
+          return { code: 0, stdout: JSON.stringify({ allow_merge_commit: true }), stderr: "" }
+        }
+        return { code: 0, stdout: "", stderr: "" }
+      },
+    })
+  expect(await attempt()).toBe("retry")
+  expect(calls).toEqual(["api"])
+  expect(f.store.plan(planID)?.state).toBe("cancelling")
+  await drive(f.runtime, 3)
+  expect(f.store.plan(planID)?.state).toBe("cancelled")
+  expect(await attempt()).toBe("retry")
+  expect(calls).toEqual(["api"])
 })

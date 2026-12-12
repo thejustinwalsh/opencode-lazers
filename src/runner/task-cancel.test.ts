@@ -8,6 +8,8 @@ import {
   takeoverFixture,
   useRuntimeFixtureCleanup,
 } from "./runtime.fixture.ts"
+import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
+import { landingCancelledIn } from "./pr-delivery/landing-binding.ts"
 import type { AttemptRow } from "./store.ts"
 
 useRuntimeFixtureCleanup()
@@ -243,4 +245,30 @@ test("a queued task is cancelled at once; a task-scoped cancel of a draft plan i
   expect(node(f, planID, f.tasks[1]!.id).state).toBe("cancelled")
   expect(f.store.plan(planID)?.state).toBe("running")
   expect(f.store.attempts(planID)[0]?.state).toBe("running")
+})
+
+test("a pending task cancel revokes only that landing before the worker stops", async () => {
+  const { f, planID, target, sibling } = await twoActiveSiblings()
+  const targets = new CodeReviewIntegrationTargetStore(f.repository)
+  const landingFor = (worker: AttemptRow) =>
+    f.store.atomic(
+      (db) =>
+        targets.createOrExtendIn(db, {
+          projectID: "project",
+          taskIDs: [worker.task_id],
+          branch: `feature/${worker.task_id}`,
+          baseBranch: "main",
+          baseRevision: f.base,
+          expectedHead: f.base,
+          currentHead: f.base,
+        }).target.id,
+    )
+  const targetID = landingFor(target),
+    siblingID = landingFor(sibling)
+  const stopped = (id: string, worker: AttemptRow) =>
+    f.store.read((db) => landingCancelledIn(db, f.root, id, worker.task_id))
+  expect(stopped(targetID, target)).toBe(false)
+  await cancelTask(f, planID, target)
+  expect(stopped(targetID, target)).toBe(true)
+  expect(stopped(siblingID, sibling)).toBe(false)
 })

@@ -1,3 +1,4 @@
+import { landingCancelledIn } from "../runner/pr-delivery/landing-binding.ts"
 import { repositoryReviewIn } from "../projects/settings.ts"
 import type { StackMember } from "../runner/stack-watch/host.ts"
 import type { TaskRepository } from "../storage.ts"
@@ -14,11 +15,12 @@ export type StackReviewGateInput = {
 
 export type StackReviewGateResult = { allowed: true } | { allowed: false; reason: string }
 
-export type StackReviewGate = (input: StackReviewGateInput) => Promise<StackReviewGateResult>
+export type StackReviewGate = (input: StackReviewGateInput) => StackReviewGateResult
 
 type ReviewTarget = {
   targetID: string
   mergePolicy: string | null
+  cancelled: boolean
   watch: PrReviewWatch | undefined
 }
 
@@ -27,16 +29,20 @@ export function createStackReviewGate(
   repository: TaskRepository,
   projectDirectory: string,
 ): StackReviewGate {
-  return async (input) => {
+  return (input) => {
     const reviews = repository.read((db) =>
       input.members.map((member): ReviewTarget | undefined => {
         const matches = db
-          .query<{ targetID: string; mergePolicy: string | null }, [string, string, number]>(
-            `SELECT target_id AS targetID,merge_policy AS mergePolicy
-             FROM code_review_integration_targets
-             WHERE project_directory=? AND repository=?
+          .query<
+            { targetID: string; mergePolicy: string | null; taskID: string | null },
+            [string, string, number]
+          >(
+            `SELECT t.target_id AS targetID,t.merge_policy AS mergePolicy,
+                    coalesce(t.landing_task_id,d.task_id) AS taskID
+             FROM code_review_integration_targets t LEFT JOIN runner_pr_deliveries d USING(project_directory,target_id)
+             WHERE t.project_directory=? AND t.repository=?
                AND json_extract(pull_request_json,'$.number')=?
-             ORDER BY updated_at DESC,target_id LIMIT 2`,
+             ORDER BY t.updated_at DESC,t.target_id LIMIT 2`,
           )
           .all(projectDirectory, input.repository, member.number)
         const target = matches.length === 1 ? matches[0] : undefined
@@ -44,6 +50,9 @@ export function createStackReviewGate(
           ? {
               targetID: target.targetID,
               mergePolicy: target.mergePolicy,
+              cancelled:
+                !!target.taskID &&
+                landingCancelledIn(db, projectDirectory, target.targetID, target.taskID),
               watch: readReviewWatchIn(db, projectDirectory, target.targetID),
             }
           : undefined
@@ -67,6 +76,8 @@ export function createStackReviewGate(
       const target = reviews[index]
       if (!target)
         return { allowed: false, reason: `PR #${member.number} has no enrolled review target.` }
+      if (target.cancelled)
+        return { allowed: false, reason: `The landing for PR #${member.number} was cancelled.` }
       if (input.actionID && target.mergePolicy !== "auto")
         return { allowed: false, reason: `PR #${member.number} requires an explicit manual merge.` }
       if (!target.watch)

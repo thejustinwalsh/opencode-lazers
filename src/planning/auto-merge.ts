@@ -1,3 +1,4 @@
+import { landingCancelledIn } from "../runner/pr-delivery/landing-binding.ts"
 import { repositoryReviewIn } from "../projects/settings.ts"
 import type { TaskRepository } from "../storage.ts"
 import {
@@ -48,6 +49,14 @@ function reviewActionIsCurrent(
   current: ReturnType<typeof currentFacts>,
 ) {
   return (
+    !context.repository.read((db) =>
+      landingCancelledIn(
+        db,
+        context.repository.projectDirectory,
+        context.target.id,
+        context.action.taskID,
+      ),
+    ) &&
     current.watch?.actionID === context.action.id &&
     current.watch.state === "mergeReady" &&
     current.watch.head === context.action.head &&

@@ -71,7 +71,7 @@ export type StackLinkInput = StackWatchInput & {
 }
 
 export type StackMergeInput = StackWatchInput & {
-  beforeSubmit?: () => void
+  beforeSubmit?: (members: readonly StackMember[]) => void
   signal?: AbortSignal
   stackNumber: number
   expectedTrunk?: string
@@ -660,7 +660,7 @@ export async function mergeStack(
   }
   await assertMergeTargetIsUnambiguous(input, before, targetMember, run)
   const targetArg = String(targetMember.number)
-  input.beforeSubmit?.()
+  input.beforeSubmit?.(before.members.slice(0, targetIndex + 1))
   const result = await submitStackMerge(input, run, targetArg)
   if (result.code !== 0) fail(result.stderr || "gh stack merge failed")
   return observeSubmittedStackMerge(input, run)

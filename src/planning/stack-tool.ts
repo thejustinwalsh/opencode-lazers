@@ -11,6 +11,7 @@ import {
   observePullRequest,
   observeStack,
   type StackHostCommand,
+  type StackMember,
   type StackSnapshot,
   stackHostCommand,
 } from "../runner/stack-watch/host.ts"
@@ -521,20 +522,22 @@ export class StackControls {
         )
         if (reconciliationIssue) return { status: "unavailable", reason: reconciliationIssue }
       }
-      if (this.reviewGate) {
-        const review = await this.reviewGate({
+      const checkReview = (members: readonly StackMember[]) => {
+        const review = this.reviewGate?.({
           taskID: input.taskID,
-          repository: target.repository,
-          remote: target.remote,
+          repository: target.repository!,
+          remote: target.remote!,
           mergePolicy: target.mergePolicy,
           actionID: input.actionID,
-          members: current.snapshot.members.filter((member) =>
-            approved.some((selected) => selected.number === member.number),
-          ),
+          members,
         })
-        actionLease?.assertCurrent()
-        if (!review.allowed) return { status: "unavailable", reason: review.reason }
+        if (review && !review.allowed) throw new Error(review.reason)
       }
+      checkReview(
+        current.snapshot.members.filter((member) =>
+          approved.some((selected) => selected.number === member.number),
+        ),
+      )
       const merged = await mergeStack(
         {
           directory: this.directory,
@@ -544,9 +547,10 @@ export class StackControls {
           targetPullRequest: approved.at(-1)!.number,
           expectedTrunk: watch.selectedTrunk ?? undefined,
           signal,
-          beforeSubmit: () => {
+          beforeSubmit: (members) => {
             actionLease?.assertCurrent()
             this.repository.atomic(() => {
+              checkReview(members)
               this.watches.claimMerge(
                 this.repository.projectDirectory,
                 target.id,

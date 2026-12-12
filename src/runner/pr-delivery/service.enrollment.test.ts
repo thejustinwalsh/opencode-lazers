@@ -39,8 +39,8 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
   installPrDelivery(repository)
   repository.atomic((db) => {
     db.exec(`
-      CREATE TABLE runner_plans(id TEXT PRIMARY KEY,project_directory TEXT NOT NULL,state TEXT NOT NULL);
-      CREATE TABLE runner_nodes(plan_id TEXT NOT NULL,task_id TEXT NOT NULL,state TEXT NOT NULL);
+      CREATE TABLE runner_plans(id TEXT PRIMARY KEY,project_directory TEXT NOT NULL,state TEXT NOT NULL,owner TEXT);
+      CREATE TABLE runner_nodes(plan_id TEXT NOT NULL,task_id TEXT NOT NULL,state TEXT NOT NULL,spec_revision INTEGER);
       CREATE TABLE runner_attempts(id TEXT PRIMARY KEY,plan_id TEXT NOT NULL,task_id TEXT NOT NULL,state TEXT NOT NULL);
     `)
     db.query(
@@ -198,12 +198,12 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
     await running.tick()
     expect(promotionAttempts.at(-1)).toBe(true)
     repository.atomic((db) => {
-      db.query("INSERT INTO runner_plans VALUES(?,?,?)").run(
+      db.query("INSERT INTO runner_plans(id,project_directory,state) VALUES(?,?,?)").run(
         "specialist-plan",
         directory,
         "running",
       )
-      db.query("INSERT INTO runner_nodes VALUES(?,?,?)").run(
+      db.query("INSERT INTO runner_nodes(plan_id,task_id,state) VALUES(?,?,?)").run(
         "specialist-plan",
         "specialist-task",
         "running",

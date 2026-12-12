@@ -31,6 +31,14 @@ test("PR feedback after an ownership transfer reaches the current owner of the r
   f.store.setArchitectContact("enabled", "")
   expect(await deliverReviewAction(value, a, new AbortController().signal)).toBe("delivered")
   expect(notices.map((n) => n.sessionID)).toEqual(["successor"])
+  await f.runtime.command(
+    { requestID: "cancel-reviewed-plan", planID: f.receipt.planID, action: "cancel" },
+    "owner",
+  )
+  expect(
+    await deliverReviewAction(value, { ...a, kind: "mergeReady" }, new AbortController().signal),
+  ).toBe("retry")
+  expect(notices).toHaveLength(1)
 })
 
 const session: HostSession = {

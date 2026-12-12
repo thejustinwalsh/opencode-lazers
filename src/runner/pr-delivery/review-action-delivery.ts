@@ -1,3 +1,4 @@
+import { landingBindingIn } from "./landing-binding.ts"
 import { githubRepositoryFromRemote } from "../../projects/github-remote.ts"
 import type { PrReviewAction, PrReviewActionLease } from "./review-watch.ts"
 import { nativeSessionHasActivity, type RunnerHost, type HostSession } from "../host.ts"
@@ -14,39 +15,14 @@ export type ReviewActionDeliveryRuntime = {
   validArchitect: (session: HostSession | null | undefined) => boolean
 }
 
-type TaskBinding = { planID: string; sessionID: string }
+type TaskBinding = { planID: string; sessionID: string; cancelled: boolean }
 
 export function taskBinding(
   runtime: Pick<ReviewActionDeliveryRuntime, "directory" | "store">,
   taskID: string,
   targetID: string,
 ): TaskBinding | undefined {
-  return runtime.store.read(
-    (db) =>
-      db
-        .query<TaskBinding, [string, string, string, string, string, string]>(
-          `WITH review_binding AS (
-           SELECT r.plan_id AS planID,p.owner AS sessionID,r.updated_at AS sortOrder,0 AS sourceOrder
-           FROM runner_integration_reviews r JOIN runner_plans p ON p.id=r.plan_id AND p.project_directory=r.project_directory
-           WHERE r.project_directory=? AND r.target_id=?
-             AND r.state NOT IN ('superseded')
-             AND EXISTS (SELECT 1 FROM json_each(r.task_ids_json) task WHERE task.value=?)
-         ), plan_binding AS (
-           SELECT p.id AS planID,p.owner AS sessionID,n.spec_revision AS sortOrder,1 AS sourceOrder
-           FROM code_review_integration_target_tasks target_task
-           JOIN runner_nodes n ON n.task_id=target_task.task_id
-           JOIN runner_plans p ON p.id=n.plan_id AND p.project_directory=target_task.project_directory
-           WHERE target_task.project_directory=? AND target_task.target_id=?
-             AND target_task.task_id=?
-         )
-         SELECT planID,sessionID FROM (
-           SELECT planID,sessionID,sortOrder,sourceOrder FROM review_binding
-           UNION ALL
-           SELECT planID,sessionID,sortOrder,sourceOrder FROM plan_binding
-         ) ORDER BY sourceOrder,sortOrder DESC,planID DESC LIMIT 1`,
-        )
-        .get(runtime.directory, targetID, taskID, runtime.directory, targetID, taskID) ?? undefined,
-  )
+  return runtime.store.read((db) => landingBindingIn(db, runtime.directory, targetID, taskID))
 }
 
 function notificationText(action: PrReviewAction): string {
@@ -104,6 +80,7 @@ function canSubmit(
   const current = taskBinding(runtime, action.taskID, action.targetID)
   return (
     current?.planID === selected.planID &&
+    !current.cancelled &&
     current.sessionID === selected.sessionID &&
     (!resume || !runtime.store.effectiveDispatchPause(selected.planID))
   )
