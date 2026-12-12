@@ -394,6 +394,14 @@ const SOURCE_HEAD_COLUMNS = [
 const ID_PAGE = 500
 /** Tasks per read when the project's tasks are walked; a page size, not a limit. */
 const TASK_PAGE = 500
+const currentAuditTask = `NOT EXISTS (SELECT 1 FROM task_dispositions d
+  WHERE d.project_directory=tasks.project_directory AND d.task_id=tasks.id)
+  AND coalesce((
+    SELECT p.state='cancelled' OR n.state='cancelled'
+    FROM runner_nodes n JOIN runner_plans p ON p.id=n.plan_id
+    WHERE n.task_id=tasks.id AND p.project_directory=tasks.project_directory
+    ORDER BY n.spec_revision DESC LIMIT 1
+  ),0)=0`
 /** Message ids of one coverage list in order, a page per read. The caller supplies the filter. */
 function* pagedMessageIDs(
   db: Database,
@@ -4305,9 +4313,7 @@ export class RunnerStore {
                json_extract(body,'$.proposal.writeScope') AS write_scope,
                json_extract(body,'$.proposal.createScope') AS create_scope
              FROM tasks WHERE project_directory=?
-               AND NOT EXISTS (SELECT 1 FROM task_dispositions d
-                 WHERE d.project_directory=tasks.project_directory AND d.task_id=tasks.id)
-               AND rowid>? ORDER BY rowid LIMIT ${TASK_PAGE}`,
+               AND ${currentAuditTask} AND rowid>? ORDER BY rowid LIMIT ${TASK_PAGE}`,
           )
           .all(this.repository.projectDirectory, after)
         for (const row of page) {
@@ -4426,8 +4432,6 @@ export class RunnerStore {
     this.ensureContentFingerprints()
     return this.read((db) => {
       const directory = this.repository.projectDirectory
-      const live = `NOT EXISTS (SELECT 1 FROM task_dispositions d
-        WHERE d.project_directory=tasks.project_directory AND d.task_id=tasks.id)`
       // The selected tasks that are live, in creation order, with their fingerprints.
       const chosen: { rid: number; id: string; fingerprint: string | null }[] = []
       const ids = [...selected]
@@ -4437,7 +4441,7 @@ export class RunnerStore {
           ...db
             .query<{ rid: number; id: string; fingerprint: string | null }, string[]>(
               `SELECT rowid AS rid,id,content_fingerprint AS fingerprint FROM tasks
-               WHERE project_directory=? AND ${live} AND id IN (${batch.map(() => "?").join(",")}) LIMIT ${batch.length}`,
+               WHERE project_directory=? AND ${currentAuditTask} AND id IN (${batch.map(() => "?").join(",")}) LIMIT ${batch.length}`,
             )
             .all(directory, ...batch),
         )
@@ -4462,7 +4466,7 @@ export class RunnerStore {
           const page = db
             .query<{ rid: number; id: string }, [string, string, number]>(
               `SELECT rowid AS rid,id FROM tasks
-               WHERE project_directory=? AND content_fingerprint=? AND ${live} AND rowid>?
+               WHERE project_directory=? AND content_fingerprint=? AND ${currentAuditTask} AND rowid>?
                ORDER BY rowid LIMIT ${TASK_PAGE}`,
             )
             .all(directory, content, after)
