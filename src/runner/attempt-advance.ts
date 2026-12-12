@@ -781,7 +781,7 @@ export class AttemptAdvance {
       ) {
         this.hold(
           plan,
-          "Native provider failure belongs to an input outside the current assigned attempt",
+          "Native provider failure belongs to an input outside the current assigned attempt. The assigned input's outcome is uncertain.",
           ["audit", "reconcile", "cancel"],
           undefined,
           observation,
