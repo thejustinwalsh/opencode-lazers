@@ -76,7 +76,7 @@ import {
   updateCommitHandoff,
   upsertCommitHandoff,
 } from "./commit-handoff-store.ts"
-import { snapshotSelectedCommit } from "./commit-selection.ts"
+import { snapshotBoundSelection } from "./commit-selection.ts"
 import { canonicalProjectWorktreePath } from "./workspace-location.ts"
 import {
   checkingCommitHandoff,
@@ -276,8 +276,9 @@ export class VerificationCandidate {
         // to the workspace, not to the worker's handoff. The dirty set is re-read because the
         // branch may have advanced since dispatch.
         const baseline = workspaceBaselinePaths(attempt)
-        const selected = await snapshotSelectedCommit({
+        const selected = await snapshotBoundSelection({
           directory: attempt.workspace,
+          attemptBase: attempt.base_commit,
           commitPaths: authoredCommitPaths,
           leaveUncommittedPaths: baseline.length
             ? withBaselineAttestation(

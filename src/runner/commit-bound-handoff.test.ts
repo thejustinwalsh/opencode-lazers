@@ -21,7 +21,7 @@ import { parseProfile } from "../projects/profile.ts"
 
 useRuntimeFixtureCleanup()
 
-test("commit-bound preparation memoizes the autofixed private candidate and excludes source-only files", async () => {
+test("commit-bound preparation reuses a worker commit, memoizes autofixes and excludes source-only files", async () => {
   const f = fixture({
     shared: true,
     delayed: true,
@@ -82,6 +82,9 @@ test("commit-bound preparation memoizes the autofixed private candidate and excl
   const initial = f.store.attempts(f.receipt.planID)[0]!
   f.completeWorker(initial.session_id)
   writeFileSync(join(initial.workspace, "src/a.rs"), "pub fn   value()->i32{2}\n")
+  await gitAsync(initial.workspace, ["add", "--", "src/a.rs"])
+  await gitAsync(initial.workspace, ["commit", "-m", "feat(test): precommit selected source"])
+  const sourceHead = await gitAsync(initial.workspace, ["rev-parse", "HEAD"])
   const policy = {
     ...JSON.parse(initial.policy),
     agent: "lazers-implementor",
@@ -130,6 +133,8 @@ test("commit-bound preparation memoizes the autofixed private candidate and excl
       .get(attempt.id, attempt.message_id, attempt.message_id)!,
   )
   expect(handoff.checked_workspace).toContain(".worktrees/")
+  expect(handoff.selected_commit).toBe(sourceHead)
+  expect(await gitAsync(initial.workspace, ["rev-parse", "HEAD"])).toBe(sourceHead)
   const privateHead = await gitAsync(handoff.checked_workspace, ["rev-parse", "HEAD"])
   expect(await gitAsync(handoff.checked_workspace, ["rev-parse", "HEAD"])).toBe(privateHead)
   expect(readFileSync(join(handoff.checked_workspace, "src/a.rs"), "utf8")).toContain("// fixed")

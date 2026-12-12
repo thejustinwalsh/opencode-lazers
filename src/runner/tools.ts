@@ -62,7 +62,7 @@ export function registerRunnerTools(
           (name === "lz-complete-architect-task"
             ? "For a PR Watch CI failure, record the published fix, request an Auditor, or request a Verifier with actionID, taskID, commit, summary and outcome. "
             : "") +
-          "Submit the work and required evidence. On commit-bound assignments, select dirty paths with commitPaths, identify exclusions with leaveUncommittedPaths and supply a Conventional Commit commitMessage for the selected edits. Follow the response: address a failed check, supply the requested self-evaluation packet, or revise it. End the turn when the tool instructs you to end.",
+          "Submit the work and required evidence. On commit-bound assignments, name every task-owned changed path in commitPaths even if you already committed it; name workspace-owned dirt in leaveUncommittedPaths. Supply a Conventional Commit commitMessage when selected dirty edits need a candidate commit. The runtime checks committed work against this attempt's assigned base and preserves unrelated dirt. If unrelated commits moved the workspace, keep the candidate and ask the Architect to resolve or replan; do not reset or cherry-pick. Follow the response: address a failed check, supply the requested self-evaluation packet, or revise it. End the turn when the tool instructs you to end.",
         run: (
           input: unknown,
           sessionID: string,

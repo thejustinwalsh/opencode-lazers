@@ -1,7 +1,13 @@
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, relative, resolve, sep } from "node:path"
-import { changedPaths, gitAsync, signingArguments } from "./artifacts.ts"
+import {
+  changedPaths,
+  commitIsAncestor,
+  gitAsync,
+  signingArguments,
+  worktreeDirtyPaths,
+} from "./artifacts.ts"
 import { isConventionalCommitMessage } from "./commit-message.ts"
 
 export type CommitSelectionInput = {
@@ -186,6 +192,61 @@ export async function snapshotSelectedCommit(input: CommitSelectionInput): Promi
   } finally {
     await rm(indexDirectory, { recursive: true, force: true })
   }
+}
+
+/**
+ * Select work the bound worker already committed after its assigned base. Reuse the current
+ * candidate only when its committed path changes are fully named by the worker. If unrelated
+ * commits moved the checkout, leave them in place and return recovery guidance to the worker.
+ */
+export async function snapshotBoundSelection(
+  input: CommitSelectionInput & { attemptBase: string },
+): Promise<SelectedCommit> {
+  const requested = uniquePaths(input.directory, input.commitPaths)
+  const leave = uniquePaths(input.directory, input.leaveUncommittedPaths)
+  const overlap = requested.filter((path) => leave.includes(path))
+  if (overlap.length)
+    throw new CommitSelectionError("A path cannot be both committed and left uncommitted", overlap)
+  const head = input.parent ?? (await gitAsync(input.directory, ["rev-parse", "HEAD"]))
+  if (requested.length === 0) return snapshotSelectedCommit({ ...input, parent: head })
+
+  const recovery = (reason: string) =>
+    new CommitSelectionError(
+      `${reason} The workspace candidate was preserved. Inspect the current HEAD against this attempt's assigned base. Retry this completion tool with commitPaths for task-owned committed or dirty paths and leaveUncommittedPaths for workspace-owned dirt; if unrelated commits moved the checkout, ask the Architect to resolve or replan this attempt. Do not reset or cherry-pick commits.`,
+      requested,
+    )
+  let based: boolean
+  try {
+    based = await commitIsAncestor(input.directory, input.attemptBase, head)
+  } catch {
+    throw recovery("The assigned base or current candidate could not be verified.")
+  }
+  if (!based) throw recovery("The current HEAD has diverged from the assigned attempt base.")
+
+  const committed = await candidatePaths(input.directory, input.attemptBase, head)
+  const requestedSet = new Set(requested)
+  const unrelated = committed.filter((path) => !requestedSet.has(path))
+  if (unrelated.length)
+    throw recovery(`Committed changes outside this selection were found (${unrelated.join(", ")}).`)
+
+  const dirty = await worktreeDirtyPaths(input.directory, head)
+  const dirtySet = new Set(dirty)
+  const selectedDirty = requested.filter((path) => dirtySet.has(path))
+  const committedSet = new Set(committed)
+  const unavailable = requested.filter((path) => !committedSet.has(path) && !dirtySet.has(path))
+  if (unavailable.length)
+    throw recovery(
+      `Selected paths have no current committed or dirty content (${unavailable.join(", ")}).`,
+    )
+
+  // The private snapshot starts from current HEAD and adds only selected dirty paths. Existing
+  // committed selected paths remain its ancestors; unrelated dirt must still be explicitly left.
+  const selected = await snapshotSelectedCommit({
+    ...input,
+    parent: head,
+    commitPaths: selectedDirty,
+  })
+  return selected
 }
 
 /** Compare the selected tree with the live checkout without creating another candidate. */
