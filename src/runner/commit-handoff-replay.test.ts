@@ -44,7 +44,6 @@ test("shared review feedback verifies a warm worker after the checkout advances"
   const complete = async (round: string) => {
     const submit = (input: unknown, step: string) =>
       f.runtime.submitTaskResult(
-        "lz-complete-implementation",
         input,
         initial.session_id,
         "lazers-implementor",
@@ -150,7 +149,6 @@ test("retries Git finalization after Jev without judging the packet twice", asyn
     commitMessage: "feat(test): preserve accepted work",
   }
   const workPromise = f.runtime.submitTaskResult(
-    "lz-complete-implementation",
     work,
     attempt.session_id,
     "lazers-implementor",
@@ -180,7 +178,6 @@ test("retries Git finalization after Jev without judging the packet twice", asyn
     },
   }
   const failed = await f.runtime.submitTaskResult(
-    "lz-complete-implementation",
     packet,
     attempt.session_id,
     "lazers-implementor",
@@ -213,7 +210,6 @@ test("retries Git finalization after Jev without judging the packet twice", asyn
     "invalid",
   ])
   const passed = await reopened.runtime.submitTaskResult(
-    "lz-complete-implementation",
     packet,
     attempt.session_id,
     "lazers-implementor",
@@ -244,7 +240,6 @@ test("retries Git finalization after Jev without judging the packet twice", asyn
   f.host.completionInput = async () => restart
   expect(
     await reopened.runtime.submitTaskResult(
-      "lz-complete-implementation",
       packet,
       attempt.session_id,
       "lazers-implementor",

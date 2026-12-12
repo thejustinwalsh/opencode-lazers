@@ -5,7 +5,7 @@ import type { TaskSpec } from "../task.ts"
 import type { ImplementorJudge, ImplementorDecision } from "./implementor-routing.ts"
 import { reviewedParentForTask } from "./integration/stack-parent.ts"
 import { reviewedParentBaseline } from "./integration/reviewed-parent.ts"
-import { completionRole } from "./task-completion.ts"
+import { TASK_COMPLETION_TOOL } from "./task-completion.ts"
 import { messageID, isCommitID, sessionID, workspaceBaselinePaths } from "./runtime-helpers.ts"
 import { finishWorktreeBranch } from "./plan-workspace/worktree-branch.ts"
 import { taskPhaseAction } from "./lifecycle-machines.ts"
@@ -496,7 +496,7 @@ export class Dispatch {
       agent: selectedAgent,
       ...(this.host.completionInput
         ? {
-            completionTool: completionRole(selectedAgent).tool,
+            completionTool: TASK_COMPLETION_TOOL,
             inlineChecks: true,
             commitHandoff: true,
             completionFailureLimit: this.core.completionFailureLimit?.(selectedAgent) ?? 5,

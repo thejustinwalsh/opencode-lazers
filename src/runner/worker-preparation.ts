@@ -1,6 +1,6 @@
 import { currentAgentID } from "../agents/names.ts"
 import { taskHandoffBrief } from "./task-handoff-brief.ts"
-import { completionRow, missingResultReason } from "./task-completion.ts"
+import { completionRow, missingResultReason, TASK_COMPLETION_TOOL } from "./task-completion.ts"
 import { attemptPhase } from "./task-phase.ts"
 import { prepareColdDispatch } from "./cold-dispatch.ts"
 import { sameNativeModel } from "./model-route.ts"
@@ -546,12 +546,11 @@ export class WorkerPreparation {
           ? this.store.read((db) => completionRow(db, attempt, attempt.message_id))
           : undefined
         if (resumed && ["awaiting_packet", "judging"].includes(resumed.route_state)) {
-          completionInstructions =
-            "\n" + missingResultReason(policy.completionTool, resumed.route_state)
+          completionInstructions = "\n" + missingResultReason(resumed.route_state)
         } else if (policy.completionFailureLimit) {
-          completionInstructions = `\nCall ${policy.completionTool} with the work summary and evidence. After mechanical checks pass: ${selfEvaluationPrompt()} Follow any check diagnostic or feedback. End this turn only when the tool tells you to end.`
+          completionInstructions = `\nCall ${TASK_COMPLETION_TOOL} with the work summary and evidence. After mechanical checks pass: ${selfEvaluationPrompt()} Follow any check diagnostic or feedback. End this turn only when the tool tells you to end.`
         } else if (policy.completionTool) {
-          completionInstructions = `\nBefore ending this turn, call ${policy.completionTool} with your summary, selfEvaluation and evidence. Runtime runs acceptance checks. ${policy.inlineChecks ? "Read the tool response. Fix a failure and call again in this turn. End the turn when checks pass." : ""}`
+          completionInstructions = `\nBefore ending this turn, call ${TASK_COMPLETION_TOOL} with your summary, selfEvaluation and evidence. Runtime runs acceptance checks. ${policy.inlineChecks ? "Read the tool response. Fix a failure and call again in this turn. End the turn when checks pass." : ""}`
         }
         if (policy.commitHandoff && !resumed) {
           completionInstructions +=

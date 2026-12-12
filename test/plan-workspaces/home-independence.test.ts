@@ -121,6 +121,54 @@ test("a shared dispatch still waits for its home's recorded branch, and says so"
   expect(f.store.attempts(planID).map((attempt) => attempt.state)).toEqual(["running"])
 })
 
+test("a replacement for a cancelled shared plan can dispatch the same proposal from its feature branch", async () => {
+  const f = oneTask({ shared: true })
+  const originalPlanID = await submit(f, { draft: true })
+  const original = f.tasks[0]!
+  git(f.root, ["switch", "-c", "feature/shared-replan"])
+  await f.runtime.command(
+    { requestID: "run-original", planID: originalPlanID, action: "run" },
+    "owner",
+  )
+  await drive(f.runtime, 2)
+  expect(f.store.plan(originalPlanID)?.state).toBe("blocked")
+  expect(f.store.attempts(originalPlanID)).toHaveLength(0)
+  await f.runtime.command(
+    {
+      requestID: "cancel-original",
+      planID: originalPlanID,
+      action: "cancel",
+      reason: "Replan on the feature branch",
+    },
+    "owner",
+  )
+  await drive(f.runtime, 3)
+  expect(f.store.plan(originalPlanID)?.state).toBe("cancelled")
+
+  const replacement = f.repository.insert({ ...original, id: crypto.randomUUID() })
+  const input = f.inputFor([original])
+  const receipt = await f.runtime.submitPlan(
+    {
+      ...input,
+      nodes: [{ ...input.nodes[0]!, taskID: replacement.id }],
+      integrationOrder: [replacement.id],
+      requestID: "replace-cancelled-shared-plan",
+      draft: true,
+    },
+    "owner",
+  )
+  if (!("planID" in receipt)) throw new Error("Replacement did not return a plan")
+  await f.runtime.command(
+    { requestID: "run-replacement", planID: receipt.planID, action: "run" },
+    "owner",
+  )
+  await drive(f.runtime, 3)
+  expect(f.store.plan(receipt.planID)).toMatchObject({ state: "running", reason: null })
+  expect(f.store.attempts(receipt.planID)).toEqual([
+    expect.objectContaining({ task_id: replacement.id, state: "running", workspace: f.root }),
+  ])
+})
+
 for (const explicit of [true, false])
   test(`an isolated plan keeps its submitted base and artifact (explicit ${explicit})`, async () => {
     const f = oneTask()

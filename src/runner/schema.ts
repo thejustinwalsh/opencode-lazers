@@ -126,7 +126,10 @@ const StrictPlanInput = z
           reviewedParent: z.boolean().optional(),
         }),
       )
-      .max(500),
+      .max(500)
+      .describe(
+        "Edges for required implemented behavior or source. Shared mode serializes independent work without an edge.",
+      ),
     integrationOrder: z.array(z.uuid()).min(1).max(100),
     verification: TaskProposalSchema.shape.verification,
     acceptance: TaskProposalSchema.shape.acceptance,

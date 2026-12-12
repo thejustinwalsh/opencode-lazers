@@ -72,6 +72,43 @@ test("an already composed Root request remains unchanged; custom agents remain n
   expect(custom).toEqual(before)
 })
 
+test.each(["implementor", "lazers-implementor"])(
+  "a cached %s base is refreshed without changing native instructions or their provenance",
+  (markerID) => {
+    const old = `<!-- lazers:packaged-agent:${markerID}:start -->\nOLD_ROLE_RULE\n<!-- lazers:packaged-agent:${markerID}:end -->`
+    const current = composePackagedAgentSystem(
+      "implementor",
+      PACKAGED_AGENT_INSTRUCTIONS.implementor,
+      undefined,
+    )
+    const metadata = { cache: "native" }
+    const owned: SystemPart = {
+      type: "text",
+      text: old,
+      metadata: { experimental: { instructions: [{ key: "user-example", text: old }] } },
+    }
+    const native = { type: "text" as const, text: old + "\n\nKEEP NATIVE  ", metadata }
+    const request = { agent: "implementor", system: [native, owned] }
+    ensurePackagedAgentRequest(request)
+    ensurePackagedAgentRequest(request)
+    expect(request.system).toEqual([{ ...native, text: current + "\n\nKEEP NATIVE  " }, owned])
+    expect(request.system[0]!.metadata).toBe(metadata)
+    expect(request.system[1]).toBe(owned)
+    expect(native.text).toBe(old + "\n\nKEEP NATIVE  ")
+    // A prior hook may have already prepended the current base to the stale native copy.
+    const mixed = {
+      agent: "implementor",
+      system: [{ type: "text" as const, text: current }, native, owned],
+    }
+    ensurePackagedAgentRequest(mixed)
+    expect(mixed.system).toEqual([
+      { type: "text", text: current },
+      { ...native, text: "\n\nKEEP NATIVE  " },
+      owned,
+    ])
+  },
+)
+
 test("primary, generate and compaction request hooks all restore the packaged base", async () => {
   const calls = new Map<
     string,

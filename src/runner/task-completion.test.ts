@@ -5,6 +5,7 @@ import {
   completionContracts,
   finishSubmissionChecks,
   observeCompletion,
+  TaskCompletionInput,
 } from "./task-completion.ts"
 import { completionCallReply } from "./completion-replay.ts"
 
@@ -53,7 +54,6 @@ test("completion tool returns its verdict after a transient same-attempt backgro
   ).toMatchObject({ runningShells: 1, activeChildren: 1 })
 
   const completion = f.runtime.submitTaskResult(
-    "lz-complete-implementation",
     { summary: "Implemented a", evidence: ["a.txt contains the requested value"] },
     attempt.session_id,
     "lazers-implementor",
@@ -88,7 +88,6 @@ test("completion tool returns its verdict after a transient same-attempt backgro
   expect(f.store.plan(f.receipt.planID)?.state).toBe("running")
 
   const cancelledCall = f.runtime.submitTaskResult(
-    "lz-complete-implementation",
     { summary: "Retry after the transient hold", evidence: ["a.txt remains available"] },
     attempt.session_id,
     "lazers-implementor",
@@ -106,7 +105,7 @@ test("completion tool returns its verdict after a transient same-attempt backgro
 test("completion contracts preserve long authored reports and complete evidence", () => {
   const longText = "report detail ".repeat(400)
   const evidence = Array.from({ length: 24 }, (_, index) => `evidence-${index}: ${longText}`)
-  const result = completionContracts["lz-complete-audit"].safeParse({
+  const input = {
     summary: longText,
     evidence,
     findings: evidence,
@@ -117,8 +116,10 @@ test("completion contracts preserve long authored reports and complete evidence"
       struggled: longText,
       recommendations: longText,
     },
-  })
-
+  }
+  expect(TaskCompletionInput.safeParse(input).success).toBe(true)
+  expect(completionContracts.implementation.safeParse(input).success).toBe(false)
+  const result = completionContracts.audit.safeParse(input)
   expect(result.success).toBe(true)
   if (!result.success) return
   if (!("evidence" in result.data) || !("findings" in result.data))
@@ -170,7 +171,6 @@ test("a second native restart preserves the final mechanical failure over an old
   f.host.completionInput = async () => turn
   expect(
     await f.runtime.submitTaskResult(
-      "lz-complete-implementation",
       { summary: "Work", evidence: ["a.txt"] },
       attempt.session_id,
       "lazers-implementor",

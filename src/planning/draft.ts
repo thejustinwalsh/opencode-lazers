@@ -13,7 +13,13 @@ export const DraftID = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/)
  */
 const TaskDraft = z.strictObject({
   draftID: DraftID,
-  dependsOn: z.array(DraftID).max(100).default([]),
+  dependsOn: z
+    .array(DraftID)
+    .max(100)
+    .default([])
+    .describe(
+      "Draft IDs whose implemented behavior this task needs. Shared checkout sequencing alone needs no dependency.",
+    ),
   reviewedParent: DraftID.optional(),
   reviewedParentTaskID: z
     .string()

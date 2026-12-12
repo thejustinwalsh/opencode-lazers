@@ -1,4 +1,4 @@
-import { completionContracts, completionRole } from "./task-completion.ts"
+import { TASK_COMPLETION_TOOL } from "./task-completion.ts"
 import { registerNamedAgent } from "../agents/register-named.ts"
 import { currentAgentID } from "../agents/names.ts"
 import { timedHooks } from "../diagnostics/stall-probe.ts"
@@ -337,10 +337,7 @@ function registerPackagedWorker(
     const permissions: typeof agent.permissions = [
       ...Agent.Info.default(Agent.ID.make(id)).permissions,
       ...agent.permissions,
-      ...Object.keys(completionContracts)
-        .filter((tool) => tool !== completionRole(id).tool)
-        .map((action) => ({ action, resource: "*", effect: "deny" as const })),
-      { action: completionRole(id).tool, resource: "*", effect: "allow" },
+      { action: TASK_COMPLETION_TOOL, resource: "*", effect: "allow" },
       ...(id === "auditor"
         ? [{ action: "lz-report-integration-review", resource: "*", effect: "allow" as const }]
         : []),

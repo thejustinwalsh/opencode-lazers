@@ -92,6 +92,18 @@ export const RepositoryReviewSchema = z.strictObject({
     ),
   draftChecks: z.array(z.string().trim().min(1).max(256)).max(100).optional(),
   retryTestJobs: z.array(z.string().trim().min(1).max(256)).max(100),
+  reviewMentionApps: z
+    .array(
+      z
+        .string()
+        .trim()
+        .regex(/^@?[a-z0-9]+(?:-[a-z0-9]+)*$/i)
+        .max(40)
+        .transform((login) => login.replace(/^@/, "").toLowerCase()),
+    )
+    .max(20)
+    .optional()
+    .describe("GitHub reviewer app logins to mention when automatic review is missing."),
 })
 export type RepositoryReview = z.infer<typeof RepositoryReviewSchema>
 export const projectSettingDefs = {

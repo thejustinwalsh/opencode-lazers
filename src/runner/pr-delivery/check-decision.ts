@@ -238,7 +238,7 @@ export async function remindPrCheck(runtime: Runtime, sessionID: string, signal?
         sessionID,
         id: "msg_lazers_check_reminder_" + a.id,
         resume: true,
-        text: `The PR #${a.pullRequestNumber} check still needs your decision. Finish through lz-complete-architect-task with taskID ${a.taskID}, actionID ${a.id}, the current published commit, summary and outcome fixed, request-audit or request-verification.`,
+        text: `The PR #${a.pullRequestNumber} check still needs your decision. Finish through lz-complete-task with taskID ${a.taskID}, actionID ${a.id}, the current published commit, summary and outcome fixed, request-audit or request-verification.`,
       },
       () => {
         if (

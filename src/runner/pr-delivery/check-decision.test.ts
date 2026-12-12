@@ -72,10 +72,8 @@ function failedCheck() {
     installPrDeliverySchema(db)
     db.query("DELETE FROM runner_pr_review_actions WHERE id=?").run(actionID)
   })
-  const tool = "lz-complete-architect-task" as const
   const call = (input: object, session = "owner", runtime = f.runtime) =>
     runtime.submitTaskResult(
-      tool,
       {
         actionID,
         taskID,

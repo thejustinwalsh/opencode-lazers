@@ -105,6 +105,11 @@ export const HOLD_FAMILIES: readonly HoldFamily[] = [
     actions: ["reconcile", "run", "cancel"],
   },
   {
+    name: "identical-task-proposals",
+    match: /^Identical task proposals:/,
+    actions: ["run", "cancel"],
+  },
+  {
     name: "baseline-or-overlap",
     match: /baseline|overlap|Overlap|conflict|integration order/,
     actions: ["reconcile", "cancel"],

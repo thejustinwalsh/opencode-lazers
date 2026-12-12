@@ -170,7 +170,7 @@ export function readTaskCode(taskID: string, body: string) {
   }
 }
 
-export const IMPLEMENTATION_TOOL = "lz-complete-implementation"
+export const IMPLEMENTATION_TOOL = "lz-complete-task"
 export const implementationResult = {
   summary: "Wrote the scoped receipt",
   evidence: ["Observed the write tool confirmation in the assigned worktree"],

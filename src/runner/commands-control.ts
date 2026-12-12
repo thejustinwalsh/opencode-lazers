@@ -353,7 +353,8 @@ export class CommandsControl {
     if (conflicts.length)
       return this.hold(
         plan,
-        `Unresolved overlap findings: ${conflicts.map((f) => f.id).join(", ")}`,
+        `Identical task proposals: ${conflicts.map((finding) => finding.taskIDs.join(" / ")).join(", ")}. Record the disposition of any replaced task with lz-dispose-task, then run the plan again.`,
+        ["run", "cancel"],
       )
     db.query(
       "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),model=?,reason=NULL,version=version+1 WHERE id=?",

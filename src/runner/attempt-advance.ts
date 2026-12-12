@@ -888,8 +888,7 @@ export class AttemptAdvance {
               : (pending?.row.route_state ?? "awaiting_work")
             : undefined
           const reason =
-            (changed ? "Workspace changed after checks passed. " : "") +
-            missingResultReason(tool, stage)
+            (changed ? "Workspace changed after checks passed. " : "") + missingResultReason(stage)
           if (alreadyReminded(this.store, attempt)) {
             this.hold(
               plan,

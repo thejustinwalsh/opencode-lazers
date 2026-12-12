@@ -47,7 +47,9 @@ export const PlanDraftInput = z.discriminatedUnion("action", [
         agents: z.array(PlanningAgentId).optional(),
       })
       .optional()
-      .describe("Your own classification of the ask, recorded beside the decision model's."),
+      .describe(
+        "Optional Architect assessment saved with the linked decision. Reviewer selection is configured separately.",
+      ),
     body: PlanningBody,
   }),
   z.strictObject({
@@ -338,7 +340,7 @@ export function registerPlanningTools(
     editor.add({
       name: "lz-plan-draft",
       description:
-        'Store a plan as complete task drafts, revise it, finalize it or abandon it. A draft is exactly what lz-submit-task takes (minus idempotencyKey) plus draftID and dependsOn. action "store" without planningID starts a plan; with planningID and expectedRevision it adds a revision and never overwrites a newer one. The result carries the breakdown and link to show the owner verbatim, the validation (incomplete drafts are stored anyway) and the checks left to tasking. "evidence" returns the owner answers and resolved findings about one draft, for a task review. "guide" returns a runbook.',
+        'Store a plan as complete task drafts, revise it, finalize it or abandon it. A draft is exactly what lz-submit-task takes (minus idempotencyKey) plus draftID and dependsOn. action "store" without planningID starts a plan; with planningID and expectedRevision it adds a revision and never overwrites a newer one. Returns the breakdown, plan link and validation. Incomplete drafts are saved; tasking validates them before dispatch. "evidence" returns the owner answers and resolved findings about one draft, for a task review. "guide" returns a runbook.',
       input: PlanDraftInput,
       output: z.record(z.string(), z.unknown()),
       options: { codemode: true, permission: "lz-plan-draft" },
@@ -886,7 +888,7 @@ export function registerPlanTaskTool(
     editor.add({
       name: "lz-plan-task",
       description:
-        'Task a stored plan exactly as stored: each draft goes through the same path as lz-submit-task, then the plan through lz-submit-plan. It works from every open state, so "just task it" needs no review. Every check runs before anything is written; a failing draft is listed and nothing is saved. Open reviews are cancelled. A repeat call returns the same tasks. The result maps each draft to its task and lists the fields changed after the last review. Run lz-verify-task on each draft first, with evidence from lz-plan-draft action "evidence", and pass the review ids in selfReviews.',
+        "Submit a stored plan from any open state. The tool validates all drafts and their graph before writing, returns invalid fields or submits tasks and the plan, and cancels open planning reviews. Repeats return the same tasks. The result maps drafts to tasks and lists changes since review. Optional selfReviews link advisory task review IDs.",
       input: PlanTaskInput,
       output: z.record(z.string(), z.unknown()),
       options: { codemode: true, permission: "lz-plan-task" },

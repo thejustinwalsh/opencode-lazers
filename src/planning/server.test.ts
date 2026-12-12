@@ -69,7 +69,8 @@ test("a missing selection leaves decisions to the Architect without calling a mo
   service.start(ask)
   const note = await service.noteFor("s1", "m1")
   expect(note).toContain("decision model not run (no-model)")
-  expect(note).toContain("answer these about the ask yourself")
+  expect(note).not.toContain("answer these about the ask yourself")
+  expect(note).not.toContain("[lz-runbook planning]")
   const row = repository.read((db) =>
     db
       .query<{ status: string; reason: string }, []>(

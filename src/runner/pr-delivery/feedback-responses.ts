@@ -18,8 +18,8 @@ export const feedbackResponses = z
 export type FeedbackResponses = z.infer<typeof feedbackResponses>
 export type ReviewConversation = Pick<
   GithubReviewFacts,
-  "authorLogin" | "reviews" | "threads" | "comments"
-> & { viewerLogin?: string | null }
+  "authorLogin" | "viewerLogin" | "reviews" | "threads" | "comments"
+>
 
 export type FeedbackAcknowledgement = {
   answers: FeedbackResponses

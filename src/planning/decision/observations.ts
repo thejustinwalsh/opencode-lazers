@@ -5,7 +5,7 @@ import type { PlanningAgentId } from "../contract.ts"
  * What the decision model is asked: small judgments about what a piece of text says, never which
  * reviewer would help. Each is one short positive yes/no with `true` and `false` criteria (the
  * criteria move an answer a long way) and one request each. Code decides what the answers mean.
- * The wording is the wording that was measured (`.agents/research/decision-spike.md`, "Second
+ * The original wording was measured (`.agents/research/decision-spike.md`, "Second
  * run"), including the reworded `open_choice` and `wording_only`.
  */
 export type Observation = {
@@ -79,8 +79,8 @@ export const OBSERVATIONS: readonly Observation[] = [
   {
     id: "depends_other",
     question: "The text depends on other work finishing first.",
-    yes: "It says after, once or wait for, or refers to another task or plan that must land first.",
-    no: "It can be done on its own.",
+    yes: "The work needs implemented behavior, an API or an artifact produced by another task.",
+    no: "It can be done independently, even if the tasks share files or have a preferred delivery order.",
     phrase: "depends on other work",
   },
   {

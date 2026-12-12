@@ -1,5 +1,5 @@
 import { PrCheckDecision } from "./pr-delivery/check-decision.ts"
-import { completionContracts, type CompletionTool } from "./task-completion.ts"
+import { TASK_COMPLETION_TOOL, TaskCompletionInput } from "./task-completion.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
@@ -55,14 +55,11 @@ export function registerRunnerTools(
     .join("; ")
   return ctx.tool.transform((editor) => {
     for (const definition of [
-      ...Object.entries(completionContracts).map(([name, schema]) => ({
-        name,
-        schema: name === "lz-complete-architect-task" ? z.union([schema, PrCheckDecision]) : schema,
+      {
+        name: TASK_COMPLETION_TOOL,
+        schema: z.union([TaskCompletionInput, PrCheckDecision]),
         description:
-          (name === "lz-complete-architect-task"
-            ? "For a PR Watch CI failure, record the published fix, request an Auditor, or request a Verifier with actionID, taskID, commit, summary and outcome. "
-            : "") +
-          "Submit the work and required evidence. On commit-bound assignments, name every task-owned changed path in commitPaths even if you already committed it; name workspace-owned dirt in leaveUncommittedPaths. Supply a Conventional Commit commitMessage when selected dirty edits need a candidate commit. The runtime checks committed work against this attempt's assigned base and preserves unrelated dirt. If unrelated commits moved the workspace, keep the candidate and ask the Architect to resolve or replan; do not reset or cherry-pick. Follow the response: address a failed check, supply the requested self-evaluation packet, or revise it. End the turn when the tool instructs you to end.",
+          "Submit the assigned work and evidence, or the requested self-evaluation. For a commit-bound task, list the task's files in commitPaths, other dirty files in leaveUncommittedPaths, and a Conventional Commit commitMessage for selected dirty changes. For an assigned PR Watch check action, submit its actionID, taskID, published commit, summary and outcome. The runtime resolves the assignment and returns the next action.",
         run: (
           input: unknown,
           sessionID: string,
@@ -70,17 +67,8 @@ export function registerRunnerTools(
           assistantID: string,
           signal: AbortSignal,
           callID: string,
-        ) =>
-          runtime.submitTaskResult(
-            name as CompletionTool,
-            input,
-            sessionID,
-            agent,
-            assistantID,
-            signal,
-            callID,
-          ),
-      })),
+        ) => runtime.submitTaskResult(input, sessionID, agent, assistantID, signal, callID),
+      },
       {
         name: "lz-submit-plan",
         description:
@@ -133,7 +121,7 @@ export function registerRunnerTools(
       {
         name: "lz-inspect-plan",
         description:
-          "Inspect plans, read-only. Without a view: all project plans, or one plan by planID, compact: IDs, title/objective, state/version/reason, model, schedule, node states and waiting reasons, attempt/effect/outcome counts, check exit status; no policies, transcripts or check output. full=true adds troubleshooting detail: the latest retained verification per task and the activity, evidence and delivery history, newest `limit` rows (default 200, max 1000) oldest-first; pass `paging.<list>.next` back as activityBefore, evidenceBefore or deliveryBefore for the next older page (null when exhausted). The compact all-plans list returns `limit` plans per page (default 200) in display order: when `paging.plans.more` is true the list is not complete, so pass `paging.plans.next` back as plansAfter until it is false. Without a planID, full=true pages the project's plans in display order: `limit` plans per page (default 25), pass `paging.plans.next` back as plansAfter for the next page (null on the last); the audit and delegated-agent capacity ride on the first page only. Commands, output, paths, private reasons and environment contents are redacted. view='journal' with planID pages the plan's Architect source journal (limit 1-100, default 50; pass nextCursor back): metadata-only session/message references, no message bodies, no proof of transcript completeness or native consumption; a cursor stays valid until that plan's journal changes. view='source-messages' with planID, sourceSessionID and up to 10 journaled messageIDs fetches those original messages with secrets and URLs redacted and metadata, reasoning, tools and attachments omitted. Inspection never acknowledges or advances anything.",
+          "Read current plan, task, check and wait states. Omit planID for a paged project list. full=true adds redacted verification, activity, evidence and delivery history. Use paging.plans.next as plansAfter or paging.<list>.next as its Before cursor. With planID, view=journal returns paged source-message references; view=source-messages reads selected journaled IDs with redaction. Inspection does not acknowledge or advance work.",
         schema: InspectPlanInput,
         run: async (input: unknown, sessionID?: string) => {
           const parsed = InspectPlanInput.parse(input)

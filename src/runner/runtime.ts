@@ -17,7 +17,6 @@ import {
   submissionReply,
   stagedCompletion,
   completionRole,
-  type CompletionTool,
 } from "./task-completion.ts"
 import { finalizeCommit } from "./commit-handoff-finalize.ts"
 import {
@@ -1012,7 +1011,6 @@ export class TaskRuntime {
         this.delegatedAgentCapacity,
         current,
         missingResultReason(
-          policy.completionTool,
           policy.completionFailureLimit ? (pending?.row.route_state ?? "awaiting_work") : undefined,
         ),
         policy.completionFailureLimit ? pending?.input : undefined,
@@ -1021,7 +1019,6 @@ export class TaskRuntime {
   }
 
   async submitTaskResult(
-    tool: CompletionTool,
     input: unknown,
     sessionID: string,
     agent: string,
@@ -1029,12 +1026,7 @@ export class TaskRuntime {
     signal?: AbortSignal,
     nativeCallID = assistantID,
   ) {
-    if (
-      tool === "lz-complete-architect-task" &&
-      input &&
-      typeof input === "object" &&
-      "actionID" in input
-    ) {
+    if (input && typeof input === "object" && "actionID" in input) {
       if (agent !== "architect" || !this.validArchitect(await this.host.session(sessionID)))
         throw new Error("Only the bound Architect can complete a PR check action")
       return completePrCheck(
@@ -1045,13 +1037,14 @@ export class TaskRuntime {
         signal,
       )
     }
-    const result = completionContracts[tool].parse(input)
     const bound = completionAssignment(this.store, sessionID)
     if (!bound)
       throw new Error("This result requires the current assigned agent, task and native turn")
     const policy = JSON.parse(bound.policy)
-    if (policy.agent !== agent || policy.completionTool !== tool)
-      throw new Error("Use the tool registered for the current assigned role")
+    if (policy.agent !== agent || !policy.completionTool)
+      throw new Error("This result requires the current assigned agent, task and native turn")
+    const role = completionRole(agent)
+    const result = completionContracts[role].parse(input)
     const staged = stagedCompletion(bound)
     const commitHandoff = policy.commitHandoff === true
     const workSubmission = "summary" in result
@@ -1406,7 +1399,7 @@ export class TaskRuntime {
       try {
         judgment = this.completionJevJudge
           ? await this.completionJevJudge({
-              role: completionRole(agent).drill,
+              role,
               packet: admitted.packet,
               evidence: { work: admitted.work, checks: admitted.checked },
               previousScore: admitted.previousScore,
@@ -1704,8 +1697,22 @@ export class TaskRuntime {
     )
     const plan = this.store.plan(receipt.planID)
     if (!plan || plan.state !== "draft" || explicitDraft(plan)) return receipt
-    await this.admitPlan(plan, `submit-admit:${plan.id}`)
+    const admission = await this.admitPlan(plan, `submit-admit:${plan.id}`)
     await this.requestTick()
+    if (
+      admission &&
+      typeof admission === "object" &&
+      "status" in admission &&
+      admission.status === "blocked"
+    )
+      return {
+        ...receipt,
+        status: "submitted",
+        admitted: false,
+        ...("reason" in admission && typeof admission.reason === "string"
+          ? { reason: admission.reason }
+          : {}),
+      }
     return { ...receipt, status: "submitted", admitted: true }
   }
 

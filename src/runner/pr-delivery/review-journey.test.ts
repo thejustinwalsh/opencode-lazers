@@ -101,7 +101,6 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     },
   }
   let autoAttempts = 0
-  let holdNotification = true
   const judged: CommentBatch[] = []
   let deferJudgment:
     | {
@@ -143,7 +142,6 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         throw Error("Merge queue unavailable")
       },
       deliverReviewAction: async (action, signal, lease) => {
-        if (action.kind === "mergeReady" && holdNotification) return "retry"
         const result = await deliverReviewAction(
           {
             directory,
@@ -809,6 +807,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         ],
       }),
     )
+    f.sessions.get("owner")!.archived = true
     row = await tick(now + 4 * 60_000)
     await tick(now + 60_000)
     await tick(now + 60_000)
@@ -821,19 +820,28 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       ok: true,
       actions: [{ kind: "mergeReady", targetID, brief: expect.stringContaining("three attempts") }],
     })
-    holdNotification = false
+    const pendingMergeID = actionID()
+    const previousNoticeCount = f.notifications.length
+    await service.stop()
+    repository.close()
+    repository = new TaskRepository(database, directory)
+    service = start(repository)
+    await tick(now + 60_000)
+    expect(actionID()).toBe(pendingMergeID)
+    expect(f.notifications).toHaveLength(previousNoticeCount)
+    expect(
+      new RunnerStore(repository).adoptPlanOwner(f.receipt.planID, "owner", "other-architect"),
+    ).toBe(true)
     await tick(now + 60_000)
     expect(autoAttempts).toBe(3)
-    expect(delivered.at(-1)?.kind).toBe("mergeReady")
-    expect(f.notifications).toEqual(
-      delivered.map((action) =>
-        expect.objectContaining({
-          sessionID: "owner",
-          id: "msg_lazers_review_" + action.id,
-          resume: action.kind !== "humanReviewReady",
-        }),
-      ),
-    )
+    expect(delivered.at(-1)).toMatchObject({ kind: "mergeReady", id: pendingMergeID })
+    expect(f.notifications.slice(previousNoticeCount)).toEqual([
+      expect.objectContaining({
+        sessionID: "other-architect",
+        id: "msg_lazers_review_" + pendingMergeID,
+        resume: true,
+      }),
+    ])
     const beforeMergeActions = delivered.length
     row = await tick()
     expect(delivered).toHaveLength(beforeMergeActions)

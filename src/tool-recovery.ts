@@ -103,7 +103,12 @@ export function refusedToolResult(result: { output?: unknown; content?: unknown 
   const refused = (value: unknown) => {
     const body = record(value)
     if (!body) return false
-    if (typeof body.nextAction === "string" && body.nextAction.trim()) return false
+    if (
+      [body.nextAction, body.next, record(body.next)?.instruction].some(
+        (value) => typeof value === "string" && value.trim(),
+      )
+    )
+      return false
     return (
       [
         "refused",

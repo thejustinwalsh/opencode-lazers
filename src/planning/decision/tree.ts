@@ -10,9 +10,9 @@ export type SizePick = (typeof SIZE_CHOICES)[number]
 
 const SIZE_INSTRUCTIONS = "How large is the work this text asks for?"
 export const SIZE_CRITERIA: Record<SizePick, string> = {
-  "one task": "one small change a single worker can finish",
-  "a few tasks": "a few separate changes that depend on each other",
-  "a large effort": "a large effort that needs several steps planned in order",
+  "one task": "one coherent outcome a single worker can deliver",
+  "a few tasks": "a few distinct deliverable outcomes",
+  "a large effort": "a broad effort with many deliverable outcomes",
 }
 
 /** The one-line "use when" of an agent: the single definition the decider and the note share. */

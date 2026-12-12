@@ -4,6 +4,20 @@ import { PACKAGED_AGENT_INSTRUCTIONS, type PackagedAgentID } from "./packaged-in
 const startMarker = (agentID: string) => `<!-- lazers:packaged-agent:${agentID}:start -->`
 const endMarker = (agentID: string) => `<!-- lazers:packaged-agent:${agentID}:end -->`
 
+/** Only a complete leading role wrapper belongs to the native agent-system part. */
+export function packagedPrefixLength(agentID: PackagedAgentID, text: string): number {
+  for (const id of [agentID, legacyAgentID(agentID)]) {
+    if (!id) continue
+    const start = startMarker(id)
+    if (!text.startsWith(start)) continue
+    const end = endMarker(id)
+    const at = text.indexOf(end, start.length)
+    if (at < 0 || text.slice(start.length, at).includes("<!-- lazers:packaged-agent:")) return 0
+    return at + end.length
+  }
+  return 0
+}
+
 function stripWrapper(agentID: string, system: string): string {
   let result = system
   const start = startMarker(agentID)
