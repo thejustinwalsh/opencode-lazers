@@ -772,7 +772,7 @@ test("isolated rebases exclude reviewed main changes while retaining worker scop
       scopeBase: reviewed,
     })
     // Shared execution still compares against its admitted baseline.
-    await expect(commitArtifact(root, base, only("source.txt"), false, reviewed)).rejects.toThrow(
+    await expect(commitArtifact(root, base, only("source.txt"), false)).rejects.toThrow(
       "Out-of-scope",
     )
     expect((await commitArtifact(root, reviewed, only("source.txt"), true, base)).scopeBase).toBe(
@@ -796,7 +796,7 @@ test("divergent isolated repairs compare against the safe merge of admitted and 
 
     // Shared execution still measures from the admitted base, not isolated review ancestry.
     await expect(
-      commitArtifact(root, base, only("repair/fix.ts"), false, reviewedHead),
+      commitArtifact(root, base, only("repair/fix.ts"), false),
     ).rejects.toThrow("reviewed.txt")
 
     mkdirSync(join(root, "repair"), { recursive: true })
