@@ -80,6 +80,10 @@ export function outcomeText(serialized: string, project?: string, guidance?: Not
       action =
         "Review and merge the accepted combined artifact before starting new work. If it is already in the target branch, record integration against that branch now. Verify native cleanup and continue the queue."
       break
+    case "pr-merged":
+      action =
+        "GitHub confirmed the PR merge. Inspect the landing task with lz-get-task and record the verified integration. When the plan's remaining landings are complete, finish its closeout review and verify native cleanup."
+      break
     case "dispatch-resumed":
     case "dependency-resolved":
       action =

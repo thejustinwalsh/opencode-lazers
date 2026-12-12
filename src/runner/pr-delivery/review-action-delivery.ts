@@ -83,11 +83,15 @@ function notificationText(action: PrReviewAction): string {
   }
   if (action.kind === "checkFailed")
     return `LAZERS: ${prefix}: ${target} (${action.pullRequestURL}) at ${action.head}.\n${action.brief}\nYou own this CI fix. Inspect all failed checks. Fix PR regressions on this branch. If an unrelated failure reproduces on the remote default branch, create a linked task and separate fix PR from that base and enroll it in PR Watch. Keep this PR pending until GitHub shows the fix merged. Update this branch, verify it and publish the correction. Keep the accepted Implementor out of this turn. For a test-only or trivial fix, use your judgment about audit. Request an Auditor for independent review or a Verifier for PR evidence when needed. Finish through lz-complete-architect-task with actionID ${action.id}, taskID ${action.taskID}, commit (the current PR head), summary, and outcome fixed, request-audit, or request-verification. A note to another agent leaves this action open.`
-  return `LAZERS ${prefix}: ${target} (${action.pullRequestURL}) at ${action.head}\nAction ${action.id}\n${action.brief}\nCommand: lz-get-task ${action.taskID}. Inspect the current task and GitHub state before acting.`
+  const next =
+    action.kind === "mergeReady"
+      ? "Read the current delivery with lz-get-task. If the user already authorized this landing, verify the current comparison and complete the merge through the existing controls. Ask only about missing authority or a material decision. If the PR already merged, continue with integration and cleanup."
+      : "Inspect the current task and GitHub state before acting."
+  return `LAZERS ${prefix}: ${target} (${action.pullRequestURL}) at ${action.head}\nAction ${action.id}\n${action.brief}\nCommand: lz-get-task ${action.taskID}. ${next}`
 }
 
 function requiresWake(action: PrReviewAction): boolean {
-  return action.kind !== "humanReviewReady" && action.kind !== "mergeReady"
+  return action.kind !== "humanReviewReady"
 }
 
 function canSubmit(

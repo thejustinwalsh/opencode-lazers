@@ -35,6 +35,7 @@ import {
 
 /** Notices a later outcome does not answer: they stay until they are delivered. */
 const STANDING_STATUSES: ReadonlySet<unknown> = new Set([
+  "pr-merged",
   "architect-handoff",
   "queue-review",
   "retained-verification-failed",
@@ -236,6 +237,8 @@ export class OutcomeDelivery {
     recipient: string,
   ) {
     const { store } = this.runtime
+    if (payload.status === "pr-merged")
+      return plan.state === "integrated" || plan.state === "cancelled"
     if (payload.status === "recovery-bundle" && Array.isArray(payload.items))
       return payload.items.some((item) => {
         if (typeof item.planID !== "string") return false

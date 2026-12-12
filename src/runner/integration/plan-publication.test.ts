@@ -19,7 +19,7 @@ import { git } from "../artifacts.ts"
 import { taskHandoff } from "../task-handoff.ts"
 import { serveTestGitHubRemote } from "./test-github-remote.ts"
 import type { PrDeliveryHost } from "../pr-delivery/host.ts"
-import { installPrDelivery } from "../pr-delivery/store.ts"
+import { installPrDelivery, PrDeliveryStore } from "../pr-delivery/store.ts"
 import { TaskRuntime } from "../runtime.ts"
 import { IntegrationReviewStore } from "../integration-review/store.ts"
 import { releaseTaskPhase } from "../task-phase.ts"
@@ -408,6 +408,14 @@ async function runPublicationScenario(
       now: () => now,
     })
     try {
+      const mergeOutcomes = () =>
+        f.store.read((db) =>
+          db
+            .query<{ session_id: string; resume: number; payload: string }, []>(
+              "SELECT session_id,resume,payload FROM runner_outbox WHERE json_extract(payload,'$.status')='pr-merged'",
+            )
+            .all(),
+        )
       const landing = {
         planID,
         ...(memberOnlyCloseout ? { taskID: f.tasks[0]!.id } : {}),
@@ -447,9 +455,27 @@ async function runPublicationScenario(
       expect(f.store.plan(planID)?.state).toBe("accepted")
       expectNoIntegrationRecorded()
 
+      expect(mergeOutcomes()).toHaveLength(0)
       mergeDestination = "main"
-      const verifiedDelivery = await settlement.reconcileTaskPR(target.target.id)
+      const deliveries = new PrDeliveryStore(f.repository)
+      now = deliveries.read(f.root, target.target.id)!.nextWakeAt!
+      await drive(settlement, 4)
+      const verifiedDelivery = deliveries.read(f.root, target.target.id)!
       expect(verifiedDelivery.state).toBe("merged")
+      await settlement.reconcileTaskPR(target.target.id)
+      expect(mergeOutcomes()).toHaveLength(1)
+      expect(mergeOutcomes()[0]).toMatchObject({ session_id: "owner", resume: 1 })
+      expect(JSON.parse(mergeOutcomes()[0]!.payload)).toMatchObject({
+        taskID: landingTaskID,
+        mergeCommit: mergedCommit,
+        targetBranch: "main",
+      })
+      await drive(settlement, 2)
+      expect(
+        f.notifications.filter(
+          (notice) => notice.resume && notice.text.includes("[lz-notice kind=pr-merged"),
+        ),
+      ).toHaveLength(1)
       if (memberOnlyCloseout) {
         await expect(
           settlement.command(

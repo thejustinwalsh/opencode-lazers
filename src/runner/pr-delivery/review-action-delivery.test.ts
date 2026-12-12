@@ -122,8 +122,20 @@ test("delivers actionable feedback to the exact Architect with a stable native I
 
 test("human readiness is visible without creating a model turn", async () => {
   const fixture = runtime({ planID: "plan-1", sessionID: session.id })
-  await deliverReviewAction(fixture.value, action("mergeReady"), new AbortController().signal)
+  await deliverReviewAction(fixture.value, action("humanReviewReady"), new AbortController().signal)
   expect(fixture.notices[0]?.resume).toBe(false)
+})
+
+test("merge readiness wakes the bound Architect with its existing authorization", async () => {
+  const fixture = runtime({ planID: "plan-1", sessionID: session.id })
+  const ready = action("mergeReady")
+  expect(await deliverReviewAction(fixture.value, ready, new AbortController().signal)).toBe(
+    "delivered",
+  )
+  expect(fixture.notices).toHaveLength(1)
+  expect(fixture.notices[0]).toMatchObject({ sessionID: session.id, resume: true })
+  expect(fixture.notices[0]?.text).toContain(ready.head)
+  expect(fixture.notices[0]?.text).toContain("user already authorized this landing")
 })
 
 test("a waiting human question is not resumed by reviewer feedback", async () => {
@@ -193,7 +205,7 @@ test.each([
   ["plan changed", "feedback", "retry"],
   ["session changed", "feedback", "retry"],
   ["contact paused", "mergeReady", "retry"],
-  ["dispatch paused", "mergeReady", "delivered"],
+  ["dispatch paused", "mergeReady", "retry"],
 ] as const)("%s during native target lookup for %s stays %s", async (change, kind, result) => {
   const lookupStarted = Promise.withResolvers<void>()
   const finishLookup = Promise.withResolvers<void>()

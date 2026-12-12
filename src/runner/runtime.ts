@@ -158,7 +158,7 @@ import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts
 import { cleanRestackWorkspace, verifyRestackedChild } from "./pr-delivery/restack.ts"
 import { PrDeliveryService, type PrDeliveryHost } from "./pr-delivery/service.ts"
 import { completePrCheck, PrCheckDecision, remindPrCheck } from "./pr-delivery/check-decision.ts"
-import { deliverReviewAction } from "./pr-delivery/review-action-delivery.ts"
+import { deliverReviewAction, taskBinding } from "./pr-delivery/review-action-delivery.ts"
 import type { ReplanTaskPRInput } from "./pr-delivery/replan.ts"
 
 // Recheck external/native facts periodically, but don't repeat full safety
@@ -382,6 +382,22 @@ export class TaskRuntime {
         now: this.now,
         onObserved: (before, after) => {
           this.stackWatch?.synchronizePrDeliveryObservation(before, after)
+          if (before.state === "merged" || after.state !== "merged" || after.reason) return
+          const binding = taskBinding(this, after.taskID, after.targetID)
+          const plan = binding && this.store.plan(binding.planID)
+          if (!plan || plan.state === "integrated" || plan.state === "cancelled") return
+          this.journal.outcome(
+            plan.id,
+            {
+              status: "pr-merged",
+              taskID: after.taskID,
+              pullRequestURL: after.pullRequestURL,
+              mergeCommit: after.currentMergeCommit,
+              targetBranch: after.currentBaseBranch,
+            },
+            true,
+          )
+          this.wakeScheduler?.()
         },
         deliverReviewAction: (action, signal, lease) =>
           deliverReviewAction(

@@ -821,7 +821,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         expect.objectContaining({
           sessionID: "owner",
           id: "msg_lazers_review_" + action.id,
-          resume: action.kind !== "humanReviewReady" && action.kind !== "mergeReady",
+          resume: action.kind !== "humanReviewReady",
         }),
       ),
     )
