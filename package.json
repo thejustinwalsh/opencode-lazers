@@ -1,6 +1,6 @@
 {
   "name": "opencode-lazers",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Architect-led task orchestration and live agent panels for OpenCode.",
   "repository": {
     "type": "git",
