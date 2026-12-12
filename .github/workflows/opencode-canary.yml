@@ -4,9 +4,23 @@ name: OpenCode canary
 # OpenCode ships about daily and users cannot pin its version, so this canary
 # moves the @opencode/* dev pins to `latest` on a throwaway checkout, then
 # type-checks, rebuilds the server and Desktop bundles, and runs the native
-# provider journeys (test/native-provider-loop) against the updated host.
+# provider journeys (test/native-provider-loop) and the full test suite
+# against the updated host.
 #
-# Out of scope for v1: a full OpenCode Desktop render test. The GUI coverage
+# A fully cleared pass (every diagnostic green) is turned into repository
+# state by scripts/canary-bump.ts: the dev+peer pins move to the exact
+# cleared version and are pushed to main, and a NEW clearance (cleared
+# version != the pin committed on main) with a non-empty src/ diff since the
+# latest release tag cuts a fully automated patch release — version bump +
+# generator changelog note + tag push + release.yml dispatch with
+# publish=true, observed to completion. A same-version re-pass pushes
+# nothing and releases nothing; a failing pass does neither; test, CI and
+# workflow-only changes never trigger a release. Clearance pushes use
+# GITHUB_TOKEN, so they never trigger website.yml's Pages deploy, and a
+# GITHUB_TOKEN tag push creates no workflow run — the release run is created
+# by the explicit workflow_dispatch instead (GitHub's documented exception).
+#
+# Out of scope: a full OpenCode Desktop render test. The GUI coverage
 # here is the plugin-side contract only — the @opencode/plugin/gui vite build,
 # the bundle load smoke (scripts/verify-gui-bundle.ts) and the type-check of
 # src/gui.tsx — not the Desktop renderer itself.
@@ -29,12 +43,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
-      contents: read
+      contents: write
       issues: write
+      actions: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          # The clearance automation needs the release tags and history for
+          # the latest-tag lookup and the src/ diff since that tag.
+          fetch-depth: 0
       - name: Install pinned Bun
         run: |
           version="$(node -p 'require("./package.json").packageManager.replace(/^bun@/, "")')"
@@ -72,7 +90,7 @@ jobs:
             }
           ' >> "$GITHUB_STEP_SUMMARY"
       # Every diagnostic runs once the update succeeded, so one failing run still
-      # reports the full drift picture (types, bundles and journeys together).
+      # reports the full drift picture (types, bundles, journeys and suite together).
       - name: Type-check against the latest OpenCode
         if: ${{ steps.update.outcome == 'success' && !cancelled() }}
         run: bun check
@@ -91,6 +109,22 @@ jobs:
           git config --global user.name "LAZERS CI"
           git config --global user.email ci@example.invalid
           bun run test ./test/native-provider-loop/native-provider-loop.test.ts
+      # The full suite is the widest net for host drift and gates the clearance
+      # automation below. It mirrors the 'Project tests' job of pr-tests.yml:
+      # the isolated git identity and the website test dependencies that job
+      # installs for the suite. The duplication is an accepted trade-off —
+      # after the bump lands, the next PR's 'Project tests' re-validates the
+      # suite on the new pin.
+      - name: Run the full test suite against the latest OpenCode
+        if: ${{ steps.update.outcome == 'success' && !cancelled() }}
+        env:
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/lazers-test.gitconfig
+        run: |
+          # Retain the fallback when a test isolates HOME; repository-local identity still wins.
+          git config --global user.name "LAZERS CI"
+          git config --global user.email ci@example.invalid
+          (cd website && bun install --frozen-lockfile)
+          bun run test --parallel=4
       - name: Report the canary failure
         if: failure()
         env:
@@ -105,3 +139,28 @@ jobs:
           GH_REPO: ${{ github.repository }}
           CANARY_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: bun scripts/canary-report.ts recovered "${{ steps.update.outputs.version }}"
+      # Clearance automation runs after reporting so a bump or release failure
+      # never files a compatibility-failure issue or blocks recovered-issue
+      # closure. The outcome is computed on every cleared run — dispatched PR
+      # branches included — for dry-run observability; the push and release
+      # happen only on main.
+      - name: Compute the clearance outcome
+        if: ${{ success() }}
+        env:
+          CLEARED_VERSION: ${{ steps.update.outputs.version }}
+        run: |
+          outcome="$(bun scripts/canary-bump.ts plan "$CLEARED_VERSION")"
+          echo "$outcome"
+          {
+            echo "### Clearance outcome"
+            echo '```'
+            echo "$outcome"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Bump the cleared pins and cut the release on main
+        if: ${{ success() && github.ref == 'refs/heads/main' }}
+        env:
+          CLEARED_VERSION: ${{ steps.update.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bun scripts/canary-bump.ts apply "$CLEARED_VERSION"
