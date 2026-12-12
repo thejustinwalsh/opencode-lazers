@@ -555,7 +555,7 @@ export class WorkerPreparation {
         }
         if (policy.commitHandoff && !resumed) {
           completionInstructions +=
-            " Name every task-owned changed path in commitPaths even if you already committed it; name workspace-owned dirt in leaveUncommittedPaths. Supply a Conventional Commit commitMessage when selected dirty edits need a candidate commit. The runtime checks committed work against this attempt's assigned base and preserves unrelated dirt. If unrelated commits moved the workspace, keep the candidate and ask the Architect to resolve or replan; do not reset or cherry-pick."
+            " List task-owned files in commitPaths, including committed files. Use leaveUncommittedPaths for other edits and a Conventional Commit commitMessage for selected dirty files."
         }
         // Prompt admission is intentionally repeated after all prompt construction. Gambits,
         // scope preparation and native placement can yield while cancellation, reassignment or a
