@@ -23,6 +23,7 @@ import { recordCompletionTransition, completionActorID } from "./completion-tran
 import { rebindCommitHandoff, updateCommitHandoff } from "./commit-handoff-store.ts"
 import { type CompletionJevRole } from "./completion-jev.ts"
 import { selfEvaluationPrompt, SelfEvaluationPacket } from "./completion-packet.ts"
+import { planWaitOf } from "./plan-machine.ts"
 
 const text = z.string().trim().min(1)
 const evidence = z.array(text).min(1)
@@ -360,14 +361,18 @@ export async function awaitSubmissionChecks(
   callKey?: CompletionInvocation,
   signal?: AbortSignal,
 ) {
-  while (!stopped()) {
+  while (true) {
+    // A reply committed for this exact tool invocation is authoritative, even if the
+    // worker or plan was stopped after the check finished.
     const replay = callKey && store.read((db) => completionCallReply(db, callKey))
     if (replay) return replay
+    if (stopped()) throw new Error("The runtime stopped while checking the submission")
     const row = store.read((db) =>
       db
         .query<
           {
             assistant_id: string | null
+            call_id: string | null
             state: string
             feedback: string | null
             route_state: RoutedCompletionRow["route_state"] | null
@@ -377,19 +382,28 @@ export async function awaitSubmissionChecks(
             message_id: string
             plan_state: string
             reason: string | null
+            wait_context: string | null
           },
           string[]
         >(
-          `SELECT r.assistant_id,r.state,CASE WHEN r.state='rejected' THEN r.verdict END AS feedback,
+          `SELECT r.assistant_id,r.call_id,r.state,CASE WHEN r.state='rejected' THEN r.verdict END AS feedback,
       r.route_state,r.failure_count,r.failure_limit,
-      a.state AS attempt_state,a.message_id,p.state AS plan_state,p.reason
+      a.state AS attempt_state,a.message_id,p.state AS plan_state,p.reason,p.wait_context
       FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id JOIN runner_plans p ON p.id=a.plan_id
       WHERE r.attempt_id=? AND r.assignment_id=? AND r.input_id=?`,
         )
         .get(attempt.id, attempt.message_id, inputID),
     )
-    if (!row || row.assistant_id !== assistantID || row.message_id !== attempt.message_id)
+    if (!row || row.assistant_id !== assistantID || row.message_id !== attempt.message_id) {
+      const committed = callKey && store.read((db) => completionCallReply(db, callKey))
+      if (committed) return committed
       throw new Error("The submission was superseded")
+    }
+    if (callKey && row.call_id && row.call_id !== callKey.callID) {
+      const committed = store.read((db) => completionCallReply(db, callKey))
+      if (committed) return committed
+      throw new Error("The submission was superseded")
+    }
     const route = row.route_state
       ? {
           route_state: row.route_state,
@@ -397,17 +411,28 @@ export async function awaitSubmissionChecks(
           failure_limit: row.failure_limit,
         }
       : undefined
-    if (row.state === "submitted" || row.state === "complete") {
-      const reply = submissionReply(undefined, route)
-      return reply
+    // Keep terminal row fallbacks for older receipts that predate per-invocation replies.
+    // Re-read first because the exact tool reply can commit after the initial replay read.
+    if (row.state === "submitted" || row.state === "complete" || row.state === "rejected") {
+      const committed = callKey && store.read((db) => completionCallReply(db, callKey))
+      if (committed) return committed
+      return row.state === "rejected"
+        ? submissionReply(JSON.parse(row.feedback!), route)
+        : submissionReply(undefined, route)
     }
-    if (row.state === "rejected") {
-      const reply = submissionReply(JSON.parse(row.feedback!), route)
-      return reply
+    const backgroundWait = planWaitOf(row.wait_context)
+    if (
+      row.plan_state === "blocked" &&
+      backgroundWait?.kind === "worker-background" &&
+      backgroundWait.attemptID === attempt.id &&
+      ["preparing", "running", "verifying"].includes(row.attempt_state)
+    ) {
+      await delay(150, undefined, { signal })
+      continue
     }
     if (
-      !["preparing", "running", "verifying"].includes(row.attempt_state) ||
-      row.plan_state !== "running"
+      row.plan_state !== "running" ||
+      !["preparing", "running", "verifying"].includes(row.attempt_state)
     )
       throw new Error(row.reason ?? "The assignment is no longer running")
     // A different scheduler process can publish the verdict, including after a restart.

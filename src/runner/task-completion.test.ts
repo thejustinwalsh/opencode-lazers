@@ -2,12 +2,120 @@ import { expect, test } from "bun:test"
 import { drive, fixture, runPlan, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
 import {
   completionContracts,
+  awaitSubmissionChecks,
   finishSubmissionChecks,
   observeCompletion,
 } from "./task-completion.ts"
-import { completionCallReply } from "./completion-replay.ts"
+import { completionCallReply, recordCompletionReply } from "./completion-replay.ts"
 
 useRuntimeFixtureCleanup()
+
+test("completion waits on its worker-background hold until this invocation's verdict is recorded", async () => {
+  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  await runPlan(f)
+  await drive(f.runtime, 2)
+  const attempt = f.store.attempts(f.receipt.planID)[0]!
+  const inputID = attempt.message_id
+  const callKey = {
+    operationID: attempt.id,
+    inputID,
+    assistantID: "assistant",
+    callID: "call",
+  }
+  f.store.atomic((db) => {
+    db.query(
+      `INSERT INTO runner_task_results(attempt_id,assignment_id,input_id,state,assistant_id,call_id)
+       VALUES(?,?,?,'checking',?,?)`,
+    ).run(attempt.id, inputID, inputID, callKey.assistantID, callKey.callID)
+    db.query("UPDATE runner_plans SET state='blocked',reason=? WHERE id=?").run(
+      "Worker has background work",
+      f.receipt.planID,
+    )
+    db.query("UPDATE runner_plans SET wait_context=? WHERE id=?").run(
+      JSON.stringify({ kind: "worker-background", attemptID: attempt.id }),
+      f.receipt.planID,
+    )
+  })
+
+  const waiting = awaitSubmissionChecks(
+    f.store,
+    attempt,
+    inputID,
+    callKey.assistantID,
+    () => false,
+    callKey,
+  )
+  const state = await Promise.race([
+    waiting.then((reply) => ({ kind: "reply" as const, reply })),
+    new Promise<{ kind: "pending" }>((resolve) =>
+      setTimeout(() => resolve({ kind: "pending" }), 20),
+    ),
+  ])
+  expect(state).toEqual({ kind: "pending" })
+
+  const exactReply = {
+    status: "failed",
+    feedback: "This invocation's checks failed.",
+    next: "Fix the failure and call this tool again in this turn.",
+  }
+  f.store.atomic((db) => {
+    db.query(
+      "UPDATE runner_task_results SET state='rejected',verdict=? WHERE attempt_id=? AND assignment_id=? AND input_id=?",
+    ).run(JSON.stringify(exactReply.feedback), attempt.id, inputID, inputID)
+    recordCompletionReply(db, callKey, exactReply)
+  })
+  await expect(waiting).resolves.toEqual(exactReply)
+
+  f.store.atomic((db) =>
+    db.query("UPDATE runner_plans SET wait_context=NULL WHERE id=?").run(f.receipt.planID),
+  )
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_task_results SET state='checking',call_id=? WHERE attempt_id=?")
+      .run("another-call", attempt.id),
+  )
+  await expect(
+    awaitSubmissionChecks(f.store, attempt, inputID, callKey.assistantID, () => false, {
+      ...callKey,
+      callID: "another-call",
+    }),
+  ).rejects.toThrow("background")
+
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_task_results SET call_id=? WHERE attempt_id=?")
+      .run("after-cancel", attempt.id),
+  )
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_plans SET state='cancelled',reason=? WHERE id=?")
+      .run("Owner cancelled the plan", f.receipt.planID),
+  )
+  await expect(
+    awaitSubmissionChecks(f.store, attempt, inputID, callKey.assistantID, () => false, {
+      ...callKey,
+      callID: "after-cancel",
+    }),
+  ).rejects.toThrow("Owner cancelled the plan")
+
+  f.store.atomic((db) => {
+    db.query("UPDATE runner_plans SET state='running',reason=NULL WHERE id=?").run(f.receipt.planID)
+    db.query("UPDATE runner_task_results SET call_id=? WHERE attempt_id=?").run(
+      "after-supersession",
+      attempt.id,
+    )
+    db.query("UPDATE runner_attempts SET message_id=? WHERE id=?").run(
+      "replacement-input",
+      attempt.id,
+    )
+  })
+  await expect(
+    awaitSubmissionChecks(f.store, attempt, inputID, callKey.assistantID, () => false, {
+      ...callKey,
+      callID: "after-supersession",
+    }),
+  ).rejects.toThrow("superseded")
+})
 
 test("completion contracts preserve long authored reports and complete evidence", () => {
   const longText = "report detail ".repeat(400)
