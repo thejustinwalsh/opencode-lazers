@@ -425,16 +425,26 @@ function decision(
     (n) => !assigned.has(n) && !facts.checks.some((c) => actor(c.name) === n),
   )
   if (missingJobs.length || missing.length) {
-    const brief =
+    const waiting =
       "Waiting for " +
       [...missingJobs.map((j) => "job " + j), ...missing.map((r) => "reviewer " + r)].join(", ")
-    return now < discoveryEnds + timing.reviewMissingGraceSeconds * 1_000
-      ? {
-          state: "waiting",
-          brief,
-          nextReadAt: discoveryEnds + timing.reviewMissingGraceSeconds * 1_000,
-        }
-      : { state: "reviewSetup", brief, key: brief }
+    const nextReadAt = discoveryEnds + timing.reviewMissingGraceSeconds * 1_000
+    if (now < nextReadAt) return { state: "waiting", brief: waiting, nextReadAt }
+    const staleApps = missing.filter(
+      (name) =>
+        reviewApps.has(name) &&
+        facts.reviews.some(
+          (review) =>
+            review.author &&
+            actor(review.author) === name &&
+            review.commit &&
+            review.commit !== watch.head,
+        ),
+    )
+    const brief = staleApps.length
+      ? `${waiting}. The previous review belongs to an older commit. Verify the current PR head and base, then request a fresh review from ${staleApps.join(", ")} using the app's documented trigger. Wait for its review on the current head.`
+      : waiting
+    return { state: "reviewSetup", brief, key: brief }
   }
   if (facts.threads.some((t) => !t.resolved) || facts.decision === "CHANGES_REQUESTED")
     return {

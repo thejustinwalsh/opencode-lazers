@@ -88,6 +88,42 @@ test("merge readiness requires every gate on the same remote comparison", () => 
             expect(Boolean(queued), label).toBe(ready)
           }
     })
+    const rewritten = head("d")
+    const survivor = {
+      ...row,
+      reviewedHead: rewritten,
+      currentHead: rewritten,
+      currentBaseRevision: head("e"),
+    }
+    const appPolicy = { ...policy, requiredHumanApprovals: 0, reviewApps: ["pullfrog"] }
+    const oldReview = review(4, "pullfrog[bot]", "COMMENTED", revision)
+    repo.atomic((db) => {
+      const stale = factsFor(rewritten, { reviews: [oldReview], checks: [check] })
+      observeReviewWatchIn(db, survivor, stale, appPolicy, now)
+      observeReviewWatchIn(db, survivor, stale, appPolicy, now + 600_000)
+      observeReviewWatchIn(db, survivor, stale, appPolicy, now + 600_001)
+      expect(readReviewWatchIn(db, project, target)).toMatchObject({
+        state: "reviewSetup",
+        head: rewritten,
+        brief: expect.stringContaining("request a fresh review from pullfrog"),
+      })
+      expect(
+        db
+          .query(
+            "SELECT action_json FROM runner_pr_review_actions WHERE target_id=? AND disposition IS NULL AND json_extract(action_json,'$.kind')='reviewSetup' AND json_extract(action_json,'$.head')=?",
+          )
+          .all(target, rewritten),
+      ).toHaveLength(1)
+      const fresh = factsFor(rewritten, {
+        checks: [check],
+        reviews: [oldReview, review(5, "pullfrog[bot]", "COMMENTED", rewritten)],
+      })
+      observeReviewWatchIn(db, survivor, fresh, appPolicy, now + 600_001)
+      expect(readReviewWatchIn(db, project, target)).toMatchObject({
+        state: "mergeReady",
+        head: rewritten,
+      })
+    })
   } finally {
     repo.close()
     rmSync(project, { recursive: true, force: true })
