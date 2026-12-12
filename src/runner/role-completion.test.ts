@@ -151,6 +151,70 @@ test("a completion call may carry the work and its packet together, and the pack
   })
 })
 
+test("a packet the worker submitted with its evidence survives a failed check and is not asked for again", async () => {
+  using db = new Database(":memory:")
+  db.exec(
+    `CREATE TABLE runner_completion_replies(operation_id TEXT,input_id TEXT,assistant_id TEXT,call_id TEXT,reply TEXT,PRIMARY KEY(operation_id,input_id,assistant_id,call_id))`,
+  )
+  const repository = {
+    atomic: <T>(fn: (db: Database) => T) => db.transaction(() => fn(db)).immediate(),
+  }
+  const binding = {
+    operationID: "retained-with-evidence",
+    sessionID: "builder",
+    inputID: "first",
+    role: "gambitBuilder" as const,
+    failureLimit: 5,
+  }
+  openRoleCompletion(db, binding)
+  const packet = {
+    worked: "Confirmed the installed XState version and the guard API used in this project.",
+    wentWrong: "No unresolved lookup.",
+    struggled: "No obstacle.",
+    recommendations: "Keep the source link with the candidate.",
+  }
+  const accept = async () => ({ accepted: true })
+  let checksFail = true
+  const submit = (callID: string, submission: { work?: unknown; selfEvaluation?: unknown }) =>
+    submitRoleCompletion({
+      repository,
+      key: { ...binding, assistantID: "author", callID },
+      sessionID: binding.sessionID,
+      role: binding.role,
+      validate: (work) =>
+        work && !checksFail ? { data: work } : { error: "Inventory evidence missing." },
+      active: () => true,
+      submission,
+      judge: accept,
+    })
+  // The worker follows the instructions: work and packet in one call. The checks fail,
+  // the call goes back with its feedback, and the packet is kept, not dropped.
+  expect(
+    (
+      await submit("with-evidence", {
+        work: { source: "installed xstate" },
+        selfEvaluation: packet,
+      })
+    ).status,
+  ).toBe("failed")
+  expect(readRoleCompletion(db, binding.operationID)).toMatchObject({
+    routeState: "awaiting_work",
+    failureCount: 1,
+    packet,
+  })
+  // The worker fixes the work and does not resubmit the packet: it passes, and the
+  // retained packet goes straight to the judge.
+  checksFail = false
+  expect(
+    (await submit("fixed", { work: { source: "installed xstate", fixed: true } })).status,
+  ).toBe("passed")
+  expect(readRoleCompletion(db, binding.operationID)).toMatchObject({
+    routeState: "passed",
+    failureCount: 1,
+    packet,
+  })
+})
+
 test("the reminder bound is durable, upgrades old rows, and does not spend the Jev budget", async () => {
   using db = new Database(":memory:")
   db.exec(`

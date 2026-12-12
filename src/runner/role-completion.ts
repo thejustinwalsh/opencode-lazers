@@ -289,16 +289,28 @@ async function applyRoleCompletion(input: RoleSubmission) {
       if ("error" in checked) {
         row.feedback = checked.error
         step(row, "CHECK_FAILED")
+        // The worker followed the instructions when it submitted the packet with its
+        // evidence: keep it instead of dropping it. When the work passes, the retained
+        // packet goes to the judge without asking for it again. A packet without work
+        // carries no evidence and is not retained.
+        if (submission.work !== undefined) {
+          const retained = SelfEvaluationPacket.safeParse(submission.selfEvaluation)
+          if (retained.success) row.packet = JSON.stringify(retained.data)
+        }
         return finish()
       }
       row.feedback = null
       row.work = JSON.stringify(checked.data)
       step(row, "CHECK_PASSED")
-      // A packet submitted with the work is consumed only once the checks pass; an absent or
-      // invalid one leaves the checked work stored and asks for the packet again.
-      if (submission.selfEvaluation === undefined) return finish()
+      // A packet submitted with the work is consumed once the checks pass; an absent or
+      // invalid one falls back to a packet retained from an earlier failed call, and only
+      // then leaves the checked work stored and asks for the packet again.
       const combined = SelfEvaluationPacket.safeParse(submission.selfEvaluation)
       if (combined.success) return admitPacket(combined)
+      const retained = row.packet
+        ? SelfEvaluationPacket.safeParse(JSON.parse(row.packet))
+        : undefined
+      if (retained?.success) return admitPacket(retained)
       return finish()
     }
     const parsed = SelfEvaluationPacket.safeParse(submission.selfEvaluation)
