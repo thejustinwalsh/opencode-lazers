@@ -463,6 +463,21 @@ export class OutcomeDelivery {
     const host = this.runtime.host
     let rows = pendingRows
     let carrier = rows.toSorted((a, b) => a.sequence - b.sequence).at(-1)!
+    const failed = (error: unknown) => {
+      this.hold(
+        rows,
+        "OUTCOME_DELIVERY_FAILED",
+        {
+          sessionID,
+          messageID: carrier.message_id,
+          error: errorText(error).slice(0, 300),
+          reason:
+            "Architect wake is pending. Check the bound OpenCode session and its inbox, then reconcile the plan after access is restored.",
+        },
+        fence,
+      )
+      return true
+    }
     let queued: Awaited<ReturnType<NonNullable<typeof host.outcomeInbox>>>
     try {
       queued = host.outcomeInbox ? await host.outcomeInbox(sessionID) : []
@@ -499,13 +514,7 @@ export class OutcomeDelivery {
         if (message && isOwnedOutcomeTranscript(message, carrierOwnership))
           observed = message.metadata
       } catch (error) {
-        this.hold(
-          rows,
-          "OUTCOME_DELIVERY_FAILED",
-          { sessionID, error: errorText(error).slice(0, 300) },
-          fence,
-        )
-        return true
+        return failed(error)
       }
     }
     if (observed) {
@@ -669,26 +678,10 @@ export class OutcomeDelivery {
     } catch (error) {
       // A lost response may still have admitted the notice. If it is queued or already
       // consumed it was delivered; otherwise it stays pending and the next tick retries.
-      try {
-        const seen = await this.outcomeObservation(carrier, sessionID, ownership)
-        if (seen !== "queued" && seen !== "consumed") {
-          this.hold(
-            rows,
-            "OUTCOME_DELIVERY_FAILED",
-            { sessionID, error: errorText(error).slice(0, 300) },
-            fence,
-          )
-          return true
-        }
-      } catch {
-        this.hold(
-          rows,
-          "OUTCOME_DELIVERY_FAILED",
-          { sessionID, error: errorText(error).slice(0, 300) },
-          fence,
-        )
-        return true
-      }
+      const seen = await this.outcomeObservation(carrier, sessionID, ownership).catch(
+        () => undefined,
+      )
+      if (seen !== "queued" && seen !== "consumed") return failed(error)
     }
     // The notice reached the session, so the runbooks it carried count as delivered.
     guidance.commit()

@@ -38,6 +38,7 @@ const selfEvaluationPacket = {
 }
 
 test("only the owning Architect wakes for a settled review across a native restart", async () => {
+  let failingNotice: { sessionID: string; messageID: string; sends: number } | undefined
   const exerciseRestart: Parameters<typeof withNativeServer>[0] = async (
     client,
     fixture,
@@ -446,6 +447,30 @@ test("only the owning Architect wakes for a settled review across a native resta
           (entry) => entry.id === pendingReview.message_id,
         ),
       ).toBe(false)
+      failingNotice = { sessionID: planner.id, messageID: pendingReview.message_id, sends: 0 }
+      await reconcile()
+      offset += 16_000
+      await reconcile()
+      expect(
+        failingNotice.sends,
+        "retries both address the same native notice",
+      ).toBeGreaterThanOrEqual(2)
+      expect(
+        database
+          .query("SELECT state FROM runner_outbox WHERE message_id=?")
+          .get(pendingReview.message_id),
+      ).toEqual({ state: "pending" })
+      expect(
+        database
+          .query(
+            "SELECT json_extract(payload,'$.reason') AS reason FROM runner_transitions WHERE plan_id=? AND event='OUTCOME_DELIVERY_FAILED' AND json_extract(payload,'$.messageID')=?",
+          )
+          .all(plan.id, pendingReview.message_id),
+      ).toEqual([
+        { reason: expect.stringContaining("reconcile the plan after access is restored") },
+      ])
+      expect(architectPrimaryRequests()).toHaveLength(beforeBusyArchitectRequests + 1)
+      failingNotice = undefined
       await reconcile()
       const queuedReview = await waitFor(
         async () =>
@@ -542,5 +567,22 @@ test("only the owning Architect wakes for a settled review across a native resta
       database.close()
     }
   }
-  await withNativeServer(exerciseRestart, undefined, "sample")
+  await withNativeServer(
+    exerciseRestart,
+    async (request) => {
+      const fault = failingNotice
+      if (!fault) return
+      const path = new URL(request.url).pathname
+      if (request.method !== "POST" || !path.endsWith("/synthetic")) return
+      const input = await request.clone().json()
+      if (
+        path !== `/api/session/${fault.sessionID}/synthetic` ||
+        (input.id !== fault.messageID && input.metadata?.lazersMessageID !== fault.messageID)
+      )
+        return
+      fault.sends++
+      return new Response(null, { status: 404 })
+    },
+    "sample",
+  )
 })
