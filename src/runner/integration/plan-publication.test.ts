@@ -462,6 +462,16 @@ async function runPublicationScenario(
       await drive(settlement, 4)
       const verifiedDelivery = deliveries.read(f.root, target.target.id)!
       expect(verifiedDelivery.state).toBe("merged")
+      const readLandingDuty = () =>
+        f.store.read((db) =>
+          taskHandoff(db, {
+            projectDirectory: f.root,
+            taskID: landingTaskID,
+            planID: ownerPlanID ?? planID,
+          }),
+        )?.nextDuty
+      if (settleMergedPlan)
+        expect(readLandingDuty()).toMatchObject({ role: "architect", action: "recordIntegration" })
       await settlement.reconcileTaskPR(target.target.id)
       expect(mergeOutcomes()).toHaveLength(1)
       expect(mergeOutcomes()[0]).toMatchObject({ session_id: "owner", resume: 1 })
@@ -562,6 +572,8 @@ async function runPublicationScenario(
       }
       await drive(settlement, 8)
       expect(f.store.plan(planID)).toMatchObject({ state: "integrated", reason: null })
+      if (settleMergedPlan)
+        expect(readLandingDuty()).toMatchObject({ role: "runtime", action: "delivered" })
       if (ownerPlanID) expect(f.store.plan(ownerPlanID)?.state).toBe("accepted")
     } finally {
       await settlement.stop()

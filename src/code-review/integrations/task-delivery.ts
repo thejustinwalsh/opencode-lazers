@@ -7,7 +7,14 @@ const projection = TaskPrDeliverySchema.strip()
 
 export function readTaskPrDeliveryIn(db: Database, project: string, targetID: string) {
   const delivery = readPrDeliveryIn(db, project, targetID)
-  return delivery
-    ? projection.parse({ ...delivery, review: readReviewWatchIn(db, project, targetID) })
-    : undefined
+  if (!delivery) return
+  const review = readReviewWatchIn(db, project, targetID)
+  if (review?.state !== "mergeReady") return projection.parse({ ...delivery, review })
+  const submitted = db
+    .query(
+      "SELECT 1 FROM runner_pr_review_actions WHERE project_directory=? AND target_id=? AND id=? AND disposition='submitted'",
+    )
+    .get(project, targetID, review.actionID)
+  const mergeSubmitted = review.autoMergeEnabled === true || !!submitted
+  return projection.parse({ ...delivery, review: { ...review, mergeSubmitted } })
 }

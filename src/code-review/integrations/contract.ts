@@ -55,6 +55,7 @@ export const TaskPrDeliverySchema = z.strictObject({
           z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable() }),
         )
         .optional(),
+      mergeSubmitted: z.boolean().optional(),
       unresolvedThreads: z.int().optional(),
       reviewDecision: z.string().nullable().optional(),
     })

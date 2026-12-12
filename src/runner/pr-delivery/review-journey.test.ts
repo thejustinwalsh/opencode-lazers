@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import { fixture, useRuntimeFixtureCleanup } from "../runtime.fixture.ts"
+import { readTaskPrDeliveryIn } from "../../code-review/integrations/task-delivery.ts"
+import { nextDuty } from "../task-handoff-view.ts"
 import { RunnerStore } from "../store.ts"
 import { deliverReviewAction } from "./review-action-delivery.ts"
 import { feedbackResponses, type FeedbackResponses } from "./feedback-responses.ts"
@@ -499,6 +501,13 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     expect(delivered).toHaveLength(2)
 
     expect(delivered.at(-1)?.kind).toBe("humanReviewReady")
+    expect(
+      nextDuty(
+        "available",
+        "architect",
+        repository.read((db) => readTaskPrDeliveryIn(db, directory, targetID)),
+      ),
+    ).toMatchObject({ role: "user", action: "humanReviewReady" })
     await tick(now + 4 * 60_000)
     expect(delivered).toHaveLength(2)
     expect(judged).toHaveLength(0)

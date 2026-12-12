@@ -275,6 +275,14 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
       ? readStackTaskIn(db, project, row.target_id)
       : undefined
   const prDelivery = readTaskPrDeliveryIn(db, project, row.target_id)
+  const landingTaskID =
+    row.landing_task_id ??
+    (prDelivery &&
+      db
+        .query<{ task_id: string }, [string, string]>(
+          "SELECT task_id FROM runner_pr_deliveries WHERE project_directory=? AND target_id=?",
+        )
+        .get(project, row.target_id)?.task_id)
   return {
     ...(stack && { stack }),
     ...(prDelivery && { delivery: prDelivery }),
@@ -290,10 +298,10 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
     branch: row.branch,
     baseBranch: row.base_branch,
     pullRequest: parsed(row.pull_request_json),
-    ...(row.landing_task_id && {
+    ...(landingTaskID && {
       remote: row.remote_name,
       repository: row.repository,
-      landingTaskID: row.landing_task_id,
+      landingTaskID,
       mergePolicy: row.merge_policy,
       stackPolicy: row.stack_policy,
     }),
@@ -498,6 +506,17 @@ export function taskHandoff(
       }
     : undefined
   const target = targetForHandoff(db, input.projectDirectory, input.taskID)
+  const landingDelivery = target?.landingTaskID === input.taskID ? target.delivery : undefined
+  const recordedLanding =
+    landingDelivery?.state === "merged" &&
+    (placement.plan_state === "integrated" ||
+      !!db
+        .query(
+          `SELECT 1 FROM runner_transitions WHERE ${planIs(db, "runner_transitions")}
+         AND ((task_id=? AND event='TASK_INTEGRATION_RECORDED') OR (task_id IS NULL AND event='INTEGRATION_RECORDED'))
+         AND json_extract(payload,'$.targetID')=? AND json_type(payload,'$.mergedDelivery')='object' LIMIT 1`,
+        )
+        .get(assignment.plan_id, input.taskID, target!.id))
   return TaskHandoffSchema.parse({
     binding,
     target,
@@ -522,11 +541,11 @@ export function taskHandoff(
     nextDuty: nextDuty(
       assignment.phase,
       role,
-      placement.state === "accepted" &&
-        target?.landingTaskID === input.taskID &&
-        target.publication?.state === "published"
-        ? target.delivery
+      !["cancelling", "cancelled"].includes(placement.plan_state) &&
+        (placement.state === "accepted" || recordedLanding)
+        ? landingDelivery
         : undefined,
+      recordedLanding,
     ),
   })
 }

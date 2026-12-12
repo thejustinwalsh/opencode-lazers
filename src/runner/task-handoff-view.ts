@@ -5,6 +5,7 @@ export function nextDuty(
   phase: TaskPhase,
   role: string,
   delivery?: NonNullable<TaskHandoff["target"]>["delivery"],
+  closeoutRecorded = false,
 ): TaskHandoff["nextDuty"] {
   if (phase === "available" && delivery) {
     if (delivery.state === "closed" || delivery.state === "reconcile")
@@ -17,15 +18,32 @@ export function nextDuty(
       }
     if (delivery.state === "merged")
       return {
-        role: "runtime",
-        action: "delivered",
-        brief: `GitHub confirmed delivery of PR #${delivery.pullRequestNumber}.`,
+        role: closeoutRecorded ? "runtime" : "architect",
+        action: closeoutRecorded ? "delivered" : "recordIntegration",
+        brief: closeoutRecorded
+          ? `GitHub confirmed delivery of PR #${delivery.pullRequestNumber} and its integration is recorded.`
+          : `GitHub confirmed PR #${delivery.pullRequestNumber} merged. Record its verified landing and finish plan closeout when the remaining landings are complete.`,
       }
     if (delivery.review) {
       const { state, brief } = delivery.review
+      if (state === "mergeReady") {
+        if (delivery.review.mergeSubmitted)
+          return {
+            role: "runtime",
+            action: "observePullRequest",
+            brief:
+              "The merge request was submitted. PR Watch is waiting for GitHub to confirm the landing.",
+          }
+        return {
+          role: "architect",
+          action: state,
+          brief:
+            "Verify the current comparison and act on existing merge authorization, or ask for the missing decision.",
+        }
+      }
       const role = ["feedback", "checkFailed", "reviewSetup"].includes(state)
         ? "architect"
-        : state === "humanReviewReady" || state === "mergeReady"
+        : state === "humanReviewReady"
           ? "user"
           : "runtime"
       return { role, action: state, brief }
