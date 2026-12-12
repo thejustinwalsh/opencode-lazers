@@ -58,6 +58,9 @@ is still awaiting integration. For GitHub delivery, a PR is **Merged** only when
 observes GitHub's merge state. **Open** or **Ready to merge** is not merged. A worker finishing or
 an open PR does not by itself mean the task is integrated.
 
+For troubleshooting GitHub PR delivery, see the
+[PR delivery troubleshooting guide](../reference/pr-delivery-troubleshooting.md).
+
 ## Current limits
 
 The v0.1.0 runtime does not dispatch dedicated investigator or researcher roles. Architect can use normal OpenCode tools for repository work and research.
