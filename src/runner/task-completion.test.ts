@@ -1,120 +1,106 @@
 import { expect, test } from "bun:test"
 import { drive, fixture, runPlan, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
+import { settleVerification } from "../../test/runner/verification-driver.ts"
 import {
   completionContracts,
-  awaitSubmissionChecks,
   finishSubmissionChecks,
   observeCompletion,
 } from "./task-completion.ts"
-import { completionCallReply, recordCompletionReply } from "./completion-replay.ts"
+import { completionCallReply } from "./completion-replay.ts"
 
 useRuntimeFixtureCleanup()
 
-test("completion waits on its worker-background hold until this invocation's verdict is recorded", async () => {
-  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+test("completion tool returns its verdict after a transient same-attempt background hold", async () => {
+  const f = fixture({
+    delayed: true,
+    managedCompletion: true,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
   await runPlan(f)
   await drive(f.runtime, 2)
   const attempt = f.store.attempts(f.receipt.planID)[0]!
   const inputID = attempt.message_id
-  const callKey = {
-    operationID: attempt.id,
-    inputID,
-    assistantID: "assistant",
-    callID: "call",
-  }
+  const assistantID = "assistant"
+  const callID = "call"
   f.store.atomic((db) => {
-    db.query(
-      `INSERT INTO runner_task_results(attempt_id,assignment_id,input_id,state,assistant_id,call_id)
-       VALUES(?,?,?,'checking',?,?)`,
-    ).run(attempt.id, inputID, inputID, callKey.assistantID, callKey.callID)
-    db.query("UPDATE runner_plans SET state='blocked',reason=? WHERE id=?").run(
-      "Worker has background work",
-      f.receipt.planID,
-    )
-    db.query("UPDATE runner_plans SET wait_context=? WHERE id=?").run(
-      JSON.stringify({ kind: "worker-background", attemptID: attempt.id }),
-      f.receipt.planID,
+    db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(
+      JSON.stringify({
+        ...JSON.parse(attempt.policy),
+        agent: "lazers-implementor",
+        completionTool: "lz-complete-implementation",
+        completionFailureLimit: 5,
+        inlineChecks: true,
+      }),
+      attempt.id,
     )
   })
+  f.host.completionInput = async () => ({ inputID, restartInputs: [] })
+  const worker = f.sessions.get(attempt.session_id)!
+  worker.busy = false
+  worker.outcome = "succeeded"
+  worker.turn = { inputID, state: "completed" }
+  worker.runningShells = 1
+  worker.activeChildren = 1
 
-  const waiting = awaitSubmissionChecks(
-    f.store,
-    attempt,
-    inputID,
-    callKey.assistantID,
-    () => false,
-    callKey,
+  await f.runtime.tick()
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("blocked")
+  expect(
+    f.store.latestTransition<{ background: unknown }>(
+      f.receipt.planID,
+      attempt.task_id,
+      "WORKER_BACKGROUND_WAIT",
+    )?.background,
+  ).toMatchObject({ runningShells: 1, activeChildren: 1 })
+
+  const completion = f.runtime.submitTaskResult(
+    "lz-complete-implementation",
+    { summary: "Implemented a", evidence: ["a.txt contains the requested value"] },
+    attempt.session_id,
+    "lazers-implementor",
+    assistantID,
+    undefined,
+    callID,
   )
-  const state = await Promise.race([
-    waiting.then((reply) => ({ kind: "reply" as const, reply })),
-    new Promise<{ kind: "pending" }>((resolve) =>
-      setTimeout(() => resolve({ kind: "pending" }), 20),
-    ),
-  ])
-  expect(state).toEqual({ kind: "pending" })
-
-  const exactReply = {
+  await f.runtime.tick()
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("blocked")
+  await expect(completion).resolves.toMatchObject({
     status: "failed",
-    feedback: "This invocation's checks failed.",
-    next: "Fix the failure and call this tool again in this turn.",
-  }
-  f.store.atomic((db) => {
-    db.query(
-      "UPDATE runner_task_results SET state='rejected',verdict=? WHERE attempt_id=? AND assignment_id=? AND input_id=?",
-    ).run(JSON.stringify(exactReply.feedback), attempt.id, inputID, inputID)
-    recordCompletionReply(db, callKey, exactReply)
+    feedback:
+      "Finish pending background work and resolve outstanding permissions or forms before submitting.",
   })
-  await expect(waiting).resolves.toEqual(exactReply)
+  expect(f.store.attempts(f.receipt.planID)).toHaveLength(1)
+  expect(
+    f.store.read((db) =>
+      db
+        .query<{ state: string; failure_count: number; route_state: string }, [string]>(
+          "SELECT state,failure_count,route_state FROM runner_task_results WHERE attempt_id=?",
+        )
+        .get(attempt.id),
+    ),
+  ).toMatchObject({ state: "rejected", failure_count: 0, route_state: "awaiting_work" })
+  expect(
+    f.store.effects(f.receipt.planID).filter((effect) => effect.kind.startsWith("verify:")),
+  ).toHaveLength(0)
 
-  f.store.atomic((db) =>
-    db.query("UPDATE runner_plans SET wait_context=NULL WHERE id=?").run(f.receipt.planID),
-  )
-  f.store.atomic((db) =>
-    db
-      .query("UPDATE runner_task_results SET state='checking',call_id=? WHERE attempt_id=?")
-      .run("another-call", attempt.id),
-  )
-  await expect(
-    awaitSubmissionChecks(f.store, attempt, inputID, callKey.assistantID, () => false, {
-      ...callKey,
-      callID: "another-call",
-    }),
-  ).rejects.toThrow("background")
+  worker.runningShells = 0
+  worker.activeChildren = 0
+  await settleVerification(f.runtime)
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("running")
 
-  f.store.atomic((db) =>
-    db
-      .query("UPDATE runner_task_results SET call_id=? WHERE attempt_id=?")
-      .run("after-cancel", attempt.id),
+  const cancelledCall = f.runtime.submitTaskResult(
+    "lz-complete-implementation",
+    { summary: "Retry after the transient hold", evidence: ["a.txt remains available"] },
+    attempt.session_id,
+    "lazers-implementor",
+    "assistant-2",
+    undefined,
+    "cancelled-call",
   )
-  f.store.atomic((db) =>
-    db
-      .query("UPDATE runner_plans SET state='cancelled',reason=? WHERE id=?")
-      .run("Owner cancelled the plan", f.receipt.planID),
+  await f.runtime.command(
+    { requestID: "cancel-during-completion-check", planID: f.receipt.planID, action: "cancel" },
+    "owner",
   )
-  await expect(
-    awaitSubmissionChecks(f.store, attempt, inputID, callKey.assistantID, () => false, {
-      ...callKey,
-      callID: "after-cancel",
-    }),
-  ).rejects.toThrow("Owner cancelled the plan")
-
-  f.store.atomic((db) => {
-    db.query("UPDATE runner_plans SET state='running',reason=NULL WHERE id=?").run(f.receipt.planID)
-    db.query("UPDATE runner_task_results SET call_id=? WHERE attempt_id=?").run(
-      "after-supersession",
-      attempt.id,
-    )
-    db.query("UPDATE runner_attempts SET message_id=? WHERE id=?").run(
-      "replacement-input",
-      attempt.id,
-    )
-  })
-  await expect(
-    awaitSubmissionChecks(f.store, attempt, inputID, callKey.assistantID, () => false, {
-      ...callKey,
-      callID: "after-supersession",
-    }),
-  ).rejects.toThrow("superseded")
+  await expect(cancelledCall).rejects.toThrow()
 })
 
 test("completion contracts preserve long authored reports and complete evidence", () => {
