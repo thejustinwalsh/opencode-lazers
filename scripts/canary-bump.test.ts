@@ -11,9 +11,12 @@ import {
   latestReleaseTag,
   nestedOpencodeCopies,
   PEER_PACKAGES,
+  pushReleaseRefs,
   renderPlan,
   rewritePins,
   srcChangesSince,
+  dispatchedWorkflowRunID,
+  workflowDispatchRequest,
 } from "./canary-bump.ts"
 
 const fixtureDirs: Array<string> = []
@@ -287,3 +290,47 @@ test("without any release tag the whole src/ tree counts as changed", () => {
   expect(plan.srcChanged).toEqual(["src/app.ts"])
   expect(plan.release).toBe(true)
 })
+
+test("workflow dispatch uses GitHub's returned run ID for the requested tag", () => {
+  const request = workflowDispatchRequest("v0.3.6", "owner/repo")
+  expect(request.args).toEqual([
+    "api",
+    "-H",
+    "X-GitHub-Api-Version: 2026-03-10",
+    "--method",
+    "POST",
+    "repos/owner/repo/actions/workflows/release.yml/dispatches",
+    "--input",
+    "-",
+  ])
+  expect(JSON.parse(request.input)).toEqual({
+    ref: "main",
+    inputs: { version: "v0.3.6", publish: true },
+  })
+  expect(dispatchedWorkflowRunID('{"workflow_run_id":12345}')).toBe(12345)
+  expect(() => dispatchedWorkflowRunID('{"workflow_run_id":null}')).toThrow("workflow_run_id")
+  expect(() => workflowDispatchRequest("v0.3.6", "owner/repo/extra")).toThrow("OWNER/REPO")
+})
+
+test("release branch and tag publish atomically and an identical retry is safe", () => {
+  const dir = repoFixture()
+  gitFixture(dir, "branch", "-M", "main")
+  const bare = mkdtempSync(join(tmpdir(), "canary-remote-"))
+  fixtureDirs.push(bare)
+  gitFixture(bare, "init", "--bare")
+  tagRepo(dir, "v0.3.6")
+  pushReleaseRefs(dir, bare, "v0.3.6")
+  pushReleaseRefs(dir, bare, "v0.3.6")
+  expect(gitFixture(bare, "rev-parse", "refs/heads/main")).toBe(
+    gitFixture(dir, "rev-parse", "HEAD"),
+  )
+  expect(gitFixture(bare, "rev-parse", "refs/tags/v0.3.6")).toBe(
+    gitFixture(dir, "rev-parse", "refs/tags/v0.3.6"),
+  )
+})
+
+function gitFixture(dir: string, ...args: Array<string>): string {
+  const result = Bun.spawnSync(["git", "-C", dir, ...args], { stderr: "pipe" })
+  if (result.exitCode !== 0) throw Error(result.stderr.toString().trim())
+  return result.stdout.toString().trim()
+}

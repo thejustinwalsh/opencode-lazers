@@ -17,7 +17,7 @@
  *   under the CI identity and pushes to main. On a NEW clearance (cleared
  *   version != the pin committed on main) with a non-empty src/ diff since
  *   the latest release tag it cuts a fully automated patch release: version
- *   bump + generator changelog note + tag, pushes main once, pushes the tag,
+ *   bump + generator changelog note + tag, pushes main and the tag atomically,
  *   dispatches release.yml with publish=true and observes the release run to
  *   completion.
  *
@@ -27,8 +27,8 @@
  * workflow-only changes never trigger a release. A failing pass never gets
  * here (the workflow gates these steps on a fully green job).
  *
- * Push mechanics: the pin-bump and release commits are built locally, main
- * is pushed once, then the tag. A non-fast-forward rejection fails the run
+ * Push mechanics: the pin-bump and release commits are built locally and
+ * published with the tag in one ref update. A non-fast-forward rejection fails the run
  * loudly; the next scheduled run re-derives from fresh main. GITHUB_TOKEN
  * pushes never trigger website.yml's Pages deploy, and a GITHUB_TOKEN tag
  * push creates no workflow run — the release run is created by the explicit
@@ -135,8 +135,23 @@ export function assertInstalledEqualCleared(
 export function git(repoDir: string, args: Array<string>): string {
   const result = Bun.spawnSync(["git", "-C", repoDir, ...args], { stderr: "pipe" })
   if (result.exitCode !== 0)
-    throw Error(`git ${args.join(" ")} failed: ${result.stderr.toString().trim()}`)
+    throw Error(
+      `${redactGitSecret(`git ${args.join(" ")}`)} failed: ` +
+        redactGitSecret(result.stderr.toString().trim()),
+    )
   return result.stdout.toString().trim()
+}
+
+function redactGitSecret(value: string): string {
+  return value.replace(
+    /https:\/\/x-access-token:[^@\s]+@github\.com/gi,
+    "https://x-access-token:[REDACTED]@github.com",
+  )
+}
+
+/** Publishes the release commit and its tag as one retry-safe, non-forced ref update. */
+export function pushReleaseRefs(repoDir: string, remote: string, tag: string): void {
+  git(repoDir, ["push", "--atomic", remote, "HEAD:refs/heads/main", `refs/tags/${tag}`])
 }
 
 /** The newest v* tag reachable from HEAD, or null when the repo has none. */
@@ -246,56 +261,56 @@ function pushUrl(): string {
   return `https://x-access-token:${token}@github.com/${repo}.git`
 }
 
-function gh(args: Array<string>): string {
-  const result = Bun.spawnSync(["gh", ...args], { stderr: "pipe" })
+function gh(args: Array<string>, input?: string): string {
+  const result = Bun.spawnSync(["gh", ...args], {
+    stderr: "pipe",
+    stdin: input === undefined ? undefined : Buffer.from(input),
+  })
   if (result.exitCode !== 0)
     throw Error(`gh ${args.join(" ")} failed: ${result.stderr.toString().trim()}`)
   return result.stdout.toString().trim()
 }
 
-function newestDispatchedRun(): number | null {
-  const listed = gh([
-    "run",
-    "list",
-    "--workflow",
-    "release.yml",
-    "--event",
-    "workflow_dispatch",
-    "--branch",
-    "main",
-    "--limit",
-    "10",
-    "--json",
-    "databaseId",
-  ])
-  const runs = JSON.parse(listed || "[]") as Array<{ databaseId: number }>
-  return runs.length > 0 ? Math.max(...runs.map((entry) => entry.databaseId)) : null
+export function workflowDispatchRequest(
+  tag: string,
+  repository: string,
+): {
+  args: Array<string>
+  input: string
+} {
+  if (!/^[^/]+\/[^/]+$/.test(repository)) throw Error("GH_REPO must be OWNER/REPO")
+  return {
+    args: [
+      "api",
+      "-H",
+      "X-GitHub-Api-Version: 2026-03-10",
+      "--method",
+      "POST",
+      `repos/${repository}/actions/workflows/release.yml/dispatches`,
+      "--input",
+      "-",
+    ],
+    input: JSON.stringify({ ref: "main", inputs: { version: tag, publish: true } }),
+  }
 }
 
-/**
- * Dispatches release.yml for the tag and returns the created run's id.
- * workflow_dispatch always creates a run even with GITHUB_TOKEN.
- */
-async function dispatchRelease(tag: string): Promise<number> {
-  const before = newestDispatchedRun()
-  gh([
-    "workflow",
-    "run",
-    "release.yml",
-    "--ref",
-    "main",
-    "-f",
-    `version=${tag}`,
-    "-F",
-    "publish=true",
-  ])
-  const dispatchDeadline = Date.now() + 120_000
-  while (Date.now() < dispatchDeadline) {
-    const newest = newestDispatchedRun()
-    if (newest !== null && newest > (before ?? 0)) return newest
-    await Bun.sleep(5_000)
-  }
-  throw Error(`Dispatching release.yml for ${tag} did not create a workflow run`)
+export function dispatchedWorkflowRunID(response: string): number {
+  const parsed: unknown = JSON.parse(response)
+  const runID =
+    typeof parsed === "object" && parsed !== null && "workflow_run_id" in parsed
+      ? parsed.workflow_run_id
+      : undefined
+  if (typeof runID !== "number" || !Number.isSafeInteger(runID) || runID <= 0)
+    throw Error("GitHub workflow dispatch response omitted a valid workflow_run_id")
+  return runID
+}
+
+/** GitHub's REST dispatch response identifies this exact run, without run-list races. */
+function dispatchRelease(tag: string): number {
+  const repository = process.env.GH_REPO
+  if (!repository) throw Error("GH_REPO must be set to dispatch release workflows")
+  const request = workflowDispatchRequest(tag, repository)
+  return dispatchedWorkflowRunID(gh(request.args, request.input))
 }
 
 /**
@@ -327,7 +342,7 @@ async function observeReleaseRun(runId: number, tag: string): Promise<void> {
 }
 
 async function dispatchAndObserveRelease(tag: string): Promise<void> {
-  const runId = await dispatchRelease(tag)
+  const runId = dispatchRelease(tag)
   console.log(`Dispatched release.yml for ${tag} (run ${runId})`)
   await observeReleaseRun(runId, tag)
 }
@@ -374,9 +389,8 @@ export async function applyClearance(repoDir: string, clearedVersion: string): P
   )
   git(repoDir, ["add", "package.json", `docs/releases/${plan.nextVersion}.md`])
   git(repoDir, ["commit", "-m", `chore(release): prepare LAZERS ${plan.nextVersion}`])
-  git(repoDir, ["push", pushUrl(), "HEAD:main"])
   git(repoDir, ["tag", "-a", plan.nextTag, "-m", `LAZERS ${plan.nextVersion}`])
-  git(repoDir, ["push", pushUrl(), plan.nextTag])
+  pushReleaseRefs(repoDir, pushUrl(), plan.nextTag)
   await dispatchAndObserveRelease(plan.nextTag)
   console.log(`Cut ${plan.nextTag} from the cleared OpenCode ${clearedVersion} pass`)
 }

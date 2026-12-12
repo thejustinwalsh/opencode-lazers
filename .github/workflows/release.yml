@@ -99,19 +99,21 @@ jobs:
         with:
           name: opencode-lazers
           path: release
-      - name: Reuse an existing published archive
+      - name: Download any existing release archive for comparison
         run: |
           if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' > existing-assets.txt; then
             asset="opencode-lazers-${RELEASE_TAG#v}.tgz"
             if grep -Fxq "$asset" existing-assets.txt; then
-              gh release download "$RELEASE_TAG" --pattern "$asset" --dir release --clobber
+              gh release download "$RELEASE_TAG" --pattern "$asset" --dir release-existing
             fi
           fi
       - name: Publish the tested archive to npm
         run: |
           asset="./release/opencode-lazers-${RELEASE_TAG#v}.tgz"
+          existing="./release-existing/${asset##*/}"
           package="opencode-lazers@${RELEASE_TAG#v}"
           if npm view "$package" dist.integrity --json > published-integrity.json 2>/dev/null; then
+            if test -f "$existing"; then asset="$existing"; fi
             node --input-type=module - "$asset" <<'NODE'
           import { readFileSync } from "node:fs";
           import { createHash } from "node:crypto";
@@ -121,6 +123,10 @@ jobs:
           console.log("The exact release archive is already published");
           NODE
           else
+            if test -f "$existing" && ! cmp -s "$existing" "$asset"; then
+              echo "The GitHub release archive differs from the smoke-tested artifact" >&2
+              exit 1
+            fi
             npm publish "$asset" --access public --tag latest --provenance
           fi
       - name: Publish GitHub release and changelog
