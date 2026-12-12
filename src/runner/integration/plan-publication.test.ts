@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { PublicationStore } from "../publication/store.ts"
 import { githubPublicationHost } from "../publication/production.ts"
 import type { HostCommand } from "../publication/host.ts"
@@ -23,6 +25,90 @@ import { IntegrationReviewStore } from "../integration-review/store.ts"
 import { releaseTaskPhase } from "../task-phase.ts"
 
 useRuntimeFixtureCleanup()
+
+test("independent PR targets can verify overlapping file scopes in parallel", async () => {
+  const f = fixture({
+    independent: true,
+    delayed: true,
+    allowScopeOverlap: true,
+    taskFiles: ["a", "b"].map((name) => ({ name, path: "seed.txt" })),
+    checkCommand: "test -s seed.txt",
+    combinedCheckCommand: "true",
+  })
+  const planID = f.receipt.planID
+  serveTestGitHubRemote(f.root)
+  git(f.root, ["remote", "add", "github", "https://github.com/example/project.git"])
+  for (const [index, task] of f.tasks.entries()) {
+    const branch = `independent-${index}`
+    git(f.root, ["branch", branch, f.base])
+    await f.runtime.command(
+      {
+        requestID: `target-${index}`,
+        planID,
+        action: "integration-target",
+        targetBranch: branch,
+        expectedTargetHead: f.base,
+        targetBaseBranch: "main",
+        targetBaseRevision: f.base,
+        targetTaskIDs: [task.id],
+        targetRemote: "github",
+        landingTaskID: task.id,
+        stackPolicy: "independent",
+        reason: "Deliver this independent change in its own PR.",
+      },
+      "owner",
+    )
+  }
+
+  await runPlan(f)
+  await drive(f.runtime, 4)
+  const attempts = f.store.attempts(planID)
+  expect(attempts).toHaveLength(2)
+  expect(new Set(attempts.map((attempt) => attempt.workspace)).size).toBe(2)
+  const changes = ["first PR\nbaseline", "baseline\nsecond PR"]
+  for (const [index, task] of f.tasks.entries()) {
+    const attempt = attempts.find((row) => row.task_id === task.id)!
+    expect(attempt.base_commit).toBe(f.base)
+    expect(f.sessions.get(attempt.session_id)?.busy).toBe(true)
+    writeFileSync(join(attempt.workspace, "seed.txt"), `${changes[index]}\n`)
+  }
+  for (const attempt of attempts) f.completeWorker(attempt.session_id)
+  await drive(f.runtime, 12)
+  for (const [index, task] of f.tasks.entries()) {
+    const node = f.store.node(planID, task.id)!
+    expect(node.state).toBe("accepted")
+    expect(git(f.root, ["show", `${node.artifact}:seed.txt`])).toBe(changes[index]!)
+  }
+  const targets = new CodeReviewIntegrationTargetStore(f.repository)
+  const publications = new PublicationStore(f.repository)
+  for (const [index, task] of f.tasks.entries()) {
+    const targetBranch = `independent-${index}`
+    const artifact = f.store.node(planID, task.id)!.artifact!
+    git(f.root, ["update-ref", `refs/heads/${targetBranch}`, artifact, f.base])
+    const review = await acceptIntegrationReview(f, { planID, taskID: task.id, targetBranch })
+    const result = await f.runtime.command(
+      {
+        requestID: `land-${index}`,
+        planID,
+        action: "integrated",
+        taskID: task.id,
+        artifact,
+        targetBranch,
+        expectedTargetHead: artifact,
+        reason: "Record this task's separate reviewed result.",
+      },
+      "owner",
+    )
+    expect(result).toMatchObject({ status: "task-integration-recorded" })
+    const target = targets.targetByBranch(targetBranch)!.target
+    expect(publications.read(f.root, target.id)).toMatchObject({
+      targetID: target.id,
+      reviewedCommit: review.finalCommit,
+      state: "queued",
+    })
+  }
+  expect(git(f.root, ["rev-parse", "HEAD"])).toBe(f.base)
+})
 
 function observePublicationState(
   repository: ReturnType<typeof fixture>["repository"],

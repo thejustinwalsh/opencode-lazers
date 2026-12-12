@@ -20,7 +20,15 @@ For example, a team that uses Pullfrog and two human approvals can save this pla
 }
 ```
 
-Before dispatch, ask which unmerged change each task needs. A schema, its API consumer and a UI using that API form a chain. A settings change can run alongside them even if both workers edit the same file. Give workers separate worktrees and each PR its own reviewable outcome. A GitHub stack is linear. If two consumers need the same producer but neither needs the other, record both actual dependencies. To keep their landings independent, one consumer can open against the default branch once the producer lands. To publish both on the same open stack, agree which goes on top and enroll it against that immediate parent. Follow the repo’s branch names and commit only the files or hunks belonging to that layer.
+Before dispatch, ask which unmerged change each task needs and which outcomes need separate PRs.
+
+| Delivery                            | Plan and ownership                                                                                                                                                                                                                                                                                                   |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared checkout, one PR             | Choose `workspaceMode: "shared"` to coalesce work into a single reviewable outcome. Workers take turns in the Architect's checkout. The Architect integrates and verifies the combined result, then controls the standalone PR from that checkout.                                                                   |
+| Isolated worktrees, independent PRs | Enroll a separate target on the remote default branch for each PR before dispatch. Workers can edit the same file concurrently when neither needs the other's unmerged code. Each worktree produces its own reviewed result and PR Watch tracks each landing. Handle any Git conflict when updating the affected PR. |
+| Isolated worktrees, dependent PRs   | Record the reviewed-parent dependency and enroll the child against its immediate parent's branch. The child can use the reviewed parent before it merges. Root the stack on the remote default branch. PR Watch tracks each layer and uses GitHub's stack merge for the selected layers.                             |
+
+A GitHub stack is linear. If two consumers need the same producer but neither needs the other, record both actual dependencies. To keep their landings independent, one consumer can open against the default branch once the producer lands. To publish both on the same open stack, agree which goes on top and enroll it against that immediate parent. Follow the repo’s branch names and commit only the files or hunks belonging to that layer.
 
 ## Enroll a runtime-managed PR
 
