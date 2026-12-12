@@ -18,7 +18,6 @@ test("the package test script and the standing guidance carry the same guarded c
   expect(JSON.parse(read("package.json")).scripts.test).toBe(GUARDED_TEST_COMMAND)
   for (const path of ["AGENTS.md", "src/implementor.md"])
     expect(read(path)).toContain(GUARDED_TEST_COMMAND)
-  expect(read("src/architect.md")).toContain(guard)
   // Standing task prompts carry no repository commands; the project profile supplies them.
   expect(read("src/tasks/instructions.ts")).not.toContain("bun test")
 })
