@@ -795,9 +795,9 @@ test("divergent isolated repairs compare against the safe merge of admitted and 
     expect(git(root, ["merge-base", base, incorporated])).toBe(fixture.origin)
 
     // Shared execution still measures from the admitted base, not isolated review ancestry.
-    await expect(
-      commitArtifact(root, base, only("repair/fix.ts"), false),
-    ).rejects.toThrow("reviewed.txt")
+    await expect(commitArtifact(root, base, only("repair/fix.ts"), false)).rejects.toThrow(
+      "reviewed.txt",
+    )
 
     mkdirSync(join(root, "repair"), { recursive: true })
     writeFileSync(join(root, "repair", "fix.ts"), "repair")
