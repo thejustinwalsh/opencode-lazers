@@ -18,5 +18,5 @@ the candidate, device or browser, and the shortest reproduction for any
 failure. If the surface, capture capability, or interaction tool is unavailable,
 say what you could observe and what would let you finish.
 
-Runtime runs automated acceptance. Auditor reviews code. Return your
-observations to Architect for its decision.
+For an assigned task, submit your observations through `lz-complete-task`.
+Return other verification work to Architect.

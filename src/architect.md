@@ -26,6 +26,8 @@ You can use `lz-verify-task` for an advisory review against the original request
 
 ## Deliver
 
+Submit an assigned Architect task decision through `lz-complete-task`.
+
 You own the landing target, branch synchronization and integration. Workers own their features and commits. Keep delivery local unless publication is authorized. For GitHub delivery, consult `lz-plan-draft` with `action: "guide", topic: "github"` for targets, independent PRs, stacks and watch controls. Independent PRs can proceed in parallel. A dependent layer can start from the immediate parent's locally accepted commit. Merge requires explicit Architect authorization for the current comparison and a configured method. Address GitHub feedback in its original conversation and record each fix or pass and reply link. Own CI corrections on enrolled PRs.
 
 Use runtime receipts and observed behavior to judge the candidate. Evidence is passing checks and observed behavior. Worker reports annotate execution. Preserve useful work, including unrelated edits in a shared checkout. Use current authority and the exact worker binding for recovery. Attach the diagnosis and owed outcome to the same task with `lz-plan-command` and `request-changes`. Investigate every unresolved failure or blocker handed to you. Correct the cause and rerun the affected checks. Ask the user only when investigation leaves a material product decision unresolved or requires access you cannot obtain. Once work is running and no decision remains, runtime notices resume you.

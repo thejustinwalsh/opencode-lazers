@@ -41,18 +41,27 @@ const workResult = z.strictObject({
   stagingPolicy: z.literal("worktree").optional(),
 })
 const packetResult = z.strictObject({ selfEvaluation: SelfEvaluationPacket })
-const result = z.union([workResult, packetResult])
+export const TASK_COMPLETION_TOOL = "lz-complete-task"
+const findings = z
+  .array(text)
+  .describe("Findings from an assigned audit. Use [] for a clean audit.")
+const observations = evidence.describe("Observations from an assigned verification.")
+const decision = text.describe("Decision on an assigned Architect task.")
+export const TaskCompletionInput = z.union([
+  workResult.extend({
+    findings: findings.optional(),
+    observations: observations.optional(),
+    decision: decision.optional(),
+  }),
+  packetResult,
+])
 export const completionContracts = {
-  "lz-complete-implementation": z.union([workResult, packetResult]),
-  "lz-complete-audit": z.union([workResult.extend({ findings: z.array(text) }), packetResult]),
-  "lz-complete-verification": z.union([
-    workResult.extend({ observations: evidence }),
-    packetResult,
-  ]),
-  "lz-complete-architect-task": z.union([workResult.extend({ decision: text }), packetResult]),
-  "lz-complete-task": result,
-}
-export type CompletionTool = keyof typeof completionContracts
+  implementation: z.union([workResult, packetResult]),
+  audit: z.union([workResult.extend({ findings }), packetResult]),
+  verification: z.union([workResult.extend({ observations }), packetResult]),
+  architectTask: z.union([workResult.extend({ decision }), packetResult]),
+  projectAgent: z.union([workResult, packetResult]),
+} satisfies Partial<Record<CompletionJevRole, z.ZodType>>
 
 /** A native restart can supply a replacement input, but it must author its own result. */
 export function assignedSubmissionInput(
@@ -130,19 +139,19 @@ export function submissionReply(
     : { status: "passed" as const, next: "Checks passed. End this turn to hand off the task." }
 }
 
-/** A routed assignment has one end tool and one role-specific Jev question. */
-export function completionRole(agent: string): { tool: CompletionTool; drill: CompletionJevRole } {
+/** The bound agent determines the evidence contract and the Jev question. */
+export function completionRole(agent: string): keyof typeof completionContracts {
   switch (currentAgentID(agent)) {
     case "implementor":
-      return { tool: "lz-complete-implementation", drill: "implementation" }
+      return "implementation"
     case "auditor":
-      return { tool: "lz-complete-audit", drill: "audit" }
+      return "audit"
     case "verifier":
-      return { tool: "lz-complete-verification", drill: "verification" }
+      return "verification"
     case "architect":
-      return { tool: "lz-complete-architect-task", drill: "architectTask" }
+      return "architectTask"
     default:
-      return { tool: "lz-complete-task", drill: "projectAgent" }
+      return "projectAgent"
   }
 }
 
@@ -546,13 +555,13 @@ export function alreadyReminded(store: RunnerStore, attempt: AttemptRow) {
   })
 }
 
-/** A reminder names the next action for the frozen contract on this input. */
-export function missingResultReason(tool: string, stage?: RoutedCompletionRow["route_state"]) {
+/** A reminder names the next action for the current route. */
+export function missingResultReason(stage?: RoutedCompletionRow["route_state"]) {
   if (stage === "awaiting_packet" || stage === "judging")
-    return `Use ${tool} to submit your self-evaluation packet for the checked work. Follow its feedback and end when instructed.`
+    return `Use ${TASK_COMPLETION_TOOL} to submit your self-evaluation packet for the checked work. Follow its feedback and end when instructed.`
   if (stage)
-    return `Submit the work summary and evidence through ${tool}, then follow the tool's next instruction.`
-  return `Submit the missing task result using ${tool}, including selfEvaluation and evidence, then end the turn.`
+    return `Submit the work summary and evidence through ${TASK_COMPLETION_TOOL}, then follow the tool's next instruction.`
+  return `Submit the missing task result using ${TASK_COMPLETION_TOOL}, including selfEvaluation and evidence, then end the turn.`
 }
 
 export function outstandingResult(
@@ -586,6 +595,6 @@ export function requireTaskResult(store: RunnerStore, attempt: AttemptRow) {
     )
   )
     throw new Error(
-      `Resume the task to submit ${tool} and settle its assigned native turn before accepting its work`,
+      `Resume the task to submit ${TASK_COMPLETION_TOOL} and settle its assigned native turn before accepting its work`,
     )
 }

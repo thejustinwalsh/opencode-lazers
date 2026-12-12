@@ -1,5 +1,5 @@
 import { PrCheckDecision } from "./pr-delivery/check-decision.ts"
-import { completionContracts, type CompletionTool } from "./task-completion.ts"
+import { TASK_COMPLETION_TOOL, TaskCompletionInput } from "./task-completion.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
@@ -55,14 +55,11 @@ export function registerRunnerTools(
     .join("; ")
   return ctx.tool.transform((editor) => {
     for (const definition of [
-      ...Object.entries(completionContracts).map(([name, schema]) => ({
-        name,
-        schema: name === "lz-complete-architect-task" ? z.union([schema, PrCheckDecision]) : schema,
+      {
+        name: TASK_COMPLETION_TOOL,
+        schema: z.union([TaskCompletionInput, PrCheckDecision]),
         description:
-          (name === "lz-complete-architect-task"
-            ? "For a PR Watch CI failure, record the published fix, request an Auditor, or request a Verifier with actionID, taskID, commit, summary and outcome. "
-            : "") +
-          "Submit the assigned work and evidence. Commit-bound assignments require commitPaths for all task changes, including committed files, leaveUncommittedPaths for other dirty paths, and a Conventional Commit commitMessage for selected dirty changes. Runtime verifies against the assigned base. Preserve unrelated work and refer branch conflicts to Architect. The response identifies corrections, any required self-evaluation, or completion.",
+          "Submit the assigned work and evidence, or the requested self-evaluation. For a commit-bound task, list the task's files in commitPaths, other dirty files in leaveUncommittedPaths, and a Conventional Commit commitMessage for selected dirty changes. For an assigned PR Watch check action, submit its actionID, taskID, published commit, summary and outcome. The runtime resolves the assignment and returns the next action.",
         run: (
           input: unknown,
           sessionID: string,
@@ -70,17 +67,8 @@ export function registerRunnerTools(
           assistantID: string,
           signal: AbortSignal,
           callID: string,
-        ) =>
-          runtime.submitTaskResult(
-            name as CompletionTool,
-            input,
-            sessionID,
-            agent,
-            assistantID,
-            signal,
-            callID,
-          ),
-      })),
+        ) => runtime.submitTaskResult(input, sessionID, agent, assistantID, signal, callID),
+      },
       {
         name: "lz-submit-plan",
         description:

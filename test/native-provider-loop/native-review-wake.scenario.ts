@@ -100,7 +100,7 @@ test("only the owning Architect wakes for a settled review across a native resta
               name: EXECUTE_TOOL,
               id: "write-audit-evidence",
               input: {
-                code: `await tools[${JSON.stringify(WRITE_TOOL)}]({content:"reviewed"});return await tools["lz-complete-audit"](${JSON.stringify({ summary: implementationResult.summary, evidence: implementationResult.evidence, findings: [], commitMessage: implementationResult.commitMessage, commitPaths: [RECEIPT_PATH], leaveUncommittedPaths: [] })});`,
+                code: `await tools[${JSON.stringify(WRITE_TOOL)}]({content:"reviewed"});return await tools["lz-complete-task"](${JSON.stringify({ summary: implementationResult.summary, evidence: implementationResult.evidence, findings: [], commitMessage: implementationResult.commitMessage, commitPaths: [RECEIPT_PATH], leaveUncommittedPaths: [] })});`,
               },
             }
           if (workerCalls === 2)
@@ -108,7 +108,7 @@ test("only the owning Architect wakes for a settled review across a native resta
               kind: "tool",
               name: EXECUTE_TOOL,
               id: "audit-worker-self-evaluation",
-              input: codeModeCall("lz-complete-audit", {
+              input: codeModeCall("lz-complete-task", {
                 selfEvaluation: selfEvaluationPacket,
               }),
             }

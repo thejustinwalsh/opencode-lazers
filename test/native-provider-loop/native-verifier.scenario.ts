@@ -16,7 +16,7 @@ import {
   waitFor,
 } from "./native-scheduler-support.ts"
 
-const VERIFICATION_TOOL = "lz-complete-verification"
+const VERIFICATION_TOOL = "lz-complete-task"
 const RECEIPT_PATH = "native-loop-receipt.txt"
 const RECEIPT = "verified by the staged native verifier"
 const verifierResult = {
