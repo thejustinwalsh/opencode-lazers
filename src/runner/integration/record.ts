@@ -48,6 +48,7 @@ type IntegrationInput = {
   review?: ReviewLanding
   mergedDelivery?: MergedDeliveryEvidence
   mergedCloseoutReview?: MergedCloseoutReview
+  now?: () => number
 }
 
 function adoptionQualifications(landing: ReviewLanding | undefined) {
@@ -89,16 +90,20 @@ function enqueueTargetPublication(
     throw new Error(
       "An enrolled integration target must name one of its tasks as the landing owner",
     )
-  enqueuePublicationIn(input.db, {
-    projectDirectory: input.store.repository.projectDirectory,
-    taskID: landingTaskID,
-    targetID: target.id,
-    reviewedCommit,
-    remote: target.remote,
-    repository: target.repository,
-    headBranch: target.branch,
-    baseBranch: target.baseBranch,
-  })
+  enqueuePublicationIn(
+    input.db,
+    {
+      projectDirectory: input.store.repository.projectDirectory,
+      taskID: landingTaskID,
+      targetID: target.id,
+      reviewedCommit,
+      remote: target.remote,
+      repository: target.repository,
+      headBranch: target.branch,
+      baseBranch: target.baseBranch,
+    },
+    input.now?.() ?? Date.now(),
+  )
 }
 
 /**
@@ -713,6 +718,7 @@ export function recordIntegration(
   review?: ReviewLanding,
   mergedDelivery?: MergedDeliveryEvidence,
   mergedCloseoutReview?: MergedCloseoutReview,
+  now?: () => number,
 ) {
   const input: IntegrationInput = {
     store,
@@ -729,6 +735,7 @@ export function recordIntegration(
     ...(review ? { review } : {}),
     ...(mergedDelivery ? { mergedDelivery } : {}),
     ...(mergedCloseoutReview ? { mergedCloseoutReview } : {}),
+    ...(now ? { now } : {}),
   }
   return command.taskID ? recordTaskIntegration(input) : recordPlanIntegration(input)
 }

@@ -482,6 +482,7 @@ async function runPublicationScenario(
     targetID: target.target.id,
     state: "queued",
     reviewedCommit: review.finalCommit,
+    nextAttemptAt: now,
   })
 
   now = Date.now()

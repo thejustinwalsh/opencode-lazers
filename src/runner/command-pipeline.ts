@@ -724,6 +724,7 @@ export class CommandPipeline {
       preflight.review,
       preflight.mergedDelivery,
       preflight.mergedCloseoutReview,
+      this.core.now,
     )
   }
 
