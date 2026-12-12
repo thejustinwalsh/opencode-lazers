@@ -19,6 +19,10 @@ Select Architect in OpenCode to start a task. The runtime assigns Implementor, A
 
 LAZERS runs through OpenCode's service and Desktop. It does not need a separate LAZERS service. Local inference is optional.
 
+## Choose how to deliver
+
+Choose between a shared checkout, independent worktrees, and dependent PRs in the [delivery modes guide](docs/reference/delivery-modes.md).
+
 ## For contributors
 
 Read the [contributor contracts](https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/reference/contributor-contracts.md) before changing product behavior. Use [DESIGN.md](https://github.com/thejustinwalsh/opencode-lazers/blob/main/DESIGN.md) for panel design work.
