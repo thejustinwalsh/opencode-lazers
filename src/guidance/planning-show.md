@@ -1,13 +1,5 @@
 ## Showing a stored plan
 
-**Reply** with the breakdown exactly as `lz-plan-draft` returned it, link included. Never rewrite it, summarize it or re-list the tasks by hand: the stored plan is the plan, and the owner clicks the link to read it.
+The returned breakdown and link identify the stored revision. When execution is already authorized and no material decision remains, `lz-plan-task` can task it now. A deferred review or merge decision applies at the stage the owner specified.
 
-**Next.** The owner's reply decides:
-
-- LGTM, or "go ahead": call `lz-plan-review`.
-- A change: revise the drafts and call `lz-plan-draft` with `action: "store"`, the same `planningID` and the `expectedRevision` you edited from.
-- "just task it": call `lz-plan-task`; no review is needed.
-
-**Conflict.** A `conflict` result means a newer revision exists. Read it, merge your change onto it, and store again from that revision.
-
-**Incomplete.** A task marked incomplete lists what is missing in the result's `validation`. It is stored anyway; complete it before the plan is tasked.
+For a requested plan review, show the breakdown and plan link. LGTM can start `lz-plan-review`; “just task it” skips review. Revise with `lz-plan-draft` using the same `planningID` and the revision you edited. If a newer revision exists, reconcile your changes against it. The result's `validation` identifies incomplete drafts to fix before tasking.

@@ -3,7 +3,6 @@ import { PlanningBody, validateBody, type Validation } from "./draft.ts"
 import { planMarkdownLink } from "./links.ts"
 import { decisionNote, renderBreakdown, renderFullPlan } from "./render.ts"
 import { OBSERVATIONS } from "./decision/observations.ts"
-import { AGENT_ORDER, SIZE_CHOICES, useWhen } from "./decision/tree.ts"
 
 const planningID = "0b4e2c1a-0000-4000-8000-000000000001"
 const draft = (draftID: string, objective: string, dependsOn: string[] = []) => ({
@@ -45,7 +44,6 @@ const input = (over = {}) => ({
   ...over,
 })
 const link = "[Full plan](.lazers/plans/70726f6a/0b4e2c1a-0000-4000-8000-000000000001)"
-const reply = 'Reply LGTM to continue, a change to revise, or "just task it" to skip the agents.'
 
 test("the breakdown is the exact terse message", () => {
   expect(renderBreakdown(input())).toBe(
@@ -59,7 +57,6 @@ test("the breakdown is the exact terse message", () => {
       "- D1 Which slicer is the default? (whole / pre-slice / uncertainty)",
       "",
       link,
-      reply,
     ].join("\n"),
   )
   expect(planMarkdownLink(planningID, "proj")).toBe(link)
@@ -77,7 +74,7 @@ test("a review adds one line before the link, and a missing price drops the doll
   const line =
     "Review r3: 5 agents (1 not run) · 7 findings (1 blocker, 4 major) · 3 questions for you · 412,000 tokens · $0.83"
   const text = renderBreakdown(input({ review }))
-  expect(text).toContain(`\n\n${line}\n${link}\n`)
+  expect(text).toContain(`\n\n${line}\n${link}`)
   expect(renderBreakdown(input({ review: { ...review, costUSD: undefined } }))).toContain(
     "412,000 tokens\n",
   )
@@ -86,6 +83,7 @@ test("a review adds one line before the link, and a missing price drops the doll
 test("with no open decisions the section is omitted", () => {
   const text = renderBreakdown(input({ body: make(false) }))
   expect(text).not.toContain("Open decisions")
+  expect(text).not.toContain("Reply LGTM")
   expect(text).toContain(`incomplete\n\n${link}`)
 })
 
@@ -138,7 +136,7 @@ test("a decided note states the observations in plain words and what each agent'
       "[lz-planning decision m=m1] The decision model read the ask piece by piece · open plans: Plan view (in-review)",
       "It says: names existing code: yes 0.91 · leaves a behaviour choice open: unsure 0.52 · changes stored data: no 0.12",
       "Planning agents: comprehension no, grounding yes, readiness Architect decides, critic no, zoom-out no",
-      "Size guess: a few tasks (unreliable, about 40% right; judge it yourself). All five planning agents run on a stored plan; this is context, not routing.",
+      "Size guess: a few tasks (unreliable, about 40% right; judge it yourself). Project review settings determine which reviewers run.",
     ].join("\n"),
   )
   expect(note).not.toContain("answer these")
@@ -150,12 +148,12 @@ test("a one-task guess is stated as a guess, never as a verdict", () => {
   )
 })
 
-test("with the decision model not run the note gives the Architect the same observations as questions", () => {
-  const note = decisionNote(row({ status: "unavailable", reason: "no-window", size: null }))
+test("an unavailable advisory model leaves planning with the Architect", () => {
+  const note = decisionNote(row({ status: "unavailable", reason: "no-window", size: null }), [
+    { title: "Existing plan", state: "drafted" },
+  ])
   expect(note).toContain("decision model not run (no-window)")
-  expect(note).toContain("answer these about the ask yourself")
-  expect(note).toContain("`architectPick`")
-  for (const observation of OBSERVATIONS) expect(note).toContain(`- ${observation.phrase}?`)
-  for (const choice of SIZE_CHOICES) expect(note).toContain(choice)
-  for (const id of AGENT_ORDER) expect(note).toContain(`- ${id}: ${useWhen(id)}`)
+  expect(note).toContain("Existing plan (drafted)")
+  expect(note).not.toContain("state your picks")
+  for (const observation of OBSERVATIONS) expect(note).not.toContain(observation.phrase)
 })

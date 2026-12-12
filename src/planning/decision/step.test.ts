@@ -14,7 +14,7 @@ afterEach(() => {
   while (cleanup.length) cleanup.pop()!()
 })
 
-function fixture(options: { delayMs?: number; available?: boolean; runbook?: boolean } = {}) {
+function fixture(options: { delayMs?: number; available?: boolean; simple?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), "lazers-decision-step-"))
   const repository = new TaskRepository(join(root, "tasks.sqlite"), root)
   cleanup.push(() => {
@@ -37,7 +37,12 @@ function fixture(options: { delayMs?: number; available?: boolean; runbook?: boo
       for (const name of Object.keys(questions))
         answers[name] =
           name === "breadth"
-            ? { type: "score", probabilities: { "0": 0.1, "1": 0.8, "2": 0.1 } }
+            ? {
+                type: "score",
+                probabilities: options.simple
+                  ? { "0": 1, "1": 0, "2": 0 }
+                  : { "0": 0.1, "1": 0.8, "2": 0.1 },
+              }
             : { type: "noul", noul: 0.4 }
       return { answers, inputTokens: 50 }
     },
@@ -52,7 +57,6 @@ function fixture(options: { delayMs?: number; available?: boolean; runbook?: boo
         ? new Promise((r) => setTimeout(r, 5))
         : new Promise((r) => setTimeout(r, ms)),
     constants: options.delayMs ? { deliveryWaitMs: 3_000, budgetMs: 1e9 } : {},
-    runbook: options.runbook ? (first) => (first ? "RUNBOOK TEXT" : "(pointer)") : undefined,
     now: (() => {
       let t = 0
       return () => (t += options.delayMs ? 1_000 : 1)
@@ -104,7 +108,7 @@ test("one stable note is added to the user message, and a second request gets th
   expect(f.store.decision("s1", "m1")?.deliveredText).toBe(note)
 })
 
-test("a slow decider delivers the unavailable note with its self-classify guidance, then records late", async () => {
+test("a slow decider delivers the unavailable note, then records late", async () => {
   const f = fixture({ delayMs: 5_000 })
   start(f)
   const messages = (await f.send([ask("m1", "Add a plan view with a few tasks.")])) as ReturnType<
@@ -147,17 +151,18 @@ test("a notice, a non-architect session and a repeat record at most one decision
   expect(worker[0]!.content).toHaveLength(1)
 })
 
-test("the first decided note of a session carries the runbook and the next one only a pointer", async () => {
-  const f = fixture({ runbook: true })
+test("plan-sized decisions on successive asks remain advisory and leave guides on demand", async () => {
+  const f = fixture()
   start(f, "m1")
   start(f, "m2", "Another ask. With sentences.")
   const [one, two] = (await f.send([
     ask("m1", "Add a plan view with a few tasks."),
     ask("m2", "Another ask. With sentences."),
   ])) as ReturnType<typeof ask>[]
-  expect(one!.content[1]!.text).toContain("RUNBOOK TEXT")
-  expect(two!.content[1]!.text).not.toContain("RUNBOOK TEXT")
-  expect(two!.content[1]!.text).toContain("(pointer)")
+  for (const message of [one, two]) {
+    expect(message!.content[1]!.text).toContain("Size guess: a few tasks")
+    expect(message!.content[1]!.text).not.toContain("[lz-runbook planning]")
+  }
 })
 
 test("with no decision model the note still delivers, and the Architect's own pick can be recorded", async () => {
@@ -167,6 +172,7 @@ test("with no decision model the note still delivers, and the Architect's own pi
     typeof ask
   >[]
   expect(out[0]!.content[1]!.text).toContain("decision model not run (no-window)")
+  expect(out[0]!.content[1]!.text).not.toContain("[lz-runbook planning]")
   const row = f.store.decision("s1", "m1")!
   f.store.setArchitectPick(row.id, { size: "a few tasks", agents: ["grounding"] })
   expect(JSON.parse(f.store.decision("s1", "m1")!.architectJson!)).toEqual({
@@ -176,11 +182,10 @@ test("with no decision model the note still delivers, and the Architect's own pi
   })
 })
 
-test("a runbook is offered for a plan-sized ask and never for a simple one", async () => {
-  const f = fixture({ runbook: true })
-  start(f, "m1")
-  const out = (await f.send([ask("m1", "Add a plan view with a few tasks.")])) as ReturnType<
-    typeof ask
-  >[]
-  expect(out[0]!.content[1]!.text).toContain("RUNBOOK TEXT")
+test("a simple ask receives no drafting runbook", async () => {
+  const f = fixture({ simple: true })
+  start(f, "m1", "Fix the typo.")
+  const out = (await f.send([ask("m1", "Fix the typo.")])) as ReturnType<typeof ask>[]
+  expect(f.store.decision("s1", "m1")?.size).toBe("one task")
+  expect(out[0]!.content[1]!.text).not.toContain("[lz-runbook planning]")
 })

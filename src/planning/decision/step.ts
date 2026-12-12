@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { DEFAULT_CONSTANTS, type DecisionConstants } from "./constants.ts"
 import { decide, type Decider, type DecisionNode, type DecisionOutcome } from "./procedure.ts"
-import { decisionNote, type DecisionDelivery } from "../render.ts"
+import { decisionNote } from "../render.ts"
 import type { DecisionNodeRow, DecisionRow, PlanningStore } from "../store.ts"
 
 /** The marker every outcome notice carries; such a message is not an ask. */
@@ -15,11 +15,6 @@ export type PlanningServiceDeps = {
   now?: () => number
   /** Read at each ask, so a Settings change applies to the next one. */
   constants?: Partial<DecisionConstants> | (() => Partial<DecisionConstants>)
-  /** The planning runbook for the first decided note of a session; its pointer afterwards. */
-  runbook?: (
-    first: boolean,
-    context: { size: string | null; sessionID: string },
-  ) => string | undefined
   wait?: (ms: number) => Promise<void>
 }
 
@@ -223,16 +218,9 @@ export class PlanningDecisions {
         }
         if (row.deliveredText) return row.deliveredText
       }
-      const earlier = store
-        .sessionDecisions(sessionID)
-        .some((other) => other.id !== row!.id && other.deliveredText?.includes(RUNBOOK_MARK))
-      const delivery: DecisionDelivery = {}
-      const runbook = this.deps.runbook?.(!earlier, { size: row.size ?? null, sessionID })
-      if (runbook) delivery.runbook = `${RUNBOOK_MARK}\n${runbook}`
       const text = decisionNote(
         row,
         store.plannings(sessionID, true).map((plan) => ({ title: plan.title, state: plan.state })),
-        delivery,
       )
       store.updateDecision(row.id, { deliveredText: text })
       return text
@@ -241,8 +229,6 @@ export class PlanningDecisions {
     }
   }
 }
-
-const RUNBOOK_MARK = "[lz-runbook planning]"
 
 export function startDecision(
   service: PlanningDecisions,
