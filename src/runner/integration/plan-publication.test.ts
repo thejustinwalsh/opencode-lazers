@@ -166,6 +166,7 @@ async function runPublicationScenario(
 ) {
   let now = Date.now()
   let baseRevision = ""
+  let advancedBase: string | undefined
   let remoteHead: string | undefined
   let pullRequest: Record<string, unknown> | undefined
   let createCount = 0
@@ -186,10 +187,11 @@ async function runPublicationScenario(
     if (executable === "git" && args[0] === "check-ref-format")
       return { code: 0, stdout: "", stderr: "" }
     if (executable === "git" && args[0] === "cat-file") return { code: 0, stdout: "", stderr: "" }
-    if (executable === "git" && args[0] === "merge-base") return { code: 0, stdout: "", stderr: "" }
+    if (executable === "git" && args[0] === "merge-base")
+      return { code: advancedBase && args[2] === advancedBase ? 1 : 0, stdout: "", stderr: "" }
     if (executable === "git" && args[0] === "ls-remote") {
       const branch = args.at(-1)?.replace("refs/heads/", "")
-      const head = branch === "main" ? baseRevision : remoteHead
+      const head = branch === "main" ? (advancedBase ?? baseRevision) : remoteHead
       return { code: 0, stdout: head ? `${head} refs/heads/${branch}` : "", stderr: "" }
     }
     if (executable === "git" && args[0] === "push") {
@@ -403,10 +405,11 @@ async function runPublicationScenario(
         authoritative: true,
       }),
     }
-    const settlement = new TaskRuntime(f.store, f.host, "project", undefined, {
-      prDeliveryHost,
-      now: () => now,
-    })
+    const startSettlement = () =>
+      new TaskRuntime(f.store, f.host, "project", undefined, { prDeliveryHost, now: () => now })
+    let settlement = startSettlement()
+    const replaceArchitect = settleMergedPlan && !memberOnlyCloseout
+    let architect = "owner"
     try {
       const mergeOutcomes = () =>
         f.store.read((db) =>
@@ -456,6 +459,7 @@ async function runPublicationScenario(
       expectNoIntegrationRecorded()
 
       expect(mergeOutcomes()).toHaveLength(0)
+      if (replaceArchitect) f.store.setArchitectContact("paused", "Hold the pending closeout")
       mergeDestination = "main"
       const deliveries = new PrDeliveryStore(f.repository)
       now = deliveries.read(f.root, target.target.id)!.nextWakeAt!
@@ -480,12 +484,24 @@ async function runPublicationScenario(
         mergeCommit: mergedCommit,
         targetBranch: "main",
       })
-      await drive(settlement, 2)
-      expect(
+      const closeoutNotices = () =>
         f.notifications.filter(
           (notice) => notice.resume && notice.text.includes("[lz-notice kind=pr-merged"),
-        ),
-      ).toHaveLength(1)
+        )
+      if (replaceArchitect) {
+        expect(closeoutNotices()).toHaveLength(0)
+        await settlement.stop()
+        f.store.releaseLease(settlement.owner)
+        f.sessions.get("owner")!.archived = true
+        f.store.setArchitectContact("enabled", "")
+        settlement = startSettlement()
+      }
+      await drive(settlement, 4)
+      if (replaceArchitect) {
+        architect = f.store.plan(planID)!.owner
+        expect(architect).not.toBe("owner")
+      }
+      expect(closeoutNotices()).toEqual([expect.objectContaining({ sessionID: architect })])
       if (memberOnlyCloseout) {
         await expect(
           settlement.command(
@@ -501,7 +517,7 @@ async function runPublicationScenario(
       }
       const settled = await settlement.command(
         { ...landing, requestID: "settle-exact-merged-plan" },
-        "owner",
+        architect,
       )
       expect(settled).toMatchObject({
         status: memberOnlyCloseout ? "task-integration-recorded" : "cleanup-requested",
@@ -611,6 +627,39 @@ async function runPublicationScenario(
 
   now = Date.now()
   await f.runtime.stop()
+  const publicationAttempts = taskScoped ? 2 : 1
+  if (taskScoped) {
+    advancedBase = commitChild(f.root, baseRevision, "Advance the target base before publication")
+    const blocked = reopenRuntime(f)
+    const retryScheduled = observePublicationState(
+      blocked.store.repository,
+      f.root,
+      target.target.id,
+      "queued",
+    )
+    try {
+      await blocked.runtime.tick()
+      await retryScheduled.done
+      const handoff = blocked.store.read((db) =>
+        taskHandoff(db, { projectDirectory: f.root, taskID: f.tasks[0]!.id, planID }),
+      )
+      expect(handoff?.target?.publication).toMatchObject({
+        state: "queued",
+        reviewedCommit: review.finalCommit,
+        reason: "Refresh the target base and re-review the combined candidate",
+        nextAttemptAt: now + 1_000,
+      })
+      expect(git(f.root, ["rev-parse", review.finalCommit])).toBe(review.finalCommit)
+      expect(pushCount).toBe(0)
+      expect(createCount).toBe(0)
+    } finally {
+      retryScheduled.unsubscribe()
+      await blocked.runtime.stop()
+    }
+    // The mocked GitHub comparison is valid again before the next scheduled attempt.
+    advancedBase = undefined
+    now += 1_000
+  }
   const reopened = reopenRuntime(f)
   const publicationChanged = observePublicationState(
     reopened.store.repository,
@@ -634,11 +683,11 @@ async function runPublicationScenario(
   expect(createCount).toBe(1)
   expect(queued).toMatchObject({
     state: "queued",
-    attempts: 1,
+    attempts: publicationAttempts,
   })
   await reopened.runtime.stop()
 
-  now += 1_000
+  now = queued!.nextAttemptAt!
   const retry = reopenRuntime(f)
   const published = observePublicationState(
     retry.store.repository,
