@@ -14,6 +14,7 @@ import type {} from "./native-review-wake.scenario.ts"
 import type {} from "./native-restart.scenario.ts"
 import type {} from "./native-scheduler-support.ts"
 import type {} from "./native-scheduler.scenario.ts"
+import type {} from "./native-shared-shell-attribution.scenario.ts"
 import type {} from "./native-server.scenario.ts"
 import type {} from "./native-target-handoff.scenario.ts"
 import type {} from "./native-verifier.scenario.ts"
@@ -24,6 +25,10 @@ const SCENARIOS = [
   ["native embedded provider tool roundtrip", "native-host.scenario.ts"],
   ["public ServerFetch native session transport", "native-server.scenario.ts"],
   ["native scheduler dispatch and retry", "native-scheduler.scenario.ts"],
+  [
+    "shared native worker settles with a foreign shell in its checkout",
+    "native-shared-shell-attribution.scenario.ts",
+  ],
   ["native terminal failure and independent dispatch", "native-provider-failure.scenario.ts"],
   ["native omitted completion recovery", "native-omitted-completion.scenario.ts"],
   ["native restart and interrupted-attempt recovery", "native-restart.scenario.ts"],
