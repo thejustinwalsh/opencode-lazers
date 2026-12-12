@@ -84,6 +84,14 @@ test("structural errors are rejected while long tasks reach the model", async ()
   expect((await reviewer.verify(invalid, "owner", AbortSignal.timeout(1000))).status).toBe(
     "invalid",
   )
+  const overlong = draft()
+  overlong.task.sessionName = "x".repeat(73)
+  const correction = await reviewer.verify(overlong, "owner", AbortSignal.timeout(1000))
+  expect(correction).toMatchObject({
+    status: "invalid",
+    errors: [{ path: "task.sessionName", message: expect.stringContaining("72 characters") }],
+  })
+  expect(JSON.stringify(correction)).not.toContain("split it into tasks")
   const large = draft()
   large.task.context = Array.from({ length: 10 }, () => ({
     reference: "a".repeat(8_000),
