@@ -1599,8 +1599,8 @@ test("explicit Luna Max worker selection preserves the stronger Architect model 
   expect(f.sessions.get("owner")!.model!.id).toBe("subscription")
 })
 
-test("cleanup preserves clean worktrees with commits outside the reviewed integration", async () => {
-  const f = fixture({ commit: true })
+test("cleanup holds independent work until a reviewed local closeout retains its commits", async () => {
+  const f = fixture({ commit: true, independent: true })
   await f.runtime.command({ requestID: "run", planID: f.receipt.planID, action: "run" }, "owner")
   await driveWithTaskSourceLandings(f)
   const artifact = f.store.plan(f.receipt.planID)!.artifact!
@@ -1636,6 +1636,47 @@ test("cleanup preserves clean worktrees with commits outside the reviewed integr
   expect(f.store.plan(f.receipt.planID)!.reason).toContain("unmerged commits")
   expect(git(worktree, ["rev-parse", "HEAD"])).toBe(unmerged)
   expect(await f.host.worktrees()).toContain(worktree)
+
+  const tree = git(f.root, ["rev-parse", "main^{tree}"])
+  const closeout = git(f.root, [
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit-tree",
+    tree,
+    "-p",
+    artifact,
+    "-p",
+    unmerged,
+    "-m",
+    "Retain the worker history with the exact landed tree",
+  ])
+  const targetBranch = "local-closeout"
+  git(f.root, ["switch", "-c", targetBranch, closeout])
+  const review = await acceptIntegrationReview(f, { planID: f.receipt.planID, targetBranch })
+  expect(review.finalCommit).toBe(closeout)
+  const recorded = await f.runtime.command(
+    {
+      requestID: "integrate-closeout",
+      planID: f.receipt.planID,
+      action: "integrated",
+      artifact,
+      targetBranch,
+      integrationReviewID: review.id,
+      reason: "Review the landed tree and retain the worker commit locally before cleanup.",
+    },
+    "owner",
+  )
+  expect(recorded).toMatchObject({ status: "cleanup-requested" })
+  const { runtime, store } = reopenRuntime(f)
+  await drive(runtime, 5)
+  expect(store.plan(f.receipt.planID)).toMatchObject({ state: "integrated", reason: null })
+  expect(await f.host.worktrees()).not.toContain(worktree)
+  expect(git(f.root, ["rev-parse", "main", `${targetBranch}^{tree}`, `${targetBranch}^2`])).toBe(
+    [artifact, tree, unmerged].join("\n"),
+  )
+  expect(git(f.root, ["show", `${unmerged}:unmerged.txt`])).toBe("retain this commit")
 })
 
 test("cleanup preserves a dirty owned worktree even after its accepted commit was merged", async () => {
