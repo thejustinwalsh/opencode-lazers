@@ -371,6 +371,7 @@ test("only the owning Architect wakes for a settled review across a native resta
         return await contact.get({}, { location }).catch(() => undefined)
       }, "restarted plugin registration")
       await reconcile()
+      await setContact("paused")
       expect(wakes()).toEqual([])
       await waitFor(() => auditorCalls === 4 || undefined, "Auditor packet after restart")
       expect(wakes()).toEqual([])
@@ -429,6 +430,22 @@ test("only the owning Architect wakes for a settled review across a native resta
           ).length > beforeBusyArchitectRequests || undefined,
         "busy Architect turn",
       )
+      const pendingReview = await waitFor(
+        () =>
+          database
+            .query<{ message_id: string }, [string, string]>(
+              `SELECT message_id FROM runner_outbox WHERE session_id=? AND state='pending'
+                AND json_extract(payload, '$.status')='integration-review'
+                AND json_extract(payload, '$.reviewID')=? AND json_extract(payload, '$.state')='reported'`,
+            )
+            .get(planner.id, round.id) ?? undefined,
+        "review pending while Architect wakes are paused",
+      )
+      expect(
+        (await client.session.inbox.list({ sessionID: planner.id })).some(
+          (entry) => entry.id === pendingReview.message_id,
+        ),
+      ).toBe(false)
       await reconcile()
       const queuedReview = await waitFor(
         async () =>
@@ -439,6 +456,7 @@ test("only the owning Architect wakes for a settled review across a native resta
           ) || undefined,
         "integration-review notice in the busy Architect inbox",
       )
+      expect(queuedReview.id).toBe(pendingReview.message_id)
       await expect(
         client.session.message.get({ sessionID: planner.id, messageID: queuedReview.id }),
       ).rejects.toMatchObject({ _tag: "MessageNotFoundError" })
