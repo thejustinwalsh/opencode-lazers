@@ -849,14 +849,14 @@ export class PrDeliveryService {
       (reviewer) =>
         !attempted.includes(reviewer) && !appNames.has(reviewer.toLowerCase().replace(/^@/, "")),
     )
-    const reviewed = (observation.review?.reviews ?? [])
-      .filter(
-        (review) =>
-          review.commit === observation.head &&
-          review.author &&
-          ["APPROVED", "COMMENTED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state),
-      )
-      .map((review) => review.author!)
+    const reviews = (observation.review?.reviews ?? []).filter(
+      (review) =>
+        review.commit &&
+        review.author &&
+        ["APPROVED", "COMMENTED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state),
+    )
+    const reviewed = reviews.filter((review) => review.commit === observation.head)
+    const previous = reviews.filter((review) => review.commit !== observation.head)
     if (!observation.draft && !pendingReviewers.length && !watch?.enrollment?.failure) return
     let problem: string | undefined
     let requested: string[] = []
@@ -880,7 +880,8 @@ export class PrDeliveryService {
             draftChecks,
             reviewers: pendingReviewers,
             workflowReviewers: apps,
-            reviewedReviewers: reviewed,
+            reviewedReviewers: reviewed.map((review) => review.author!),
+            previousReviewers: previous.map((review) => review.author!),
           },
         },
         signal,

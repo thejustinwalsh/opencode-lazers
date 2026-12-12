@@ -34,7 +34,7 @@ For a shared Architect-owned PR, select the feature checkout and switch it to th
 
 ## Enroll a runtime-managed PR
 
-Use this enrollment flow for PRs that the runtime publishes from isolated worktrees.
+Use this enrollment flow for PRs that the runtime publishes from isolated worktrees. PR Watch requests configured GitHub reviewers once the reviewed head is ready, including after a new revision. GitHub already tracks active requests, so a new round only requests the reviewers who still need one.
 
 1. Save the plan with `plan.draft: true` and task it to obtain the IDs. For a stacked child, use `workspaceMode: "isolated"`. In a draft, put the parent draft ID in `dependsOn` and `reviewedParent`. In a direct `lz-submit-plan`, mark that dependency edge `reviewedParent: true`. To extend the reviewed top of an earlier plan, set the child’s `reviewedParentTaskID` to that landing task’s UUID.
 2. Before starting the plan, call `lz-plan-command` with `action: "integration-target"` once per PR. Supply the plan ID, `targetTaskIDs`, `landingTaskID`, `targetRemote`, `targetBranch`, `targetBaseBranch`, `targetBaseRevision` and `expectedTargetHead` from the selected comparison. Leave the developer checkout in place.

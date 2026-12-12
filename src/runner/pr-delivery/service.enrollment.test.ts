@@ -9,15 +9,17 @@ import { readReviewWatchIn } from "./review-watch.ts"
 import { PrDeliveryService } from "./service.ts"
 import { installPrDelivery, type PrDeliveryObservation } from "./store.ts"
 import type { PrDeliveryHost } from "./host.ts"
+import { enrollPullRequest } from "./review-enrollment.ts"
+import { factsFor, review } from "./review.fixture.ts"
 
-test("a failed enrollment retries after restart and a confirmed request is sent only once", async () => {
+test("review requests retry after restart and reopen once for the next reviewed head", async () => {
   const directory = mkdtempSync(join(tmpdir(), "lz-review-enrollment-"))
   const database = join(directory, "tasks.sqlite")
   const targetID = crypto.randomUUID()
   const taskID = crypto.randomUUID()
-  const head = "a".repeat(40)
+  let head = "a".repeat(40)
   let now = 100
-  const enrollments: string[][] = []
+  const enrollments: { head: string; reviewer: string }[] = []
   const remote: PrDeliveryObservation = {
     repository: "github.com/acme/demo",
     pullRequestNumber: 21,
@@ -88,7 +90,7 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
     async observePullRequest() {
       return remote
     },
-    async enrollPullRequest(input, _signal) {
+    async enrollPullRequest(input, signal) {
       if (remote.draft) {
         promotionAttempts.push(input.policy.promoteDraft === true)
         if (beforePromotion) {
@@ -105,23 +107,42 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
           failedChecks: [],
         }
       }
-      enrollments.push([...(input.policy.reviewers ?? [])])
-      if (enrollments.length === 1) throw new Error("GitHub unavailable")
-      return {
-        status: "updated",
-        promoted: false,
-        requestedReviewers: [...(input.policy.reviewers ?? [])],
-        missingChecks: [],
-        pendingChecks: [],
-        failedChecks: [],
-      }
+      return enrollPullRequest(
+        input,
+        async (_directory, _executable, args) => {
+          if (args.includes("POST")) {
+            expect(args).toContain(
+              "repos/acme/demo/pulls/21/requested_reviewers" +
+                (remote.review?.reviews.length ? "/rerequest" : ""),
+            )
+            expect(args).toContain("reviewers[]=alice")
+            enrollments.push({ head: remote.head!, reviewer: "alice" })
+            if (enrollments.length === 1)
+              return { code: 1, stdout: "", stderr: "GitHub unavailable" }
+            return { code: 0, stdout: "", stderr: "" }
+          }
+          expect(args).toContain("repos/acme/demo/pulls/21")
+          return {
+            code: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              number: 21,
+              state: "open",
+              draft: false,
+              head: { sha: remote.head },
+              base: { ref: remote.base, sha: remote.baseRevision },
+            }),
+          }
+        },
+        signal,
+      )
     },
   }
   const service = () => new PrDeliveryService({ repository, directory, host, now: () => now })
   try {
     let running = service()
     await running.tick()
-    expect(enrollments).toEqual([["alice"]])
+    expect(enrollments).toEqual([{ head, reviewer: "alice" }])
     await running.stop()
     repository.close()
     repository = new TaskRepository(database, directory)
@@ -130,7 +151,35 @@ test("a failed enrollment retries after restart and a confirmed request is sent 
     await running.tick()
     now += 240_000
     await running.tick()
-    expect(enrollments).toEqual([["alice"], ["alice"]])
+    const firstRound = [
+      { head, reviewer: "alice" },
+      { head, reviewer: "alice" },
+    ]
+    expect(enrollments).toEqual(firstRound)
+
+    const previous = head
+    head = "e".repeat(40)
+    remote.head = head
+    remote.review = factsFor(head, { reviews: [review(1, "Alice", "APPROVED", previous)] })
+    now += 240_000
+    await running.tick()
+    expect(enrollments).toEqual(firstRound)
+
+    const targets = new CodeReviewIntegrationTargetStore(repository)
+    repository.atomic((db) => targets.advanceObservedHeadIn(db, targetID, previous, head, now))
+    now += 240_000
+    await running.tick()
+    expect(enrollments).toEqual([...firstRound, { head, reviewer: "alice" }])
+    expect(repository.read((db) => readReviewWatchIn(db, directory, targetID)?.enrollment)).toEqual(
+      {
+        head,
+        attempted: ["alice"],
+      },
+    )
+    now += 240_000
+    await running.tick()
+    expect(enrollments).toHaveLength(3)
+    remote.review = undefined
     remote.draft = true
     repository.atomic((db) =>
       db
