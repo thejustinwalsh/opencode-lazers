@@ -84,6 +84,7 @@ test("only the owning Architect wakes for a settled review across a native resta
     let auditorCalls = 0
     let workerCalls = 0
     let workerSessionID: string | undefined
+    let busyArchitectReply: Promise<ScriptedReply> | undefined
     const realNow = Date.now
     let offset = 0
     Date.now = () => realNow() + offset
@@ -133,6 +134,7 @@ test("only the owning Architect wakes for a settled review across a native resta
             )
           return finished
         }
+        if (request.sessionID === planner.id && busyArchitectReply) return busyArchitectReply
         return prompts.get(request.sessionID)?.shift()?.() ?? finished
       })
       prompts.set(planner.id, [
@@ -404,9 +406,75 @@ test("only the owning Architect wakes for a settled review across a native resta
         database.query("SELECT state FROM runner_outbox WHERE id='legacy-health'").get(),
       ).toEqual({ state: "superseded" })
       await client.experimental.session.wait({ sessionID: round.session_id })
+      const architectPrimaryRequests = () =>
+        fixture.provider.requests.filter(
+          (request) =>
+            request.sessionID === planner.id &&
+            request.agent === "architect" &&
+            request.kind === "primary",
+        )
+      const beforeBusyArchitectRequests = architectPrimaryRequests().length
+      const busyReply = fixture.provider.deferReply()
+      busyArchitectReply = busyReply.promise
+      const busyTurn = client.session
+        .prompt({
+          sessionID: planner.id,
+          text: "Keep this Architect turn active while the review notice is delivered.",
+        })
+        .catch(() => undefined)
+      await waitFor(
+        () =>
+          fixture.provider.modelRequests.filter(
+            (request) => request.sessionID === planner.id && request.kind === "primary",
+          ).length > beforeBusyArchitectRequests || undefined,
+        "busy Architect turn",
+      )
       await reconcile()
-      await waitFor(() => wakes().length || undefined, "bound Architect decision")
+      const queuedReview = await waitFor(
+        async () =>
+          (await client.session.inbox.list({ sessionID: planner.id })).find(
+            (entry) =>
+              entry.type === "synthetic" &&
+              entry.payload.metadata?.lazersStatus === "integration-review",
+          ) || undefined,
+        "integration-review notice in the busy Architect inbox",
+      )
+      await expect(
+        client.session.message.get({ sessionID: planner.id, messageID: queuedReview.id }),
+      ).rejects.toMatchObject({ _tag: "MessageNotFoundError" })
+      expect(architectPrimaryRequests()).toHaveLength(beforeBusyArchitectRequests + 1)
+      await client.session.interrupt({ sessionID: planner.id })
+      busyReply.settle(finished)
+      await busyTurn
+      busyArchitectReply = undefined
       await client.experimental.session.wait({ sessionID: planner.id })
+      expect(
+        await client.session.inbox
+          .list({ sessionID: planner.id })
+          .then((entries) => entries.find((entry) => entry.id === queuedReview.id)),
+      ).toMatchObject({ id: queuedReview.id })
+      expect(
+        await contact.resume({ sessionID: planner.id, messageID: "msg_not_owned" }, { location }),
+      ).toEqual({ resumed: false })
+      expect(
+        await contact.resume({ sessionID: bound.id, messageID: queuedReview.id }, { location }),
+      ).toEqual({ resumed: false })
+      expect(
+        await contact.resume({ sessionID: planner.id, messageID: queuedReview.id }, { location }),
+      ).toEqual({ resumed: true })
+      await waitFor(
+        () =>
+          architectPrimaryRequests().length === beforeBusyArchitectRequests + 2 ? true : undefined,
+        "bound Architect decision",
+      )
+      expect(architectPrimaryRequests()).toHaveLength(beforeBusyArchitectRequests + 2)
+      await client.experimental.session.wait({ sessionID: planner.id })
+      expect(
+        await client.session.message.get({ sessionID: planner.id, messageID: queuedReview.id }),
+      ).toMatchObject({ id: queuedReview.id, type: "synthetic" })
+      expect(
+        await contact.resume({ sessionID: planner.id, messageID: queuedReview.id }, { location }),
+      ).toEqual({ resumed: false })
       await reconcile()
       expect([...new Set(wakes())]).toEqual([planner.id])
       expect(wakes()).not.toContain(bound.id)

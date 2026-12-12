@@ -16,6 +16,8 @@ const Setting = z.strictObject({
  * Operator control for project-wide Architect contact.
  * Call: `client.rpc(ArchitectContact).set({ state: "paused", reason }, { location: { directory } })`
  * and `.get({}, { location: { directory } })`.
+ * `.resume({ sessionID, messageID }, { location: { directory } })` rearms an existing owned
+ * inbox notice after an interruption, using the same native input ID.
  */
 export const ArchitectContact = Rpc.define({
   id: "lz.architect-contact",
@@ -26,6 +28,10 @@ export const ArchitectContact = Rpc.define({
       input: z.strictObject({ state: State, reason: z.string().optional() }),
       output: Setting,
     },
+    resume: {
+      input: z.strictObject({ sessionID: z.string().min(1), messageID: z.string().min(1) }),
+      output: z.strictObject({ resumed: z.boolean() }),
+    },
   },
 })
 
@@ -33,6 +39,7 @@ export function registerArchitectContact(
   ctx: Plugin.Context,
   store: RunnerStore,
   wake: () => void,
+  resumeOutcome: (sessionID: string, messageID: string) => Promise<boolean>,
 ) {
   return timedRpc(ctx.rpc).register(ArchitectContact, {
     get: () => Effect.sync(() => store.architectContact()),
@@ -43,5 +50,9 @@ export function registerArchitectContact(
         if (input.state === "enabled") wake()
         return setting
       }),
+    resume: (input) =>
+      Effect.promise(async () => ({
+        resumed: await resumeOutcome(input.sessionID, input.messageID),
+      })),
   })
 }

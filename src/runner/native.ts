@@ -1620,6 +1620,35 @@ export function nativeHost(
       const entries = await runNative(client, () => client.session.inbox.list({ sessionID }))
       return entries.map(inboxEntry)
     },
+    async resumeOutcome(ownership, stillAllowed) {
+      const sessionID = Session.ID.make(ownership.lazersSessionID)
+      if (
+        !sameProject(ownership.lazersProjectID, ctx.location.project.id) ||
+        ownership.lazersProjectDirectory !== repository.projectDirectory
+      )
+        return false
+      const client = await connectedClient()
+      const target = await runNative(client, () => assertArchitectTarget(ctx, client, sessionID))
+      if (target.revert) return false
+      const inbox = await runNative(client, () => client.session.inbox.list({ sessionID }))
+      const entry = inbox.find((candidate) => candidate.id === ownership.lazersMessageID)
+      if (entry?.type !== "synthetic" || !isOwnedQueuedOutcome(inboxEntry(entry), ownership))
+        return false
+      const active = await runNative(client, () => client.session.active())
+      if (Object.hasOwn(active, sessionID) || !stillAllowed()) return false
+      await runNative(client, () =>
+        client.session.synthetic({
+          sessionID,
+          id: entry.id,
+          text: entry.payload.text,
+          description: entry.payload.description,
+          metadata: entry.payload.metadata,
+          delivery: "queue",
+          resume: true,
+        }),
+      )
+      return true
+    },
     async architectInputPage(sessionID, cursor, known): Promise<ArchitectInputPage> {
       const client = await connectedClient()
       const target = await runNative(client, () => assertArchitectTarget(ctx, client, sessionID))

@@ -518,7 +518,12 @@ export default Plugin.define({
           }),
         )
       yield* sectionEffect("setup:ArchitectContact", () =>
-        registerArchitectContact(ctx, runtime.store, () => core.wake()).pipe(Effect.orDie),
+        registerArchitectContact(
+          ctx,
+          runtime.store,
+          () => core.wake(),
+          (sessionID, messageID) => runtime.resumeArchitectOutcome(sessionID, messageID),
+        ).pipe(Effect.orDie),
       )
       yield* sectionEffect("setup:SessionBindings", () =>
         registerSessionBindings(ctx, runtime.store).pipe(Effect.orDie),

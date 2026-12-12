@@ -950,6 +950,10 @@ export class TaskRuntime {
       renewalEvent: (...args) => this.renewal.renewalEvent(...args),
     })
   }
+  resumeArchitectOutcome(sessionID: string, messageID: string) {
+    return this.outcomeDelivery.resumeQueuedOutcome(sessionID, messageID)
+  }
+
   async checkIdleSubmission(sessionID: string) {
     const bound = completionAssignment(this.store, sessionID)
     if (!bound)

@@ -192,6 +192,8 @@ export interface RunnerHost {
   earlierAssistantText?(sessionID: string, skip: number): Promise<string | undefined>
   /** Public native inbox snapshot; the adapter verifies it belongs to this process. */
   outcomeInbox?(sessionID: string): Promise<OutcomeInboxEntry[]>
+  /** Rearm one already-queued, owned native outcome with its original input ID. */
+  resumeOutcome?(ownership: OutcomeOwnership, stillAllowed: () => boolean): Promise<boolean>
   /** One ordered page of original Architect inputs plus the current native inbox. */
   architectInputPage?(
     sessionID: string,

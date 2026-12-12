@@ -112,6 +112,29 @@ export class OutcomeDelivery {
     return ownership
   }
 
+  /** An operator can rearm a queued notice after OpenCode stops its Architect turn. */
+  async resumeQueuedOutcome(sessionID: string, messageID: string): Promise<boolean> {
+    const { store, host } = this.runtime
+    const current = () => {
+      if (store.architectContactPaused()) return
+      const row = store.outboxRowByMessage(sessionID, messageID)
+      if (!row || row.state !== "delivered" || !row.resume) return
+      const plan = store.plan(row.plan_id)
+      const ownership = this.ownership(row)
+      if (!plan || !ownership) return
+      const payload = JSON.parse(row.payload)
+      if (this.obsoleteReviewReminder(plan, payload, sessionID)) return
+      if (payload.status === "integration-review") {
+        if (!boundReviewDecision(store, row, sessionID)) return
+      } else if (plan.owner !== sessionID) return
+      return ownership
+    }
+    const ownership = current()
+    return ownership && host.resumeOutcome
+      ? host.resumeOutcome(ownership, () => current()?.lazersOutboxID === ownership.lazersOutboxID)
+      : false
+  }
+
   private createOwnership(message: OutboxRow, sessionID: string): OutcomeOwnership {
     const payload = JSON.parse(message.payload) as { status?: unknown; version?: unknown }
     return {
