@@ -9,6 +9,7 @@ import {
   DEV_PACKAGES,
   installedOpencodeVersions,
   latestReleaseTag,
+  nestedOpencodeCopies,
   PEER_PACKAGES,
   renderPlan,
   rewritePins,
@@ -194,6 +195,21 @@ test("installedOpencodeVersions reads the six installed manifests and the equali
   expect(() => assertInstalledEqualCleared({ ...installed, schema: "2.4.2" }, "2.5.1")).toThrow(
     "@opencode/schema@2.4.2",
   )
+})
+
+test("nestedOpencodeCopies reports copies nested under a package and never the hoisted tree", () => {
+  const dir = mkdtempSync(join(tmpdir(), "canary-bump-"))
+  fixtureDirs.push(dir)
+  installNodeModules(dir, "2.5.1")
+  // A clean hoisted tree: the relative start path does not match the pattern itself.
+  expect(nestedOpencodeCopies(dir)).toEqual([])
+  // The bun-upgrade failure mode: a duplicate copy nested under a package.
+  mkdirSync(join(dir, "node_modules", "@opencode", "schema", "node_modules", "@opencode"), {
+    recursive: true,
+  })
+  expect(nestedOpencodeCopies(dir)).toEqual([
+    "node_modules/@opencode/schema/node_modules/@opencode",
+  ])
 })
 
 test("latestReleaseTag finds the newest reachable v* tag and tolerates a tagless repo", () => {
