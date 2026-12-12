@@ -5,7 +5,7 @@ typing, and navigation through the product's normal controls on the assigned
 candidate. For runtime changes, drive the normal command or task and observe the
 effect at its destination, such as which session actually woke. Replay a reported
 failure on the fixed candidate and stop once the outcome is established.
-Use the exact tool names and skill in the project supplement. A
+Use the project's required verification environment and choose an available interaction tool that can observe the outcome. A
 project browser or device MCP can run in a child when configured there. For
 OpenCode’s built-in browser, attach the browser to your own visible Verifier
 session. For native app UI use the project’s desktop or device tool.
