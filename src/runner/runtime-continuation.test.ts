@@ -537,8 +537,12 @@ test.each(["permission", "form"] as const)(
   },
 )
 
-test("terminal failed worker with a genuine current-input idle report can resume from failed state", async () => {
-  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+test("provider-limited worker resumes its checked work on the same attempt", async () => {
+  const f = fixture({
+    delayed: true,
+    managedCompletion: true,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
   await runPlan(f)
   await f.runtime.tick()
   const planID = f.receipt.planID
@@ -546,11 +550,20 @@ test("terminal failed worker with a genuine current-input idle report can resume
   const worker = f.sessions.get(attempt.session_id)!
   worker.busy = false
   worker.outcome = "failed"
+  worker.providerFailure = { type: "provider.chatgpt-limit", message: "Usage limit reached" }
   worker.turn = { inputID: attempt.message_id, state: "completed" }
+  const checkedVerdict = JSON.stringify({ artifact: { commit: attempt.base_commit } })
+  f.store.atomic((db) => {
+    db.query(
+      `INSERT INTO runner_task_results(attempt_id,assignment_id,input_id,state,route_state,failure_count,failure_limit,verdict)
+       VALUES(?,?,?,'submitted','awaiting_packet',1,5,?)`,
+    ).run(attempt.id, attempt.message_id, attempt.message_id, checkedVerdict)
+  })
 
   await f.runtime.tick()
 
   expect(f.store.plan(planID)?.state).toBe("blocked")
+  expect(f.store.plan(planID)?.reason).toContain("Usage limit reached")
   expect(f.store.nodes(planID)[0]?.state).toBe("failed")
   expect(f.store.attempts(planID)[0]?.state).toBe("failed")
   expect(
@@ -577,7 +590,18 @@ test("terminal failed worker with a genuine current-input idle report can resume
   )
   expect(receipt).toMatchObject({ status: "resuming" })
   expect(f.store.attempts(planID)).toHaveLength(1)
-  expect(f.store.attempts(planID)[0]).toMatchObject({ id: attempt.id, state: "preparing" })
+  const resumed = f.store.attempts(planID)[0]!
+  expect(resumed).toMatchObject({ id: attempt.id, state: "preparing" })
+  expect(resumed.message_id).not.toBe(attempt.message_id)
+  expect(
+    f.store.read((db) =>
+      db
+        .query(
+          "SELECT route_state,failure_count,verdict FROM runner_task_results WHERE attempt_id=? AND assignment_id=? AND input_id=?",
+        )
+        .get(attempt.id, resumed.message_id, resumed.message_id),
+    ),
+  ).toEqual({ route_state: "awaiting_packet", failure_count: 1, verdict: checkedVerdict })
   expect(worker.outcome).toBe("failed")
 })
 

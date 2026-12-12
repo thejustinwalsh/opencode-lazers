@@ -773,10 +773,14 @@ export class AttemptAdvance {
         await this.autoResumeInterruptedWorker(plan.id, attempt.id, session, observation, fence)
         return
       }
+      const providerFailure = session.outcome === "failed" ? session.providerFailure : undefined
+      const failureReason = providerFailure
+        ? `Worker failed: ${providerFailure.type}: ${providerFailure.message}`
+        : `Worker ${session.outcome}`
       this.failAttempt(
         plan,
         attempt,
-        `Worker ${session.outcome}`,
+        failureReason,
         session.outcome === "failed" ? this.terminalWorkerObservation(attempt, session) : undefined,
       )
       return

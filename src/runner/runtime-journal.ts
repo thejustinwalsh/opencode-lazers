@@ -171,6 +171,7 @@ export class RuntimeJournal {
       pendingPermissions: worker.pendingPermissions ?? 0,
       pendingForms: worker.pendingForms ?? 0,
       observationUnstable: worker.observationUnstable ?? false,
+      ...(worker.providerFailure ? { providerFailure: worker.providerFailure } : {}),
     }
   }
   outcome(planID: string, payload: unknown, resume: boolean) {

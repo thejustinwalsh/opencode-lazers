@@ -1368,11 +1368,10 @@ export function nativeHost(
           throw new Error("Native worker session disappeared during execution observation")
         return null
       }
-      // Provider admission/connection failures only affect Architect routing. Read the native
-      // idle marker on failed Architect turns; successful turns clear this projection without
-      // adding a message read to every worker heartbeat.
+      // Read the native idle marker only after a failed turn. The bounded projection supports
+      // both Architect routing and task failure diagnostics without adding reads to heartbeats.
       const providerFailure =
-        latest.agent === "architect" && latest.outcome === "failed"
+        latest.outcome === "failed"
           ? nativeProviderFailure(
               detailed
                 ? (messages.at(-1) ?? (await runNative(client, () => latestTurn(client, id))))

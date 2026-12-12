@@ -1,7 +1,7 @@
 import { workerHasBackgroundWork } from "./host.ts"
 import { sameNativeModel } from "./model-route.ts"
 import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
-import type { HostSession } from "./host.ts"
+import type { HostSession, NativeProviderFailure } from "./host.ts"
 import { ModelPolicy } from "./schema.ts"
 import type { AttemptRow, NodeRow, PlanRow } from "./store.ts"
 
@@ -27,6 +27,7 @@ export type TerminalWorkerHold = {
   pendingPermissions?: unknown
   pendingForms?: unknown
   observationUnstable?: unknown
+  providerFailure?: NativeProviderFailure
 }
 
 export type TerminalWorkerContinuationFacts = {

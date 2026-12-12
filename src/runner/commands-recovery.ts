@@ -207,7 +207,9 @@ export class CommandsRecovery {
       ).run(resumedMessageID, attempt.id)
       if (
         continuingTerminalWorker &&
-        terminalContinuation?.worker.outcome === "interrupted" &&
+        (terminalContinuation?.worker.outcome === "interrupted" ||
+          (terminalContinuation?.worker.outcome === "failed" &&
+            terminalContinuation.worker.providerFailure !== undefined)) &&
         stagedCompletion(attempt)
       ) {
         const pending = outstandingResult(

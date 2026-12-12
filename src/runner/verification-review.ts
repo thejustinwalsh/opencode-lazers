@@ -1032,7 +1032,14 @@ export class VerificationReview {
       // Runtime transitions remain authoritative if annotation storage is unavailable.
     }
     if (this.store.execution(task.id)?.state === "failed")
-      this.hold(plan, reason, ["audit", "reconcile", "cancel"], workerObservation)
+      this.hold(
+        plan,
+        reason,
+        workerObservation?.providerFailure
+          ? ["audit", "reconcile", "resume", "cancel"]
+          : ["audit", "reconcile", "cancel"],
+        workerObservation,
+      )
   }
   /**
    * The Architect's own result failed verification. It is not a worker to repair or retry: the
