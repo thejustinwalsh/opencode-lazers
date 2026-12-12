@@ -15,6 +15,8 @@ The runtime admits the plan and starts eligible work when Architect submits it. 
 
 An outlined check on the task row means **Accepted**: its result is accepted but not yet integrated. A filled green check means **Integrated**: Architect has reviewed and recorded integration. A worker report or open PR alone is not integration. See [how acceptance and integration differ](../explanation/workflow.md#acceptance-and-integration-are-separate).
 
+If the task disappears from **Open** after acceptance, switch the **Tasks** state filter to **All** to find it again.
+
 **Finish locally:** Review the result and checks, then ask Architect to integrate the change. In **Tasks**, look for **Integrated**.
 
 **If you choose GitHub delivery:** Ask Architect for a PR. In **Tasks**, open it from the collapsed task row using its PR icon, then confirm GitHub shows **Merged**.
