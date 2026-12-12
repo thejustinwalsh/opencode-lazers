@@ -505,7 +505,14 @@ async function workerObservation(
     .filter((entry) => entry.sessionID === sessionID)
     .map((entry) => entry.id)
     .sort()
-  const shellEntries = (shells?.data ?? []).map((entry) => {
+  const observedShells = (shells?.data ?? []).filter((entry) => {
+    // Shell.Info carries its originating session in caller-supplied metadata.
+    // Shared-mode sessions can use the same checkout, so a known foreign shell
+    // is not worker activity. Missing/malformed attribution stays conservative.
+    const origin = entry.metadata?.sessionID
+    return typeof origin !== "string" || !origin.startsWith("ses") || origin === sessionID
+  })
+  const shellEntries = observedShells.map((entry) => {
     if (
       typeof entry.id !== "string" ||
       typeof entry.status !== "string" ||
@@ -515,7 +522,7 @@ async function workerObservation(
       throw new Error("Native worker shell inventory is unavailable")
     return `${entry.id}:${entry.status}:${entry.cwd}:${entry.time.started}:${entry.time.completed ?? ""}`
   })
-  const running = (shells?.data ?? []).filter(
+  const running = observedShells.filter(
     (entry) => entry.status === "running" && (!directory || pathInside(entry.cwd, directory)),
   )
   const runningShells = running.length

@@ -1773,6 +1773,43 @@ test("live idle check counts only running shells whose cwd is inside the worktre
   expect((await fixture.host.session("ses_worker"))?.runningShells).toBe(2)
 })
 
+test("live idle check ignores known foreign shells in the shared worker checkout", async () => {
+  const directory = "/project/.worktrees/attempt"
+  const fixture = nativeLivenessFixture({
+    idle: DateTime.nowUnsafe(),
+    directory,
+    shells: [
+      {
+        id: "worker-shell",
+        status: "running",
+        cwd: directory,
+        metadata: { sessionID: "ses_worker" },
+        time: { started: 10 },
+      },
+      {
+        id: "architect-shell",
+        status: "running",
+        cwd: directory,
+        metadata: { sessionID: "ses_architect" },
+        time: { started: 9999999999999 },
+      },
+      {
+        id: "sibling-shell",
+        status: "running",
+        cwd: directory,
+        metadata: { sessionID: "ses_sibling" },
+        time: { started: 9999999999999 },
+      },
+      // Unknown attribution remains conservatively relevant to this worker.
+      { id: "unknown-shell", status: "running", cwd: directory, time: { started: 20 } },
+    ],
+  })
+
+  const session = await fixture.host.session("ses_worker")
+  expect(session?.runningShells).toBe(2)
+  expect(session?.shellOutputAt).toBe(20)
+})
+
 test("a running shell's output time is its output file's last write, else its start", async () => {
   const directory = "/project/.worktrees/attempt"
   const dir = mkdtempSync(join(tmpdir(), "lazers-shell-output-"))

@@ -33,6 +33,7 @@ export type NativeLivenessFixtureOptions = {
     id: string
     status: string
     cwd: string
+    metadata?: Record<string, unknown>
     /** The shell's output file, as the host's shell record names it. */
     file?: string
     time: { started: number; completed?: number }
