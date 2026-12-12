@@ -227,11 +227,7 @@ export function setupProjects(ctx: Ctx) {
                 <Label tone="warning">Paused</Label>
               </Show>
               <Show when={props.project.architectContact}>
-                {(contact) => (
-                  <Label tone="neutral" title={contact().reason || undefined}>
-                    Architect contact
-                  </Label>
-                )}
+                <Label tone="warning">Architect wakes paused</Label>
               </Show>
               <Show when={!props.project.loaded}>
                 <Label tone="neutral">Not loaded</Label>
@@ -244,6 +240,14 @@ export function setupProjects(ctx: Ctx) {
                 {(path) => <span class="lazers-projects-path">{path}</span>}
               </For>
               <Show when={props.project.pause}>{(pause) => <PauseNote pause={pause()} />}</Show>
+              <Show when={props.project.architectContact}>
+                {(contact) => (
+                  <span>
+                    Task and review notices stay queued until Architect contact resumes.
+                    {contact().reason ? ` ${contact().reason}` : ""}
+                  </span>
+                )}
+              </Show>
               <Show when={refusals()[props.project.key]}>
                 {(message) => (
                   <span class="lazers-projects-refusal" role="alert">

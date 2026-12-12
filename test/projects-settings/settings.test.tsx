@@ -290,13 +290,18 @@ test("a project that is not loaded is shown, labelled and editable", async () =>
   ui.close()
 })
 
-test("the Architect contact pause shows under its own label", async () => {
+test("an Architect contact pause shows what is queued and why", async () => {
   const ui = await open([
     project({ key: "a", code: "ALP", name: "alpha", architectContact: { reason: "Fallow" } }),
     seed[1]!,
   ])
-  expect(ui.row("alpha").textContent).toContain("Architect contact")
-  expect(ui.row("beta").textContent).not.toContain("Architect contact")
+  expect(ui.row("alpha").querySelector(".lazers-kit-label")?.textContent).toBe(
+    "Architect wakes paused",
+  )
+  expect(ui.row("alpha").textContent).toContain(
+    "Task and review notices stay queued until Architect contact resumes. Fallow",
+  )
+  expect(ui.row("beta").textContent).not.toContain("Architect wakes paused")
   ui.close()
 })
 
