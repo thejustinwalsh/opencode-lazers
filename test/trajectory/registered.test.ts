@@ -21,7 +21,7 @@ const context = {
   ),
   id: Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand("Tool.CallID")))("call-inspect"),
   progress: () => Effect.void,
-} satisfies Parameters<RegisteredTool["execute"]>[1]
+} as unknown as Parameters<RegisteredTool["execute"]>[1]
 
 async function setup(options: { deny?: boolean } = {}) {
   const fixture = makeFixture()

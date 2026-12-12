@@ -43,14 +43,14 @@ function testObject(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-function callContext(sessionID: string, callID: string): Parameters<RegisteredTool["execute"]>[1] {
+function callContext(sessionID: string, callID: string) {
   return {
     sessionID: Session.ID.make(sessionID),
     agent: Agent.ID.make("implementor"),
     messageID: SessionMessage.ID.make("msg_worker_call"),
     id: Tool.CallID.make(callID),
     progress: () => Effect.void,
-  }
+  } as unknown as Parameters<RegisteredTool["execute"]>[1]
 }
 
 function makeContext(
@@ -407,8 +407,8 @@ test.each(["failed", "ended"] as const)(
             )
             for (const sessionID of ["ses-leaves", "ses-arrives"]) {
               yield* native.before()!({
-                tool: "shell",
                 ...callContext(sessionID, "before-disconnection"),
+                tool: "shell",
                 input: {},
               } as never)
             }
@@ -424,8 +424,8 @@ test.each(["failed", "ended"] as const)(
             )
             for (const sessionID of ["ses-leaves", "ses-arrives"]) {
               yield* native.after()!({
-                tool: "shell",
                 ...callContext(sessionID, "after-reconnection"),
+                tool: "shell",
                 status: "error",
                 error: new Tool.Error({ message: "original native failure" }),
               } as never)
@@ -473,8 +473,8 @@ test("registered tool hooks retain unassigned agents and isolate lookup or stora
             throw new Error("storage unavailable")
           }
           yield* ctx.after()!({
-            tool: "shell",
             ...callContext("ses-build", "unavailable"),
+            tool: "shell",
             status: "error",
             error: new Tool.Error({ message: "original failure" }),
           } as never)
@@ -492,13 +492,13 @@ test("registered tool hooks retain unassigned agents and isolate lookup or stora
         Effect.gen(function* () {
           yield* registerProgress(broken.context, recorder, "project")
           yield* broken.before()!({
-            tool: "shell",
             ...callContext("ses-unknown", "lookup"),
+            tool: "shell",
             input: {},
           } as never)
           yield* broken.after()!({
-            tool: "shell",
             ...callContext("ses-unknown", "lookup"),
+            tool: "shell",
             status: "completed",
             result: {},
           } as never)

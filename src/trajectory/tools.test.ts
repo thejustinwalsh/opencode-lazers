@@ -30,7 +30,7 @@ function callContext() {
     ),
     id: Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand("Tool.CallID")))("call-tool"),
     progress: () => Effect.void,
-  } satisfies Parameters<RegisteredTool["execute"]>[1]
+  } as unknown as Parameters<RegisteredTool["execute"]>[1]
 }
 
 type Page = {

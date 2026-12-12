@@ -565,7 +565,7 @@ async function registeredPlanCommand(runtime: TaskRuntime, sessionID = "owner") 
           messageID: SessionMessage.ID.make("msg_test"),
           id: Tool.CallID.make("call_test"),
           progress: () => Effect.void,
-        } as Parameters<RegisteredRunnerTool["execute"]>[1]),
+        } as unknown as Parameters<RegisteredRunnerTool["execute"]>[1]),
       )
       return JSON.parse(String(result.content)) as Record<string, unknown>
     },

@@ -193,13 +193,13 @@ function wrappedFixture(fixture: ReturnType<typeof makeFixture>, execute: Tool.I
         }),
     },
   } as unknown as Plugin.Context
-  const context: Tool.Context = {
+  const context = {
     sessionID: Session.ID.make("ses-architect"),
     agent: Agent.ID.make("architect"),
     messageID: SessionMessage.ID.make("msg_tool"),
     id: Tool.CallID.make("native-call"),
     progress: () => Effect.void,
-  }
+  } as unknown as Tool.Context
   return {
     ctx,
     tools,

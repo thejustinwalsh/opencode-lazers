@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { $ } from "bun"
-import { chmod, copyFile, mkdir, readFile, rm, unlink, writeFile } from "node:fs/promises"
+import { chmod, copyFile, mkdir, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { Effect } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
@@ -18,6 +18,22 @@ const initialTracked = "project edit\n"
 const startTracked = "start edit\n"
 const lateTracked = "late writer edit\n"
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+
+// OpenCode 2.5.0 began removing a worktree and its registry row when the project
+// start command fails; 2.4.x retains both so the failed start can be inspected.
+const autoRemovesFailedStartWorktree = (version: string) => {
+  const [major = 0, minor = 0] = version.split(".").map(Number)
+  return major > 2 || (major === 2 && minor >= 5)
+}
+
+const directoryExists = async (directory: string) => {
+  try {
+    await readdir(directory)
+    return true
+  } catch {
+    return false
+  }
+}
 
 function settingsFromAnotherProject(client: OpenCodeClient, caller: string, key: string) {
   return async (enabled: boolean) => {
@@ -351,17 +367,27 @@ export default { id: "fixture.custom-worktree", async setup(ctx) {
       })
       await expect(nativeCreate("failed")).rejects.toThrow()
       const failedTree = join(worktreeRoot, "failed")
-      expect(await readFile(join(failedTree, "start-count"), "utf8")).toBe("failed\n")
-      expect(
-        (await client.worktree.list({ projectID: project.id })).some(
-          (tree) => tree.directory === failedTree && tree.strategy === "git",
-        ),
-      ).toBe(true)
-      await client.worktree.remove({
-        projectID: project.id,
-        directory: failedTree,
-        force: true,
-      })
+      if (autoRemovesFailedStartWorktree(fixture.version)) {
+        // The host cleaned up the failed start: worktree directory and registry row removed.
+        expect(await directoryExists(failedTree)).toBe(false)
+        expect(
+          (await client.worktree.list({ projectID: project.id })).some(
+            (tree) => tree.directory === failedTree,
+          ),
+        ).toBe(false)
+      } else {
+        expect(await readFile(join(failedTree, "start-count"), "utf8")).toBe("failed\n")
+        expect(
+          (await client.worktree.list({ projectID: project.id })).some(
+            (tree) => tree.directory === failedTree && tree.strategy === "git",
+          ),
+        ).toBe(true)
+        await client.worktree.remove({
+          projectID: project.id,
+          directory: failedTree,
+          force: true,
+        })
+      }
 
       await client.project.update({
         projectID: project.id,

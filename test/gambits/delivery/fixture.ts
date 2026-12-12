@@ -32,7 +32,7 @@ export const callContext = (session = "worker", agent = "lazers-implementor") =>
     ),
     id: Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand("Tool.CallID")))("call"),
     progress: () => Effect.void,
-  }) satisfies Parameters<RegisteredTool["execute"]>[1]
+  }) as unknown as Parameters<RegisteredTool["execute"]>[1]
 
 export function writeSignalProject(root: string) {
   mkdirSync(join(root, "src"), { recursive: true })
