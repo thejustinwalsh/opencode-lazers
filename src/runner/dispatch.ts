@@ -6,7 +6,7 @@ import type { ImplementorJudge, ImplementorDecision } from "./implementor-routin
 import { reviewedParentForTask } from "./integration/stack-parent.ts"
 import { reviewedParentBaseline } from "./integration/reviewed-parent.ts"
 import { completionRole } from "./task-completion.ts"
-import { messageID, isCommitID, sessionID } from "./runtime-helpers.ts"
+import { messageID, isCommitID, sessionID, workspaceBaselinePaths } from "./runtime-helpers.ts"
 import { finishWorktreeBranch } from "./plan-workspace/worktree-branch.ts"
 import { taskPhaseAction } from "./lifecycle-machines.ts"
 import { attemptPhase, taskPhase } from "./task-phase.ts"
@@ -710,7 +710,10 @@ export class Dispatch {
           currentAttempt.base_commit,
           treeHead,
         ])
-        const taskChanges = await changedPaths(currentAttempt.workspace, currentAttempt.base_commit)
+        const baselinePaths = new Set(workspaceBaselinePaths(currentAttempt))
+        const taskChanges = (
+          await changedPaths(currentAttempt.workspace, currentAttempt.base_commit)
+        ).filter((path) => !baselinePaths.has(path))
         const inputLineage = new Set([currentAttempt.message_id])
         let inputID = currentAttempt.message_id
         const resumes = this.store.atomic((db) =>

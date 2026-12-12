@@ -190,8 +190,8 @@ test("afterPlans dispatches from combined integration while prerequisite cleanup
   }
 })
 
-test("task dependencies dispatch only after durable source integration and use its fresh descendant baseline", async () => {
-  const f = fixture({ delayed: true, commit: true })
+test("task dependencies allow dispatch with unrelated changes captured in a shared workspace baseline", async () => {
+  const f = fixture({ delayed: true, commit: true, shared: true })
   await runPlan(f)
   await f.runtime.tick()
   const prerequisiteTaskID = f.store.nodes(f.receipt.planID)[0]!.task_id
@@ -211,6 +211,8 @@ test("task dependencies dispatch only after durable source integration and use i
     planID: f.receipt.planID,
     taskID: predecessor.task_id,
   })
+  const unrelated = join(f.root, "seed.txt")
+  writeFileSync(unrelated, "preserve this shared tracked edit\n")
   await f.runtime.command(
     {
       requestID: "land-task-prerequisite",
@@ -251,8 +253,12 @@ test("task dependencies dispatch only after durable source integration and use i
       .attempts(f.receipt.planID)
       .find((attempt) => attempt.task_id === f.tasks[1]!.id)
     expect(dependent?.base_commit).toBe(baseline)
+    expect(input.sessionID).toBe(dependent!.session_id)
+    expect(input.directory).toBe(f.root)
     expect(git(input.directory, ["rev-parse", "HEAD"])).toBe(baseline)
+    expect(git(input.directory, ["diff", "--name-only", baseline])).toContain("seed.txt")
     expect(readFileSync(join(input.directory, "a.txt"), "utf8")).toBe("a")
+    expect(readFileSync(unrelated, "utf8")).toBe("preserve this shared tracked edit\n")
     await originalPrompt(input)
   }
   await f.runtime.tick()
@@ -261,6 +267,9 @@ test("task dependencies dispatch only after durable source integration and use i
   expect(attempts).toHaveLength(2)
   expect(attempts[1]?.task_id).toBe(f.tasks[1]!.id)
   expect(attempts[1]?.base_commit).toBe(baseline)
+  expect(JSON.parse(attempts[1]!.policy).workspaceBaseline.paths).toContain("seed.txt")
+  expect(f.events).toContain(`prompt:${attempts[1]!.message_id}`)
+  expect(readFileSync(unrelated, "utf8")).toBe("preserve this shared tracked edit\n")
 })
 
 test("cancelling a child during session creation prevents prompt intent and preserves owned resources", async () => {
