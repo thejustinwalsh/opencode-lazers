@@ -170,14 +170,34 @@ export class OutcomeDelivery {
       if (ownership) return isOwnedOutcomeTranscript(transcript, ownership) ? "consumed" : "unowned"
       return transcript.type === "synthetic" ? "consumed" : "unowned"
     }
-    const inbox = await this.runtime.host.outcomeInbox(sessionID)
+    let inbox: Awaited<ReturnType<NonNullable<typeof this.runtime.host.outcomeInbox>>> = []
+    let inboxError: unknown
+    let inboxFailed = false
+    try {
+      inbox = await this.runtime.host.outcomeInbox(sessionID)
+    } catch (error) {
+      inboxError = error
+      inboxFailed = true
+    }
     const entry = inbox.find((item) => item.id === message.message_id)
     if (entry) {
       if (ownership && isOwnedQueuedOutcome(entry, ownership)) return "queued"
       return "unowned"
     }
-    const transcript = await hostMessageByID(this.runtime.host, sessionID, message.message_id)
-    if (!transcript) return "missing"
+    // A response can be admitted before the inbox read observes it. If the inbox endpoint
+    // is briefly unavailable, an exact transcript is still a durable consumed observation;
+    // absence from both reads remains ambiguous and must retry.
+    let transcript: Awaited<ReturnType<typeof hostMessageByID>>
+    try {
+      transcript = await hostMessageByID(this.runtime.host, sessionID, message.message_id)
+    } catch (transcriptError) {
+      if (inboxFailed) throw inboxError
+      throw transcriptError
+    }
+    if (!transcript) {
+      if (inboxFailed) throw inboxError
+      return "missing"
+    }
     if (ownership) return isOwnedOutcomeTranscript(transcript, ownership) ? "consumed" : "unowned"
     return transcript.type === "synthetic" ? "consumed" : "unowned"
   }

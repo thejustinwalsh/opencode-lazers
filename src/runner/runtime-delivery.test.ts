@@ -776,10 +776,42 @@ test("a send that fails stays pending, is recorded once, and asks to be retried"
   f.host.notify = async () => {
     throw new Error("native inbox unavailable")
   }
+  f.host.outcomeInbox = async () => {
+    throw new Error("404 session inbox not found")
+  }
   expect(await deliver()).toBe(true)
   expect(await deliver()).toBe(true)
   expect(outboxStates(f).find((row) => row.state === "pending")!.n).toBe(1)
   expect(transitions(f, ids[0]!, "OUTCOME_DELIVERY_FAILED")).toHaveLength(1)
+})
+
+test("an admitted notice is delivered when inbox re-observation fails but its transcript is exact", async () => {
+  const f = fixture()
+  const { ids, emit, deliver } = architectBacklog(f, 1)
+  const notify = f.host.notify
+  const inbox = f.host.outcomeInbox!
+  let admitted = false
+  f.host.notify = async (input) => {
+    await notify(input)
+    admitted = true
+    f.sessions.get(input.sessionID)!.messages.push({
+      id: input.id,
+      type: "synthetic",
+      metadata: input.metadata,
+      text: "",
+    })
+    throw new Error("native response lost")
+  }
+  f.host.outcomeInbox = async (sessionID) => {
+    if (admitted) throw new Error("404 session inbox not found")
+    return inbox(sessionID)
+  }
+  emit(ids[0]!, { status: "blocked", reason: "x" })
+
+  expect(await deliver()).toBe(false)
+  expect(f.notifications).toHaveLength(1)
+  expect(outboxStates(f).find((row) => row.state === "pending")).toBeUndefined()
+  expect(transitions(f, ids[0]!, "OUTCOME_DELIVERY_FAILED")).toHaveLength(0)
 })
 
 test("a consumed batch covers exactly its original notices after restart and reassignment", async () => {
