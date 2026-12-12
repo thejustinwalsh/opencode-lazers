@@ -113,7 +113,7 @@ export function registerProfileTools(
           .optional()
           .describe("The Git remote to inspect in doctor mode, such as github or upstream."),
         repositoryReview: RepositoryReviewSchema.optional().describe(
-          "Repository approval minimum and exact GitHub Actions test job names to retry once.",
+          "Repository approval minimum, Actions job names to retry, and review app logins to mention.",
         ),
         skillRules: skillRules.optional(),
         expectedRevision: z.int().nonnegative().optional(),

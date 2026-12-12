@@ -264,6 +264,20 @@ test("limit and weight save on change; clearing a value falls back to the defaul
   ui.close()
 })
 
+test("project PR rules save optional review mention app logins", async () => {
+  const ui = await open(seed.slice(0, 1))
+  const label = "Review app GitHub logins to mention, separated by commas"
+  expect(ui.q(label).value).toBe("")
+  await ui.type(label, "@Pullfrog, another-app")
+  await ui.press("Save PR rules")
+  expect(ui.api.calls.findLast((call) => call.method === "setSetting")?.input).toMatchObject({
+    scope: { kind: "project", key: "a" },
+    name: "repositoryReview",
+    value: { reviewMentionApps: ["pullfrog", "another-app"] },
+  })
+  ui.close()
+})
+
 test("an invalid number is refused in the row and not sent", async () => {
   const ui = await open()
   await ui.type("Limit of alpha", "0")
