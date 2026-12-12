@@ -227,17 +227,13 @@ function run(command: Array<string>, cwd: string): void {
 }
 
 /** Nested @opencode copies break instanceof identity across the packages; there must be none. */
-function nestedOpencodeCopies(root: string): Array<string> {
+export function nestedOpencodeCopies(root: string): Array<string> {
+  // Mirrors the canary workflow's guard: the start path is relative to root, so the
+  // hoisted tree itself never matches the pattern (no leading slash before
+  // "node_modules"); only copies nested under a package report.
   const result = Bun.spawnSync(
-    [
-      "find",
-      join(root, "node_modules", "@opencode"),
-      "-type",
-      "d",
-      "-path",
-      "*/node_modules/@opencode",
-    ],
-    { stderr: "pipe" },
+    ["find", join("node_modules", "@opencode"), "-type", "d", "-path", "*/node_modules/@opencode"],
+    { cwd: root, stderr: "pipe" },
   )
   if (result.exitCode !== 0) throw Error(`find failed: ${result.stderr.toString().trim()}`)
   return result.stdout.toString().split("\n").filter(Boolean)
