@@ -74,7 +74,9 @@ test("real Git worktrees execute a dependency graph, verify combined content and
   expect(() => f.store.submit({ ...f.input, objective: "changed" }, "owner")).toThrow(
     "identity conflict",
   )
-  expect(() => f.store.submit({ ...f.input, requestID: "second-plan" }, "owner")).toThrow("UNIQUE")
+  expect(() => f.store.submit({ ...f.input, requestID: "second-plan" }, "owner")).toThrow(
+    "already planned",
+  )
   expect(f.store.execution(f.tasks[1]!.id)?.waitingOn).toEqual([f.tasks[0]!.id])
   await f.runtime.command({ requestID: "run", planID: f.receipt.planID, action: "run" }, "owner")
   await driveWithTaskSourceLandings(f)
