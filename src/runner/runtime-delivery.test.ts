@@ -62,6 +62,69 @@ test("a draft that was never explicitly drafted is admitted by the scheduler", a
   expect(f.store.plan(planID)!.state).not.toBe("draft")
 })
 
+test("a cancelled never-dispatched plan can be resubmitted through the runtime API", async () => {
+  const f = fixture({ startOnly: true })
+  const task = f.tasks[0]!
+  const original = (await f.runtime.submitPlan(
+    f.inputFor([task], { requestID: "cancelled-plan" }),
+    "owner",
+  )) as { planID: string }
+
+  await f.runtime.command(
+    { requestID: "cancel-before-dispatch", planID: original.planID, action: "cancel" },
+    "owner",
+  )
+  expect(f.store.attempts(original.planID)).toHaveLength(0)
+
+  const replay = await f.runtime.submitPlan(
+    f.inputFor([task], { requestID: "cancelled-plan" }),
+    "owner",
+  )
+  expect(replay).toMatchObject({ status: "submitted", planID: original.planID, version: 1 })
+  expect(f.store.plan(original.planID)).toMatchObject({ owner: "owner", state: "cancelling" })
+
+  const replacement = (await f.runtime.submitPlan(
+    f.inputFor([task], { requestID: "replacement-plan" }),
+    "owner",
+  )) as { planID: string }
+
+  expect(replacement.planID).not.toBe(original.planID)
+  expect(f.store.plan(replacement.planID)).toMatchObject({ owner: "owner", state: "draft" })
+  expect(
+    f.store.latestTransition(original.planID, task.id, "NODE_RELEASED_FOR_REPLANNING"),
+  ).toMatchObject({
+    taskID: task.id,
+    releasedPlanID: original.planID,
+    planID: replacement.planID,
+    owner: "owner",
+  })
+  expect(
+    f.store.atomic((db) =>
+      db.query("SELECT plan_id FROM runner_nodes WHERE task_id=?").all(task.id),
+    ),
+  ).toEqual([{ plan_id: replacement.planID }])
+})
+
+test("resubmission refuses an in-flight cancellation without changing its owner", async () => {
+  const f = fixture({ delayed: true })
+  await runPlan(f)
+  await f.runtime.tick()
+  const original = f.store.plan(f.receipt.planID)!
+  expect(f.store.attempts(original.id)).toHaveLength(1)
+
+  await f.runtime.command(
+    { requestID: "cancel-dispatched-plan", planID: original.id, action: "cancel" },
+    "owner",
+  )
+  await expect(
+    f.runtime.submitPlan(
+      f.inputFor([f.tasks[0]!], { requestID: "replacement-for-dispatched-task" }),
+      "owner",
+    ),
+  ).rejects.toThrow("is already planned")
+  expect(f.store.plan(original.id)).toMatchObject({ owner: "owner", state: "cancelling" })
+})
+
 test("any live Architect of the project may command a plan without changing its owner", async () => {
   const f = fixture()
   const planID = f.receipt.planID

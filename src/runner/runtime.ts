@@ -1643,6 +1643,31 @@ export class TaskRuntime {
     const submission = PlanSubmissionInput.parse(
       withProjectWorkspaceMode(input, this.store.repository, this.directory),
     )
+    // Finish a never-dispatched cancellation before a new submission claims its tasks.
+    // Store.submit still decides request replay and ownership, including during an active tick.
+    if (!this.tickPromise) {
+      const taskIDs = submission.nodes.map((node) => node.taskID)
+      const pendingNeverDispatchedCancellation = this.store.read((db) =>
+        db
+          .query(
+            `SELECT 1 FROM runner_nodes n
+             JOIN runner_plans p ON p.id=n.plan_id
+             WHERE n.task_id IN (${taskIDs.map(() => "?").join(",")})
+               AND p.state='cancelling'
+               AND NOT EXISTS (
+                 SELECT 1 FROM runner_attempts a
+                 WHERE a.plan_id=n.plan_id AND a.task_id=n.task_id
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM runner_commands c
+                 WHERE c.project_directory=? AND c.request_id=?
+               )
+             LIMIT 1`,
+          )
+          .get(...taskIDs, this.store.repository.projectDirectory, submission.requestID),
+      )
+      if (pendingNeverDispatchedCancellation) await this.tick()
+    }
     const { binding, observation } = await this.creatorPlanWorkspace(owner)
     const baseCommit = submission.baseCommit ?? observation.head
     if (
