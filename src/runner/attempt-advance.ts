@@ -774,6 +774,20 @@ export class AttemptAdvance {
         return
       }
       const providerFailure = session.outcome === "failed" ? session.providerFailure : undefined
+      if (
+        providerFailure &&
+        session.turn?.inputID &&
+        !this.matchesWorkerInput(attempt, session.turn.inputID)
+      ) {
+        this.hold(
+          plan,
+          "Native provider failure belongs to an input outside the current assigned attempt",
+          ["audit", "reconcile", "cancel"],
+          undefined,
+          observation,
+        )
+        return
+      }
       const failureReason = providerFailure
         ? `Worker failed: ${providerFailure.type}: ${providerFailure.message}`
         : `Worker ${session.outcome}`

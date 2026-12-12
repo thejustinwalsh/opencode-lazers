@@ -605,6 +605,57 @@ test("provider-limited worker resumes its checked work on the same attempt", asy
   expect(worker.outcome).toBe("failed")
 })
 
+test("a provider failure on a later native input does not fail the bound checked assignment", async () => {
+  const f = fixture({
+    delayed: true,
+    managedCompletion: true,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  await runPlan(f)
+  await f.runtime.tick()
+  const planID = f.receipt.planID
+  const attempt = f.store.attempts(planID)[0]!
+  const worker = f.sessions.get(attempt.session_id)!
+  const laterInputID = "msg_unrelated_provider_failure"
+  worker.busy = false
+  worker.outcome = "failed"
+  worker.providerFailure = {
+    type: "provider.chatgpt-limit",
+    message: "Usage limit reached on later input",
+  }
+  worker.turn = { inputID: laterInputID, state: "completed" }
+  const checkedVerdict = JSON.stringify({ artifact: { commit: attempt.base_commit } })
+  f.store.atomic((db) => {
+    db.query(
+      `INSERT INTO runner_task_results(attempt_id,assignment_id,input_id,state,route_state,failure_count,failure_limit,verdict)
+       VALUES(?,?,?,'submitted','awaiting_packet',0,5,?)`,
+    ).run(attempt.id, attempt.message_id, attempt.message_id, checkedVerdict)
+  })
+
+  await f.runtime.tick()
+
+  expect(f.store.plan(planID)?.state).toBe("blocked")
+  expect(f.store.plan(planID)?.reason).toContain("provider failure belongs to an input outside")
+  expect(f.store.nodes(planID)[0]?.state).toBe("running")
+  expect(f.store.attempts(planID)).toHaveLength(1)
+  expect(f.store.attempt(attempt.id)).toMatchObject({
+    state: "running",
+    message_id: attempt.message_id,
+  })
+  expect(
+    f.store.read((db) =>
+      db
+        .query<{ state: string; route_state: string; verdict: string }, [string]>(
+          "SELECT state,route_state,verdict FROM runner_task_results WHERE attempt_id=?",
+        )
+        .get(attempt.id),
+    ),
+  ).toEqual({ state: "submitted", route_state: "awaiting_packet", verdict: checkedVerdict })
+  expect(
+    f.store.latestTransition<Record<string, unknown>>(planID, attempt.task_id, "WORKER_STOPPED"),
+  ).toMatchObject({ outcome: "failed", inputID: laterInputID })
+})
+
 test.each([
   ["a failed turn for a foreign input", "foreign-input"],
   ["a failed turn with no native input ID", null],
