@@ -1,0 +1,403 @@
+/**
+ * Clearance automation for .github/workflows/opencode-canary.yml.
+ *
+ * The canary moves the @opencode/* dev pins to `latest` on a throwaway
+ * checkout and runs the full diagnostic set (type-check, both builds, native
+ * journeys, full suite) against it. A fully cleared pass is turned into
+ * repository state by this script:
+ *
+ * - `bun scripts/canary-bump.ts plan <version>` computes and prints the
+ *   clearance outcome — installed-version equality, latest release tag, the
+ *   src/ diff since that tag and the release decision. Read-only
+ *   observability; it runs on every cleared run, dispatched PR branches
+ *   included.
+ * - `bun scripts/canary-bump.ts apply <version>` additionally bumps the
+ *   dev+peer pins to the exact cleared version, re-syncs bun.lock, verifies
+ *   the frozen install, version equality and the nested-copy guard, commits
+ *   under the CI identity and pushes to main. On a NEW clearance (cleared
+ *   version != the pin committed on main) with a non-empty src/ diff since
+ *   the latest release tag it cuts a fully automated patch release: version
+ *   bump + generator changelog note + tag, pushes main once, pushes the tag,
+ *   dispatches release.yml with publish=true and observes the release run to
+ *   completion.
+ *
+ * Release gating is a single rule: a release fires only on a new clearance
+ * AND a non-empty src/ diff between the latest release tag and main. A
+ * same-version re-pass pushes nothing and releases nothing; test, CI and
+ * workflow-only changes never trigger a release. A failing pass never gets
+ * here (the workflow gates these steps on a fully green job).
+ *
+ * Push mechanics: the pin-bump and release commits are built locally, main
+ * is pushed once, then the tag. A non-fast-forward rejection fails the run
+ * loudly; the next scheduled run re-derives from fresh main. GITHUB_TOKEN
+ * pushes never trigger website.yml's Pages deploy, and a GITHUB_TOKEN tag
+ * push creates no workflow run — the release run is created by the explicit
+ * workflow_dispatch instead (GitHub's documented exception).
+ *
+ * Requires GH_TOKEN and GH_REPO in apply mode. Clearance commits use the CI
+ * identity and do not participate in refs/notes/lazers (the
+ * runtime-integration mechanism only).
+ */
+
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+
+/** @opencode packages pinned in devDependencies (exact versions per repo convention). */
+export const DEV_PACKAGES = ["ai", "client", "plugin", "schema", "sdk", "server"] as const
+/** @opencode packages pinned in peerDependencies. */
+export const PEER_PACKAGES = ["client", "plugin", "schema"] as const
+
+/** GitHub Actions commit identity for canary clearance commits. */
+export const CI_IDENTITY = {
+  name: "github-actions[bot]",
+  email: "41898282+github-actions[bot]@users.noreply.github.com",
+} as const
+
+/** Git's empty tree: the diff baseline when no release tag exists yet. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+type Manifest = {
+  version?: string
+  devDependencies?: Record<string, string>
+  peerDependencies?: Record<string, string>
+  [key: string]: unknown
+}
+
+export type ClearancePlan = {
+  clearedVersion: string
+  /** The @opencode/server dev pin committed on the checked-out ref (null when absent). */
+  currentPin: string | null
+  /** Installed @opencode versions, keyed by bare package name. */
+  installed: Record<string, string>
+  installedEqualCleared: boolean
+  latestTag: string | null
+  /** src/ files changed between the latest release tag and HEAD. */
+  srcChanged: Array<string>
+  /** The cleared version differs from the committed pin. */
+  newClearance: boolean
+  release: boolean
+  skipReason: string | null
+  nextVersion: string
+  nextTag: string
+}
+
+/** 0.3.9 -> 0.3.10; anything that is not plain X.Y.Z is refused. */
+export function bumpPatchVersion(version: string): string {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version)
+  if (!match) throw Error(`Cannot compute a patch bump for version "${version}"`)
+  return `${match[1]}.${match[2]}.${Number(match[3]) + 1}`
+}
+
+function requirePin(deps: Record<string, string> | undefined, key: string): void {
+  if (!deps?.[key]) throw Error(`package.json is missing the ${key} pin`)
+}
+
+/**
+ * Rewrites every @opencode dev+peer pin to the exact cleared version, keeping
+ * the rest of the manifest (key order included) untouched. `bun add` writes
+ * caret ranges, so the pins are normalized here before they are committed.
+ */
+export function rewritePins(manifest: Manifest, version: string): string {
+  for (const name of DEV_PACKAGES) requirePin(manifest.devDependencies, `@opencode/${name}`)
+  for (const name of PEER_PACKAGES) requirePin(manifest.peerDependencies, `@opencode/${name}`)
+  const devDependencies: Record<string, string> = { ...manifest.devDependencies }
+  for (const name of DEV_PACKAGES) devDependencies[`@opencode/${name}`] = version
+  const peerDependencies: Record<string, string> = { ...manifest.peerDependencies }
+  for (const name of PEER_PACKAGES) peerDependencies[`@opencode/${name}`] = version
+  return `${JSON.stringify({ ...manifest, devDependencies, peerDependencies }, null, 2)}\n`
+}
+
+/** Reads the installed versions of the six @opencode packages under root. */
+export function installedOpencodeVersions(root: string): Record<string, string> {
+  const versions: Record<string, string> = {}
+  for (const name of DEV_PACKAGES) {
+    const manifest = JSON.parse(
+      readFileSync(join(root, "node_modules", "@opencode", name, "package.json"), "utf8"),
+    )
+    versions[name] = manifest.version
+  }
+  return versions
+}
+
+/** Fails loudly unless every installed @opencode package equals the cleared version. */
+export function assertInstalledEqualCleared(
+  versions: Record<string, string>,
+  clearedVersion: string,
+): void {
+  const mismatched = Object.entries(versions).filter(([, version]) => version !== clearedVersion)
+  if (mismatched.length > 0)
+    throw Error(
+      `Installed @opencode packages do not equal the cleared version ${clearedVersion}: ` +
+        mismatched.map(([name, version]) => `@opencode/${name}@${version}`).join(", "),
+    )
+}
+
+export function git(repoDir: string, args: Array<string>): string {
+  const result = Bun.spawnSync(["git", "-C", repoDir, ...args], { stderr: "pipe" })
+  if (result.exitCode !== 0)
+    throw Error(`git ${args.join(" ")} failed: ${result.stderr.toString().trim()}`)
+  return result.stdout.toString().trim()
+}
+
+/** The newest v* tag reachable from HEAD, or null when the repo has none. */
+export function latestReleaseTag(repoDir: string): string | null {
+  const result = Bun.spawnSync(
+    ["git", "-C", repoDir, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"],
+    { stderr: "pipe" },
+  )
+  if (result.exitCode !== 0) return null
+  return result.stdout.toString().trim() || null
+}
+
+/** src/ paths changed between baseline and HEAD. */
+export function srcChangesSince(repoDir: string, baseline: string): Array<string> {
+  const changed = git(repoDir, ["diff", "--name-only", baseline, "HEAD", "--", "src/"])
+  return changed ? changed.split("\n") : []
+}
+
+function committedManifest(repoDir: string): Manifest {
+  return JSON.parse(git(repoDir, ["show", "HEAD:package.json"]))
+}
+
+/**
+ * Computes the clearance outcome for the checked-out repository. The
+ * committed pin comes from HEAD:package.json because the workflow's
+ * `bun add -d @opencode/*@latest` step rewrites the working manifest with
+ * caret ranges; only the committed pin answers "does main already pin the
+ * cleared version?".
+ */
+export function computeClearancePlan(repoDir: string, clearedVersion: string): ClearancePlan {
+  const committed = committedManifest(repoDir)
+  const currentPin = committed.devDependencies?.["@opencode/server"] ?? null
+  const installed = installedOpencodeVersions(repoDir)
+  const installedEqualCleared = Object.values(installed).every(
+    (version) => version === clearedVersion,
+  )
+  const latestTag = latestReleaseTag(repoDir)
+  const srcChanged = srcChangesSince(repoDir, latestTag ?? EMPTY_TREE)
+  const newClearance = currentPin !== clearedVersion
+  const version = committed.version
+  if (!version) throw Error("package.json has no version to bump")
+  const nextVersion = bumpPatchVersion(version)
+  const release = newClearance && srcChanged.length > 0
+  const skipReason = release
+    ? null
+    : newClearance
+      ? `no src/ changes since ${latestTag ?? "the beginning of history"}`
+      : `the committed pins already match the cleared version ${clearedVersion}`
+  return {
+    clearedVersion,
+    currentPin,
+    installed,
+    installedEqualCleared,
+    latestTag,
+    srcChanged,
+    newClearance,
+    release,
+    skipReason,
+    nextVersion,
+    nextTag: `v${nextVersion}`,
+  }
+}
+
+/** The human-readable outcome printed by `plan` and `apply` and logged to the step summary. */
+export function renderPlan(plan: ClearancePlan): string {
+  const installed = Object.entries(plan.installed)
+    .map(([name, version]) => `@opencode/${name}@${version}`)
+    .join(" ")
+  return [
+    `Cleared version: ${plan.clearedVersion}`,
+    `Committed pin: ${plan.currentPin ?? "(none)"}`,
+    `Installed packages: ${installed}`,
+    `Installed versions equal the cleared version: ${plan.installedEqualCleared ? "yes" : "NO"}`,
+    `Latest release tag: ${plan.latestTag ?? "(none)"}`,
+    `src/ changes since the latest tag: ${plan.srcChanged.length}`,
+    `New clearance: ${plan.newClearance ? "yes" : "no"}`,
+    `Release decision: ${plan.release ? `cut ${plan.nextTag}` : `skip (${plan.skipReason})`}`,
+  ].join("\n")
+}
+
+function run(command: Array<string>, cwd: string): void {
+  const result = Bun.spawnSync(command, { cwd, stderr: "pipe", stdout: "pipe" })
+  if (result.exitCode !== 0)
+    throw Error(
+      `${command.join(" ")} failed: ` +
+        `${result.stderr.toString().trim() || result.stdout.toString().trim() || `exit ${result.exitCode}`}`,
+    )
+}
+
+/** Nested @opencode copies break instanceof identity across the packages; there must be none. */
+function nestedOpencodeCopies(root: string): Array<string> {
+  const result = Bun.spawnSync(
+    [
+      "find",
+      join(root, "node_modules", "@opencode"),
+      "-type",
+      "d",
+      "-path",
+      "*/node_modules/@opencode",
+    ],
+    { stderr: "pipe" },
+  )
+  if (result.exitCode !== 0) throw Error(`find failed: ${result.stderr.toString().trim()}`)
+  return result.stdout.toString().split("\n").filter(Boolean)
+}
+
+function pushUrl(): string {
+  const token = process.env.GH_TOKEN
+  const repo = process.env.GH_REPO
+  if (!token || !repo) throw Error("GH_TOKEN and GH_REPO must be set to push clearance commits")
+  return `https://x-access-token:${token}@github.com/${repo}.git`
+}
+
+function gh(args: Array<string>): string {
+  const result = Bun.spawnSync(["gh", ...args], { stderr: "pipe" })
+  if (result.exitCode !== 0)
+    throw Error(`gh ${args.join(" ")} failed: ${result.stderr.toString().trim()}`)
+  return result.stdout.toString().trim()
+}
+
+function newestDispatchedRun(): number | null {
+  const listed = gh([
+    "run",
+    "list",
+    "--workflow",
+    "release.yml",
+    "--event",
+    "workflow_dispatch",
+    "--branch",
+    "main",
+    "--limit",
+    "10",
+    "--json",
+    "databaseId",
+  ])
+  const runs = JSON.parse(listed || "[]") as Array<{ databaseId: number }>
+  return runs.length > 0 ? Math.max(...runs.map((entry) => entry.databaseId)) : null
+}
+
+/**
+ * Dispatches release.yml for the tag and returns the created run's id.
+ * workflow_dispatch always creates a run even with GITHUB_TOKEN.
+ */
+async function dispatchRelease(tag: string): Promise<number> {
+  const before = newestDispatchedRun()
+  gh([
+    "workflow",
+    "run",
+    "release.yml",
+    "--ref",
+    "main",
+    "-f",
+    `version=${tag}`,
+    "-F",
+    "publish=true",
+  ])
+  const dispatchDeadline = Date.now() + 120_000
+  while (Date.now() < dispatchDeadline) {
+    const newest = newestDispatchedRun()
+    if (newest !== null && newest > (before ?? 0)) return newest
+    await Bun.sleep(5_000)
+  }
+  throw Error(`Dispatching release.yml for ${tag} did not create a workflow run`)
+}
+
+/**
+ * Observes the dispatched release run to completion. A failed release run
+ * fails here as the loud alarm for a dangling tag (re-dispatching release.yml
+ * is the documented safe recovery).
+ */
+async function observeReleaseRun(runId: number, tag: string): Promise<void> {
+  const completionDeadline = Date.now() + 45 * 60_000
+  for (;;) {
+    if (Date.now() > completionDeadline)
+      throw Error(`The release run for ${tag} did not complete within the observation window`)
+    const observed = JSON.parse(
+      gh(["run", "view", String(runId), "--json", "status,conclusion"]),
+    ) as { status: string; conclusion: string | null }
+    if (observed.status !== "completed") {
+      await Bun.sleep(15_000)
+      continue
+    }
+    if (observed.conclusion !== "success")
+      throw Error(
+        `The dispatched release run for ${tag} concluded ` +
+          `${observed.conclusion ?? "unknown"}; the tag is pushed but the release is not. ` +
+          "Re-dispatch release.yml to retry (existing published archives are reused).",
+      )
+    console.log(`The release run for ${tag} succeeded`)
+    return
+  }
+}
+
+async function dispatchAndObserveRelease(tag: string): Promise<void> {
+  const runId = await dispatchRelease(tag)
+  console.log(`Dispatched release.yml for ${tag} (run ${runId})`)
+  await observeReleaseRun(runId, tag)
+}
+
+/** Applies a cleared pass: pin bump always (when new), release only when gated in. */
+export async function applyClearance(repoDir: string, clearedVersion: string): Promise<void> {
+  const plan = computeClearancePlan(repoDir, clearedVersion)
+  console.log(renderPlan(plan))
+  assertInstalledEqualCleared(plan.installed, clearedVersion)
+  if (!plan.newClearance) {
+    console.log("The committed pins already match the cleared version; nothing to push.")
+    return
+  }
+  git(repoDir, ["config", "user.name", CI_IDENTITY.name])
+  git(repoDir, ["config", "user.email", CI_IDENTITY.email])
+  const manifestPath = join(repoDir, "package.json")
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
+  writeFileSync(manifestPath, rewritePins(manifest, clearedVersion))
+  run([process.execPath, "install"], repoDir)
+  run([process.execPath, "install", "--frozen-lockfile"], repoDir)
+  assertInstalledEqualCleared(installedOpencodeVersions(repoDir), clearedVersion)
+  const nested = nestedOpencodeCopies(repoDir)
+  if (nested.length > 0)
+    throw Error(`nested @opencode copies remain after the pin bump:\n${nested.join("\n")}`)
+  git(repoDir, ["add", "package.json", "bun.lock"])
+  git(repoDir, ["commit", "-m", `chore(canary): bump @opencode pins to ${clearedVersion}`])
+  if (!plan.release) {
+    git(repoDir, ["push", pushUrl(), "HEAD:main"])
+    console.log(`Pushed the pin bump to main. Release skipped: ${plan.skipReason}`)
+    return
+  }
+  const pinned = JSON.parse(readFileSync(manifestPath, "utf8"))
+  pinned.version = plan.nextVersion
+  writeFileSync(manifestPath, `${JSON.stringify(pinned, null, 2)}\n`)
+  run(
+    [
+      process.execPath,
+      join(repoDir, "scripts", "release-notes.ts"),
+      plan.nextTag,
+      join(repoDir, "docs", "releases", `${plan.nextVersion}.md`),
+      "HEAD",
+    ],
+    repoDir,
+  )
+  git(repoDir, ["add", "package.json", `docs/releases/${plan.nextVersion}.md`])
+  git(repoDir, ["commit", "-m", `chore(release): prepare LAZERS ${plan.nextVersion}`])
+  git(repoDir, ["push", pushUrl(), "HEAD:main"])
+  git(repoDir, ["tag", "-a", plan.nextTag, "-m", `LAZERS ${plan.nextVersion}`])
+  git(repoDir, ["push", pushUrl(), plan.nextTag])
+  await dispatchAndObserveRelease(plan.nextTag)
+  console.log(`Cut ${plan.nextTag} from the cleared OpenCode ${clearedVersion} pass`)
+}
+
+if (import.meta.main) {
+  const [mode, rawVersion] = process.argv.slice(2)
+  const version = rawVersion?.trim() ?? ""
+  if (mode !== "plan" && mode !== "apply")
+    throw Error("Usage: bun scripts/canary-bump.ts plan|apply MAJOR.MINOR.PATCH")
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version))
+    throw Error("Usage: bun scripts/canary-bump.ts plan|apply MAJOR.MINOR.PATCH")
+  const repoDir = process.cwd()
+  if (mode === "plan") {
+    const plan = computeClearancePlan(repoDir, version)
+    console.log(renderPlan(plan))
+    assertInstalledEqualCleared(plan.installed, version)
+  } else {
+    await applyClearance(repoDir, version)
+  }
+}
