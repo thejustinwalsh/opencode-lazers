@@ -8,13 +8,19 @@ OpenCode permissions still control native tools and file access. Answer any perm
 
 ## Tasks
 
-Open **Tasks** from the session panel menu, or run `/lz-tasks`. Choose **This session** or **Project tasks**. Search tasks and filter by task state: **Open**, **Queued**, **Running**, **Blocked / waiting**, **Paused**, **Completed**, **Failed / exhausted**, **Cancelled**, or **All**. The header counts the tasks in the current filter.
+Open **Tasks** from the session panel menu, or run `/lz-tasks`. Choose **This session** or **Project tasks**. Search tasks and filter by task state: **Open**, **Queued**, **Running**, **Blocked / waiting**, **Paused**, **Completed**, **Accepted**, **Integrated**, **Failed / exhausted**, **Cancelled**, or **All**. The header counts the tasks in the current filter.
 
 The list is flat and ordered by priority; a task's priority number is in its details. Use the chevron to expand a task's dependencies in place. The glyph at the end of a row is its state: an outlined check is accepted, and the filled green check is integrated. **All** lists open work first, then accepted, integrated, failed and cancelled tasks.
 
 On a collapsed row with an attached GitHub PR, its icon appears beside the task-state glyph. Hover to see the PR number and status—**Merged**, **Closed**, **Checks failed**, **Draft**, **Ready to merge**, **Open**, or **Attached**—or click to open that PR in the system browser without expanding the row.
 
 Select a task to review its objective, done-when checklist, dependencies, worker activity, checks, and result below the divider. Changing the filter keeps the selection. The panel offers **Start** only when a plan can start under the runtime's rules.
+
+The runtime schedules **Queued** work: it checks plan eligibility, dependencies, and capacity before assigning a worker. If a row says **Waiting**, **Blocked**, or **Paused**, select it to see the hold reason; **Waiting on** lists task or plan blockers.
+
+**Accepted** means the worker is done, not that the task is integrated. The bound Architect reviews the result and checks, then requests changes or stages and starts an integration review with `lz-integration-review`. Once started, the runtime dispatches an Auditor to review the candidate and report findings. The Architect makes the integration decision.
+
+PR Watch polls tracked PRs. The bound Architect addresses and replies to actionable feedback, investigates required checks that still fail after any configured retry, and handles review-setup problems. A human reviewer gives any required approval or updates an outstanding change request. With the default manual merge policy, a person merges the PR. Desktop notifications announce when a PR is ready for human review or manual merge. Hover labels describe the PR, not another Tasks state: **Ready to merge** does not mean **Merged**.
 
 ## Radar and Trajectory
 
