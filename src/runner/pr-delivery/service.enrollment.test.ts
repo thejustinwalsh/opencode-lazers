@@ -23,6 +23,7 @@ test("review requests retry after restart and reopen once for the next reviewed 
   let now = 100
   const enrollments: { head: string; reviewer: string }[] = []
   const mentions: string[] = []
+  let expireBeforeMention = false
   const remote: PrDeliveryObservation = {
     repository: "github.com/acme/demo",
     pullRequestNumber: 21,
@@ -142,6 +143,10 @@ test("review requests retry after restart and reopen once for the next reviewed 
             return { code: 0, stdout: "", stderr: "" }
           }
           expect(args).toContain("repos/acme/demo/pulls/21")
+          if (input.policy.mentionApps?.length && expireBeforeMention) {
+            expireBeforeMention = false
+            now += 120_000
+          }
           return {
             code: 0,
             stderr: "",
@@ -215,6 +220,10 @@ test("review requests retry after restart and reopen once for the next reviewed 
     await running.tick()
     expect(mentions).toEqual([])
     now++
+    expireBeforeMention = true
+    await running.tick()
+    expect(mentions).toEqual([])
+    now += 120_000
     await running.tick()
     expect(mentions).toEqual([reviewMentionBody("pullfrog", head)])
     expect(repository.read((db) => readReviewWatchIn(db, directory, targetID))).toMatchObject({
