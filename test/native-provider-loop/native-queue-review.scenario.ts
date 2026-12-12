@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import type { ScriptedReply } from "./native-host.fixture.ts"
 import { ArchitectContact } from "../../src/runner/architect-contact-rpc.ts"
 import {
@@ -270,6 +271,54 @@ test("a queued native review follows a reassigned plan after restart without ret
           text: expect.stringContaining(planID),
         })
         expect(await inbox(controller.id)).toEqual([])
+        expect(fixture.provider.requests.filter(({ agent }) => agent === "implementor")).toEqual([])
+
+        await setContact("paused")
+        const cancelledRequest = "cancel-unused-draft"
+        const replan = [
+          () => call(TASK_TOOL, proposal("replanned"), "submit-replanned-task"),
+          () =>
+            call(
+              PLAN_TOOL,
+              { ...plan("unused-draft", receiptID(TASK_TOOL, 2, "taskID")), draft: true },
+              "submit-unused-draft",
+            ),
+          () =>
+            call(
+              COMMAND_TOOL,
+              {
+                requestID: cancelledRequest,
+                action: "cancel",
+                planID: receiptID(PLAN_TOOL, 2, "planID"),
+                reason: "The draft was superseded before dispatch.",
+              },
+              cancelledRequest,
+            ),
+          () =>
+            call(
+              PLAN_TOOL,
+              { ...plan("replacement-draft", receiptID(TASK_TOOL, 2, "taskID")), draft: true },
+              "submit-replacement-draft",
+            ),
+        ]
+        fixture.provider.respondWith((request) =>
+          request.kind === "primary" && request.sessionID === controller.id
+            ? (replan.shift()?.() ?? done)
+            : done,
+        )
+        await prompt(controller.id, "Cancel the unused draft and immediately replan its task.")
+        await idle(controller.id)
+        const oldPlan = receiptID(PLAN_TOOL, 2, "planID")
+        const replacementPlan = receiptID(PLAN_TOOL, 3, "planID")
+        using db = new Database(`${fixture.dataDirectory}/tasks.sqlite`, { readonly: true })
+        expect(db.query("SELECT state FROM runner_plans WHERE id=?").get(oldPlan)).toEqual({
+          state: "cancelled",
+        })
+        expect(
+          db
+            .query("SELECT plan_id FROM runner_nodes WHERE task_id=?")
+            .all(receiptID(TASK_TOOL, 2, "taskID")),
+        ).toEqual([{ plan_id: replacementPlan }])
         expect(fixture.provider.requests.filter(({ agent }) => agent === "implementor")).toEqual([])
       },
       async (request) => {
