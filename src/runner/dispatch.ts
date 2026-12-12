@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { currentAgentID } from "../agents/names.ts"
 import { TaskPersonaSchema } from "../personas/schema.ts"
 import type { TaskSpec } from "../task.ts"
@@ -18,7 +19,7 @@ import {
   type PrerequisiteIntegrationRow,
   type TaskPrerequisiteIntegrationRow,
 } from "./prerequisite-proof.ts"
-import { changedPaths, gitAsync } from "./artifacts.ts"
+import { changedPaths, gitAsync, worktreeDirtyPaths } from "./artifacts.ts"
 import { protectedPaths } from "./scope.ts"
 import { hasStoredFallowConfig } from "../audit/fallow-gate.ts"
 import { storedEvidence } from "./integration-proof.ts"
@@ -487,6 +488,10 @@ export class Dispatch {
         ? { id: attempts.at(-1)!.id, evidence: this.store.detail(plan.id).evidence }
         : null,
     })
+    // The workspace as it stands before this attempt starts: files already dirty here belong to
+    // the workspace, not to the worker. Completion attests them automatically instead of making
+    // the worker account for another role's edits.
+    const baselinePaths = existsSync(workspace) ? await worktreeDirtyPaths(workspace) : []
     const policy = {
       agent: selectedAgent,
       ...(this.host.completionInput
@@ -498,6 +503,7 @@ export class Dispatch {
           }
         : {}),
       workspaceMode: input.workspaceMode,
+      ...(baselinePaths.length ? { workspaceBaseline: { paths: baselinePaths } } : {}),
       model,
       ...(routeDecision ? { routeDecision } : {}),
       ...(persona ? { persona } : {}),

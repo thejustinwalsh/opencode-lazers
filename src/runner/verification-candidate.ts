@@ -13,6 +13,8 @@ import {
   isRecord,
   sameVerificationCheckIdentity,
   errorText,
+  workspaceBaselinePaths,
+  withBaselineAttestation,
 } from "./runtime-helpers.ts"
 import { lstatSync } from "node:fs"
 import { extname, join } from "node:path"
@@ -35,6 +37,7 @@ import {
   runCheck,
   verificationEnvironmentIdentity,
   workingTreeIdentity,
+  worktreeDirtyPaths,
   writeCheckReceipt,
 } from "./artifacts.ts"
 import { VerificationReviewBasisError } from "./verification-review-basis-error.ts"
@@ -261,16 +264,29 @@ export class VerificationCandidate {
       }
       try {
         const sourceHead = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
+        const authoredCommitPaths = Array.isArray(authored.commitPaths)
+          ? authored.commitPaths.filter((path): path is string => typeof path === "string")
+          : undefined
+        const authoredLeavePaths = Array.isArray(authored.leaveUncommittedPaths)
+          ? authored.leaveUncommittedPaths.filter(
+              (path): path is string => typeof path === "string",
+            )
+          : undefined
+        // Files already dirty when this attempt started are attested automatically: they belong
+        // to the workspace, not to the worker's handoff. The dirty set is re-read because the
+        // branch may have advanced since dispatch.
+        const baseline = workspaceBaselinePaths(attempt)
         const selected = await snapshotSelectedCommit({
           directory: attempt.workspace,
-          commitPaths: Array.isArray(authored.commitPaths)
-            ? authored.commitPaths.filter((path): path is string => typeof path === "string")
-            : undefined,
-          leaveUncommittedPaths: Array.isArray(authored.leaveUncommittedPaths)
-            ? authored.leaveUncommittedPaths.filter(
-                (path): path is string => typeof path === "string",
+          commitPaths: authoredCommitPaths,
+          leaveUncommittedPaths: baseline.length
+            ? withBaselineAttestation(
+                authoredCommitPaths,
+                authoredLeavePaths,
+                baseline,
+                await worktreeDirtyPaths(attempt.workspace),
               )
-            : undefined,
+            : authoredLeavePaths,
           stagingPolicy: authored.stagingPolicy === "worktree" ? "worktree" : undefined,
           commitMessage:
             typeof authored.commitMessage === "string" ? authored.commitMessage : undefined,

@@ -260,3 +260,39 @@ export type CommandContext = {
   cleanupDiagnostics: CleanupAuditDiagnostics | undefined
   obs: GitObservations
 }
+
+/** The workspace paths already dirty when an attempt started, recorded in its policy. */
+export function workspaceBaselinePaths(attempt: Pick<AttemptRow, "policy">): string[] {
+  try {
+    const parsed = JSON.parse(attempt.policy) as { workspaceBaseline?: { paths?: unknown } }
+    const paths = parsed.workspaceBaseline?.paths
+    return Array.isArray(paths)
+      ? paths.filter((path): path is string => typeof path === "string")
+      : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Baseline paths the worker did not select for commit stay attested exclusions: files that were
+ * dirty before the attempt started belong to the workspace, not to the worker's handoff. Paths the
+ * worker selected stay the worker's, and the dirty set is re-read by the caller because the
+ * branch may have advanced since dispatch.
+ */
+export function withBaselineAttestation(
+  commitPaths: readonly string[] | undefined,
+  authoredLeavePaths: readonly string[] | undefined,
+  baselinePaths: readonly string[],
+  stillDirty: readonly string[],
+): readonly string[] | undefined {
+  if (!baselinePaths.length) return authoredLeavePaths
+  const selected = new Set(commitPaths ?? [])
+  const dirty = new Set(stillDirty)
+  const authored = new Set(authoredLeavePaths ?? [])
+  const baseline = baselinePaths.filter(
+    (path) => dirty.has(path) && !selected.has(path) && !authored.has(path),
+  )
+  if (!baseline.length) return authoredLeavePaths
+  return [...new Set([...(authoredLeavePaths ?? []), ...baseline])]
+}
