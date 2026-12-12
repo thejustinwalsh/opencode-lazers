@@ -4,7 +4,15 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { TaskRepository } from "../../storage.ts"
 import { PrDeliveryStore, installPrDelivery } from "./store.ts"
-import { observeReviewWatchIn, readReviewWatchIn } from "./review-watch.ts"
+import {
+  clearReviewWatchIn,
+  markReviewEnrollmentIn,
+  observeReviewWatchIn,
+  readReviewWatchIn,
+} from "./review-watch.ts"
+import { reviewMentionBody } from "./review-enrollment.ts"
+import { registerProject } from "../../project-key.ts"
+import { globalSettings, setProjectSetting } from "../../projects/settings.ts"
 import type { GithubReviewFacts } from "./github-review.ts"
 import { factsFor, head, observation, review } from "./review.fixture.ts"
 
@@ -124,6 +132,142 @@ test("merge readiness requires every gate on the same remote comparison", () => 
         head: rewritten,
       })
     })
+  } finally {
+    repo.close()
+    rmSync(project, { recursive: true, force: true })
+  }
+})
+
+test("review mentions require readiness, current facts and an unrequested app across poll combinations", async () => {
+  const project = mkdtempSync(join(tmpdir(), "lazers-mention-properties-"))
+  const target = "target"
+  const revision = head("a")
+  const old = head("c")
+  const app = "constructor"
+  const repo = new TaskRepository(join(project, "tasks.sqlite"), project)
+  try {
+    const { key } = await registerProject(repo, {
+      directory: project,
+      opencodeProjectID: "project",
+    })
+    installPrDelivery(repo)
+    const store = new PrDeliveryStore(repo)
+    const remote = observation(revision, factsFor(revision))
+    store.bind({
+      projectDirectory: project,
+      taskID: "task",
+      targetID: target,
+      remote: "github",
+      repository: remote.repository,
+      pullRequestID: "PR_73",
+      pullRequestURL: remote.pullRequestURL!,
+      pullRequestNumber: remote.pullRequestNumber,
+      branch: remote.branch!,
+      baseBranch: remote.base!,
+      baseRevision: remote.baseRevision!,
+      reviewedHead: revision,
+    })
+    const row = store.observe(project, target, remote)
+    const timing = {
+      ...globalSettings(repo),
+      reviewDiscoverySeconds: 2,
+      reviewMissingGraceSeconds: 3,
+    }
+    const initialTime = 1_000
+    const comment = {
+      id: 37,
+      author: "git-service",
+      authorType: "User" as const,
+      createdAt: new Date(initialTime).toISOString(),
+      updatedAt: null,
+      commit: null,
+      path: null,
+      line: null,
+      url: null,
+    }
+    const activity: Record<string, { facts?: Partial<GithubReviewFacts>; needsMention: boolean }> =
+      {
+        absent: { needsMention: true },
+        staleReview: {
+          facts: { reviews: [review(1, app + "[bot]", "COMMENTED", old)] },
+          needsMention: true,
+        },
+        currentReview: {
+          facts: { reviews: [review(1, app + "[bot]", "COMMENTED", revision)] },
+          needsMention: false,
+        },
+        requested: { facts: { requestedBots: [app + "[bot]"] }, needsMention: false },
+        running: {
+          facts: {
+            checks: [
+              {
+                name: app,
+                status: "IN_PROGRESS",
+                conclusion: null,
+                startedAt: null,
+                completedAt: null,
+                url: null,
+              },
+            ],
+          },
+          needsMention: false,
+        },
+        currentComment: {
+          facts: { comments: [{ ...comment, body: reviewMentionBody(app, revision) }] },
+          needsMention: false,
+        },
+        oldComment: {
+          facts: { comments: [{ ...comment, body: reviewMentionBody(app, old) }] },
+          needsMention: true,
+        },
+        acknowledged: { needsMention: false },
+      }
+    const candidates = {
+      ready: { row, facts: {} },
+      draft: { row: { ...row, observation: { ...remote, draft: true } }, facts: {} },
+      unreviewed: { row: { ...row, reviewedHead: old }, facts: {} },
+      partial: { row, facts: { complete: false } },
+      staleFacts: { row, facts: { head: old } },
+    }
+    for (const enabled of [false, true]) {
+      setProjectSetting(repo, key, "repositoryReview", {
+        requiredHumanApprovals: 0,
+        retryTestJobs: [],
+        reviewMentionApps: enabled ? [app] : [],
+      })
+      for (const [candidate, observed] of Object.entries(candidates))
+        for (const [event, { facts, needsMention }] of Object.entries(activity))
+          for (const elapsed of [4_999, 5_000, 10_000]) {
+            const label = `${enabled}/${candidate}/${event}/${elapsed}`
+            repo.atomic((db) => {
+              clearReviewWatchIn(db, project, target)
+              observeReviewWatchIn(db, observed.row, undefined, undefined, initialTime, timing)
+              // Another app's receipt must not hide a login shared with Object.prototype.
+              markReviewEnrollmentIn(
+                db,
+                project,
+                target,
+                revision,
+                [],
+                [event === "acknowledged" ? app : "other-app"],
+                initialTime,
+              )
+              observeReviewWatchIn(
+                db,
+                observed.row,
+                factsFor(revision, { viewerLogin: "git-service", ...facts, ...observed.facts }),
+                undefined,
+                initialTime + elapsed,
+                timing,
+              )
+              const watch = readReviewWatchIn(db, project, target)
+              const due = enabled && candidate === "ready" && elapsed >= 5_000 && needsMention
+              expect(watch?.mentionDue ?? [], label).toEqual(due ? [app] : [])
+              if (enabled && event !== "currentReview")
+                expect(watch?.state, label).not.toBe("mergeReady")
+            })
+          }
+    }
   } finally {
     repo.close()
     rmSync(project, { recursive: true, force: true })

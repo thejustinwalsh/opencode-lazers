@@ -461,7 +461,11 @@ function decision(
         (comment) =>
           comment.body === body && sameAccount(comment.author, facts.viewerLogin ?? null),
       )
-      const sent = watch.enrollment?.mentioned?.[login] ?? (posted && Date.parse(posted.createdAt))
+      const mentioned = watch.enrollment?.mentioned
+      const sent =
+        mentioned && Object.hasOwn(mentioned, login)
+          ? mentioned[login]
+          : posted && Date.parse(posted.createdAt)
       if (sent === undefined) mentionDue.push(login)
       else {
         const due = sent + timing.reviewMissingGraceSeconds * 1_000

@@ -328,6 +328,7 @@ export async function enrollPullRequest(
   const mentionedApps: string[] = []
   for (const login of input.policy.mentionApps ?? []) {
     if ((await readFacts()).draft) break
+    signal?.throwIfAborted()
     if (input.canMentionApp && !input.canMentionApp(login)) continue
     const result = await command(
       input.directory,
