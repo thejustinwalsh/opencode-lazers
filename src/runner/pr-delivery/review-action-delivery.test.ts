@@ -110,9 +110,14 @@ function runtime(
 
 test("delivers actionable feedback to the exact Architect with a stable native ID", async () => {
   const fixture = runtime({ planID: "plan-1", sessionID: session.id })
-  expect(
-    await deliverReviewAction(fixture.value, action("feedback"), new AbortController().signal),
-  ).toBe("delivered")
+  const feedback = {
+    ...action("feedback"),
+    brief:
+      "review:123 — fix the missing fallback. https://github.com/example/project/pull/42#pullrequestreview-123",
+  }
+  expect(await deliverReviewAction(fixture.value, feedback, new AbortController().signal)).toBe(
+    "delivered",
+  )
   expect(fixture.notices).toHaveLength(1)
   expect(fixture.notices[0]).toMatchObject({
     sessionID: session.id,
@@ -121,11 +126,15 @@ test("delivers actionable feedback to the exact Architect with a stable native I
   })
   expect(fixture.notices[0]!.text).toContain("Reviewer feedback needs attention")
   const packet = fixture.notices[0]!.text
-  for (const endpoint of ["pulls/42/reviews", "pulls/42/comments", "issues/42/comments"])
-    expect(packet).toContain(
-      "gh api --hostname github.com --paginate repos/example/project/" + endpoint,
-    )
-  expect(packet).toContain("in_reply_to_id")
+  for (const value of [
+    feedback.id,
+    feedback.taskID,
+    feedback.head,
+    feedback.brief,
+    "acknowledge-feedback",
+  ])
+    expect(packet).toContain(value)
+  expect(packet).not.toContain("gh api --hostname")
 })
 
 test("human readiness is visible without creating a model turn", async () => {

@@ -2,7 +2,6 @@ import type { HostMessageClient } from "../core/host-messages.ts"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Effect } from "effect"
-import { pointer, runbook } from "../guidance/index.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { timedHooks, timedRpc } from "../diagnostics/stall-probe.ts"
 import { globalSettings } from "../projects/settings.ts"
@@ -32,10 +31,6 @@ export function createPlanningDecisions(
     store: new PlanningStore(repository),
     projectKey: projectID,
     constants: () => ({ strategy: globalSettings(repository).decisionSlicer }),
-    // The drafting runbook rides the first note of a session, a pointer after. A brainstorm is
-    // the Architect's own call, so it is not delivered here: the drafting runbook says when to
-    // recommend one and `lz-plan-draft` `guide` returns it.
-    runbook: (first) => (first ? runbook("planning-draft") : pointer("planning-draft")),
     decider: async () => {
       const model = decisions.select()
       return model

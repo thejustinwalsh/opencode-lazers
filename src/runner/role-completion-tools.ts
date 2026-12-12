@@ -109,7 +109,7 @@ export function registerResearchCompletion(
         editor.add({
           name,
           description:
-            "Submit the result in work first. The tool checks it and then requires a self-evaluation packet in selfEvaluation — worked, wentWrong, struggled and recommendations — either included with the work or in the next call when the tool asks. The assignment passes only when the tool reports passed; follow each response and end the turn only when it tells you to end.",
+            "Submit work and the required selfEvaluation together or supply selfEvaluation when requested. The result identifies corrections or confirms the assignment passed.",
           input: tolerantJsonSchema(schema),
           options: { codemode: true, permission: name },
           execute: (input, call) =>

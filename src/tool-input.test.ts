@@ -192,7 +192,6 @@ test("structured and partial refusals keep their facts and carry guidance in Cod
     { status: "error", message: "Task read failed" },
     { status: "unavailable", taskID: "missing" },
     { status: "conflict", message: "Handoff already finalized" },
-    { status: "stale", next: "Read current review" },
   ]) {
     const event = {
       tool: "lz-project-profile",
@@ -260,6 +259,30 @@ test("history, empty refused lists and successful results do not acquire refusal
     const before = structuredClone(event.result)
     await run(event)
     expect(event.result).toEqual(before)
+  }
+})
+
+test("an unavailable advisory tool keeps its authored next step across native and Code Mode results", async () => {
+  const next = {
+    action: "submit",
+    tool: "lz-submit-task",
+    instruction: "Continue with Architect review.",
+  }
+  const run = hooked()
+  for (const output of [
+    { status: "unavailable", next },
+    { status: "stale", next: "Read current review" },
+  ]) {
+    for (const result of [
+      { output, content: JSON.stringify(output) },
+      { content: JSON.stringify(output) },
+      { content: [{ type: "text", text: JSON.stringify(output) }] },
+    ]) {
+      const event = { tool: "lz-verify-task", input: {}, status: "completed", result }
+      const original = structuredClone(result)
+      await run(event)
+      expect(event.result).toEqual(original)
+    }
   }
 })
 

@@ -12,7 +12,7 @@ export function registerDecisionTool(
     editor.add({
       name: "lz-decide",
       description:
-        "Classify, check, or score supplied facts with the configured OpenCode decision model. Send one short shared state and batch independent questions: noul for a yes probability, choice for distinct named options, score for an ordered rubric with concrete levels. Returns typed answers, probabilities and usage. Use exact tools for facts they can compute. Investigate ambiguous or consequential answers.",
+        "Classify, check, or score supplied facts with the configured OpenCode decision model. Accepts a shared state and independent questions: noul for a yes probability, choice for distinct named options, score for an ordered rubric with concrete levels. Returns typed answers, probabilities and usage. Scores are advisory.",
       input: DecisionToolInput,
       output: SystemOneSuccess,
       options: { codemode: true, permission: "lz-decide" },
@@ -35,7 +35,7 @@ export function registerDecisionTool(
                 },
                 catch: (cause) =>
                   new Tool.Error({
-                    message: `${cause instanceof Error ? cause.message : String(cause)} Continue with the supplied facts or select an available decision model in Settings.`,
+                    message: `${cause instanceof Error ? cause.message : String(cause)}\n\nNext action: Continue with the supplied facts or select an available decision model in Settings.`,
                   }),
               }),
             ),

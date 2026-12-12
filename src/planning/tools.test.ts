@@ -88,7 +88,6 @@ test("a first store creates the plan in drafted at revision 1 with the exact bre
       "- D1 Which slicer is the default? (whole / pre-slice / uncertainty)",
       "",
       `[Full plan](.lazers/plans/70726f6a/${result.planningID})`,
-      'Reply LGTM to continue, a change to revise, or "just task it" to skip the agents.',
     ].join("\n"),
   )
   expect(result.validation.drafts["plan-link"]?.length).toBeGreaterThan(0)

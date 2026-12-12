@@ -88,13 +88,7 @@ export class TaskReviewer {
         status: "invalid",
         errors: parsed.error.issues.map((issue) => ({
           path: issue.path.join("."),
-          // Over a size limit the remedy is the plan's shape, not a longer review input.
-          message:
-            issue.code === "too_big"
-              ? `This item is too large for one task: split it into tasks in the plan (limit: ${issue.maximum} ${
-                  issue.origin === "string" ? "characters" : "entries"
-                }).`
-              : issue.message,
+          message: issue.message,
         })),
         next: {
           action: "revise",
@@ -179,7 +173,7 @@ export class TaskReviewer {
             action: "verify",
             tool: "lz-verify-task",
             instruction:
-              "This completed review belongs to another draft. Verify the changed task under a new review ID before submission.",
+              "This completed review belongs to another draft. To review the changed task, start a new review.",
           },
         }
       const checks = reviewChecks(state.task)
@@ -356,7 +350,7 @@ export class TaskReviewer {
             : {
                 action: "revise_or_clarify",
                 tool: "lz-verify-task",
-                instruction: `Address only the focused concern: ${focus!.guidance} Then call lz-verify-task with the revised task/evidence and this reviewID. Use the native question tool for a material missing user decision.`,
+                instruction: `Review the focused concern: ${focus!.guidance} Then call lz-verify-task with the revised task/evidence and this reviewID. Use the native question tool for a material missing user decision.`,
               },
       }
       record.focus = focus?.id ?? null
