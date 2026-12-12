@@ -16,6 +16,12 @@ On a collapsed row with an attached GitHub PR, its icon appears beside the task-
 
 Select a task to review its objective, done-when checklist, dependencies, worker activity, checks, and result below the divider. Changing the filter keeps the selection. The panel offers **Start** only when a plan can start under the runtime's rules.
 
+The runtime schedules **Queued** work: it checks plan eligibility, dependencies, and capacity before assigning a worker. If a row says **Waiting**, **Blocked**, or **Paused**, select it to see the hold reason; **Waiting on** lists task or plan blockers.
+
+**Accepted** means the worker is done, not that the task is integrated. The bound Architect reviews the artifact and evidence, requests changes if needed, or stages integration with `lz-integration-review`. The runtime schedules an Auditor; the Architect decides from the report.
+
+PR Watch polls tracked PRs and routes actionable reviewer feedback, required-check failures, and review-setup problems to the bound Architect. A required human approval or reviewer response needs a person; with the default manual merge policy, a person also merges the PR. **Projects** shows human-review and manual-merge readiness. Hover labels describe the PR, not another Tasks state: **Ready to merge** does not mean **Merged**.
+
 ## Radar and Trajectory
 
 Open **Radar** from the session panel menu, or run `/lz-radar`, to watch live session activity. **Monitor** lists each session's role, task, model and effort, state and current tool calls, with workers indented under their Architect. **Map** draws the same sessions as a tree from you to the Architect to its workers. **Flow** shows where the work is going right now: sessions on the left, the models, files and tools they are calling on the right, with a live feed and per-model usage below; select a session or a destination to dim everything else and filter the feed. The task lifecycle diagram is in the ⋯ menu. Choose **This session**, **Project**, or **Project · all sessions**. Select a session, call or event to open its details below the divider, then open its worker, task or trajectory. The connection reads **Live**, **Reconnecting** or **Offline**. Idle sessions are hidden by default; the summary line says how many (`N idle hidden`) and shows them on request, and ⋯ has **Show idle sessions**.
