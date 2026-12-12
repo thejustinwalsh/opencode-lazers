@@ -47,6 +47,7 @@ export type GithubCheck = {
 export type GithubReviewFacts = {
   head: string
   authorLogin: string | null
+  viewerLogin?: string | null
   decision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN"
   mergeStateStatus: string | null

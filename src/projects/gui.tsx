@@ -305,15 +305,22 @@ export function setupProjects(ctx: Ctx) {
           : String(settings().commentSkipConfidence ?? defaultCommentSkipConfidence)
       const [jobs, setJobs] = createSignal<string>()
       const [draftJobs, setDraftJobs] = createSignal<string>()
+      const [mentionApps, setMentionApps] = createSignal<string>()
+      const savedMentionApps = () => settings().reviewMentionApps?.join(", ") ?? ""
       const save = async () => {
         const approvals = count() ?? String(settings().requiredHumanApprovals)
         const names = jobs() ?? settings().retryTestJobs.join(", ")
         const draftNames = draftJobs() ?? settings().draftChecks?.join(", ") ?? ""
         const confidence = (cutoff() ?? savedCutoff()).trim()
+        const mentions = mentionApps() ?? savedMentionApps()
         const policy = RepositoryReviewSchema.safeParse({
           ...settings(),
           requiredHumanApprovals: Number(approvals),
           commentSkipConfidence: confidence ? Number(confidence) : null,
+          reviewMentionApps: mentions
+            .split(",")
+            .map((name) => name.trim())
+            .filter(Boolean),
           draftChecks: draftNames
             .split(",")
             .map((name) => name.trim())
@@ -340,6 +347,7 @@ export function setupProjects(ctx: Ctx) {
           if ((count() ?? approvals) === approvals) setCount(undefined)
           if ((draftJobs() ?? draftNames) === draftNames) setDraftJobs(undefined)
           if ((jobs() ?? names) === names) setJobs(undefined)
+          if ((mentionApps() ?? mentions) === mentions) setMentionApps(undefined)
         }
       }
       return (
@@ -376,6 +384,16 @@ export function setupProjects(ctx: Ctx) {
             />
           </label>
           <label>
+            Mention review apps{" "}
+            <Ui.TextInput
+              label="Review app GitHub logins to mention, separated by commas"
+              placeholder="@pullfrog"
+              value={mentionApps() ?? savedMentionApps()}
+              onInput={setMentionApps}
+              onSubmit={save}
+            />
+          </label>
+          <label>
             Comment skip confidence{" "}
             <Ui.TextInput
               label="Comment skip confidence (0.5–1, blank to disable)"
@@ -390,6 +408,7 @@ export function setupProjects(ctx: Ctx) {
               count() === undefined &&
               jobs() === undefined &&
               draftJobs() === undefined &&
+              mentionApps() === undefined &&
               cutoff() === undefined
             }
             onClick={save}

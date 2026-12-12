@@ -53,6 +53,7 @@ export type PrDeliveryHost = {
       expectedBaseBranch: string
       expectedBaseRevision: string
       canPromoteDraft?: () => boolean
+      canMentionApp?: (login: string) => boolean
       policy: ReviewEnrollmentPolicy
       reviewedReviewers?: readonly string[]
     },
