@@ -47,6 +47,17 @@ records the integration, which is the final judgment. A changed candidate needs 
 unrelated commits on the target do not. See the
 [integration-review runbook](../../src/guidance/integration-review.md).
 
+After acceptance, Architect owns the decision: stage and start the review, read the Auditor's
+candidate report, address any findings, merge its final commit into the target, then record
+`integrated` with a reason. The runtime runs and tracks the bound Auditor, checks that its reviewed
+commit is on the target, and records the result. The Auditor supplies evidence; its report is not
+the integration decision.
+
+The Tasks label **Integrated** means LAZERS has recorded that integration; **Accepted** means it
+is still awaiting integration. For GitHub delivery, a PR is **Merged** only when the runtime
+observes GitHub's merge state. **Open** or **Ready to merge** is not merged. A worker finishing or
+an open PR does not by itself mean the task is integrated.
+
 ## Current limits
 
 The v0.1.0 runtime does not dispatch dedicated investigator or researcher roles. Architect can use normal OpenCode tools for repository work and research.
