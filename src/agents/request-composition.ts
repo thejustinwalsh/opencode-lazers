@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Effect } from "effect"
 import { PACKAGED_AGENT_INSTRUCTIONS, type PackagedAgentID } from "./packaged-instructions.ts"
 import { currentAgentID } from "./names.ts"
-import { composePackagedAgentSystem } from "./system-composition.ts"
+import { composePackagedAgentSystem, packagedPrefixLength } from "./system-composition.ts"
 
 /**
  * Native agent configuration runs after package transforms and may replace `agent.system`.
@@ -15,8 +15,23 @@ export function ensurePackagedAgentRequest(request: { agent: string; system: Sys
   if (!Object.hasOwn(PACKAGED_AGENT_INSTRUCTIONS, role)) return
   const id = role as PackagedAgentID
   const packaged = composePackagedAgentSystem(id, PACKAGED_AGENT_INSTRUCTIONS[id], undefined)
-  if (request.system.some((part) => part.text.includes(packaged))) return
-  request.system.unshift({ type: "text", text: packaged })
+  let found = false
+  const parts = request.system.flatMap((part): SystemPart[] => {
+    // Keyed supplements and native instruction entries are independently authored.
+    const provenance = part.metadata?.experimental
+    if (
+      (typeof provenance === "object" && provenance !== null && "instructions" in provenance) ||
+      part.metadata?.["lazers.project-agent-supplement"]
+    )
+      return [part]
+    const length = packagedPrefixLength(id, part.text)
+    if (!length) return [part]
+    const text = (found ? "" : packaged) + part.text.slice(length)
+    found = true
+    return text === part.text ? [part] : text ? [{ ...part, text }] : []
+  })
+  if (!found) parts.unshift({ type: "text", text: packaged })
+  request.system.splice(0, request.system.length, ...parts)
 }
 
 export function registerPackagedAgentRequestComposition(ctx: Pick<Plugin.Context, "session">) {
