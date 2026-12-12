@@ -120,6 +120,7 @@ export const runnerTransitions: Record<string, string> = {
   INTEGRATION_TARGET_RECORDED: "Integration target recorded",
   MODEL_CHANGED: "Model changed",
   MODEL_CHANGE_INTENDED: "Model change intended",
+  NODE_RELEASED_FOR_REPLANNING: "Node released for re-planning",
   OUTCOME_COMPACTION_FAILED: "Outcome compaction failed",
   OUTCOME_DELIVERY_FAILED: "Outcome delivery failed",
   OUTCOME_HOST_DELIVERED: "Outcome delivered to host",
