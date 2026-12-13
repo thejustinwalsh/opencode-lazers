@@ -457,7 +457,7 @@ async function submitImmediateMerge(
   assertLeaseCurrent(context)
   if (merged.code === 0)
     return acceptAutoMergeSubmission(context.repository, gate.submission) ? "submitted" : "retry"
-  await reconcileFailedImmediateMerge(context, host, pullRequestNumber, gate.submission)
+  await reconcileFailedImmediateMerge(context, host, pullRequestNumber)
   return "retry"
 }
 
@@ -465,11 +465,9 @@ async function reconcileFailedImmediateMerge(
   context: AutoMergeContext,
   host: PrDeliveryHost,
   pullRequestNumber: number,
-  submission: AutoMergeSubmission,
 ): Promise<void> {
-  let after: StandaloneObservation
   try {
-    after = await host.observePullRequest(
+    await host.observePullRequest(
       {
         directory: context.directory,
         remote: context.target.remote!,
@@ -480,13 +478,17 @@ async function reconcileFailedImmediateMerge(
       context.signal,
     )
   } catch {
+    // The command exited non-zero: the submission provably did not land, so
+    // its record is cancelled even without a readback. An abort still
+    // propagates after the cancellation.
+    cancelStandaloneAutoMerge(context)
     context.signal?.throwIfAborted()
     return
   }
   assertLeaseCurrent(context)
-  if (after.state === "OPEN" && after.head === submission.head) return
-  // The merge may have landed from another actor; this submission failed, so
-  // its record is cancelled and the merge stays unattributed.
+  // A clean non-zero exit is affirmative evidence the merge did not land, so
+  // every readback outcome cancels the record: a merge LAZERS did not submit
+  // is never confirmed, whether it lands later or landed from another actor.
   cancelStandaloneAutoMerge(context)
 }
 

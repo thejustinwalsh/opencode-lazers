@@ -1450,3 +1450,171 @@ test("unmet review gates and a non-mergeable PR produce no merge submission", as
     }
   }
 })
+
+function failedImmediateMergeCommand(calls: string[][]) {
+  return async (_directory: string, _executable: "git" | "gh", args: string[]) => {
+    calls.push(args)
+    if (args[0] === "api")
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          allow_squash_merge: false,
+          allow_merge_commit: true,
+          allow_rebase_merge: false,
+        }),
+        stderr: "",
+      }
+    return { code: 1, stdout: "", stderr: "the merge failed" }
+  }
+}
+
+test("a cleanly failed immediate merge cancels its record even on an open head", async () => {
+  const f = standaloneAutoMergeFixture()
+  f.install()
+  try {
+    const calls: string[][] = []
+    expect(
+      await autoMergeReviewAction({
+        repository: f.repository,
+        controls: unavailableControls,
+        directory: "/project",
+        action: f.action,
+        host: {
+          observePullRequest: async () =>
+            standaloneRemote(f.head, f.base, standaloneReview(f.head, { autoMergeAllowed: false })),
+        },
+        command: failedImmediateMergeCommand(calls),
+      }),
+    ).toBe("retry")
+    expect(calls.map((args) => args[0])).toEqual(["api", "pr"])
+    expect(f.submissionRow()).toMatchObject({ submission_state: "cancelled" })
+    expect(f.completionCount()).toBe(0)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a foreign merge on the same head after a cleanly failed immediate submission is never attributed", async () => {
+  const f = standaloneAutoMergeFixture()
+  f.install()
+  try {
+    const calls: string[][] = []
+    expect(
+      await autoMergeReviewAction({
+        repository: f.repository,
+        controls: unavailableControls,
+        directory: "/project",
+        action: f.action,
+        host: {
+          observePullRequest: async () =>
+            standaloneRemote(f.head, f.base, standaloneReview(f.head, { autoMergeAllowed: false })),
+        },
+        command: failedImmediateMergeCommand(calls),
+      }),
+    ).toBe("retry")
+    expect(f.submissionRow()).toMatchObject({ submission_state: "cancelled" })
+    // The PR later merges on the same head, but nothing LAZERS submitted landed.
+    expect(
+      new PrDeliveryStore(f.repository).observe(
+        "/project",
+        f.targetID,
+        landedStandaloneRemote(f.head, f.base, "2026-12-08T15:00:00Z"),
+      ).state,
+    ).toBe("merged")
+    expect(f.submissionRow()).toMatchObject({
+      submission_state: "cancelled",
+      confirmed_at: null,
+    })
+    expect(f.completionCount()).toBe(0)
+    const attentionJson = f.repository.read((db) =>
+      db
+        .query<{ attentionJson: string | null }, [string, string]>(
+          `SELECT attention_json AS attentionJson FROM runner_pr_auto_merge_submissions
+           WHERE project_directory=? AND target_id=?`,
+        )
+        .get("/project", f.targetID),
+    )?.attentionJson
+    expect(attentionJson ?? null).toBeNull()
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a cleanly failed immediate merge cancels its record when the reconciliation readback fails", async () => {
+  const f = standaloneAutoMergeFixture()
+  f.install()
+  try {
+    let observations = 0
+    expect(
+      await autoMergeReviewAction({
+        repository: f.repository,
+        controls: unavailableControls,
+        directory: "/project",
+        action: f.action,
+        host: {
+          observePullRequest: async () => {
+            observations += 1
+            if (observations > 1) throw new Error("the readback is unavailable")
+            return standaloneRemote(
+              f.head,
+              f.base,
+              standaloneReview(f.head, { autoMergeAllowed: false }),
+            )
+          },
+        },
+        command: failedImmediateMergeCommand([]),
+      }),
+    ).toBe("retry")
+    expect(f.submissionRow()).toMatchObject({ submission_state: "cancelled" })
+    expect(f.completionCount()).toBe(0)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("an aborted reconciliation still cancels the failed submission and propagates the abort", async () => {
+  const f = standaloneAutoMergeFixture()
+  f.install()
+  try {
+    const controller = new AbortController()
+    let observations = 0
+    await expect(
+      autoMergeReviewAction({
+        repository: f.repository,
+        controls: unavailableControls,
+        directory: "/project",
+        action: f.action,
+        lease: { signal: controller.signal, assertCurrent: () => {} },
+        host: {
+          observePullRequest: async () => {
+            observations += 1
+            if (observations > 1) throw new Error("the readback is unavailable")
+            return standaloneRemote(
+              f.head,
+              f.base,
+              standaloneReview(f.head, { autoMergeAllowed: false }),
+            )
+          },
+        },
+        command: async (_directory, _executable, args) => {
+          if (args[0] === "api")
+            return {
+              code: 0,
+              stdout: JSON.stringify({
+                allow_squash_merge: false,
+                allow_merge_commit: true,
+                allow_rebase_merge: false,
+              }),
+              stderr: "",
+            }
+          controller.abort()
+          return { code: 1, stdout: "", stderr: "the merge failed" }
+        },
+      }),
+    ).rejects.toThrow(/aborted/i)
+    expect(f.submissionRow()).toMatchObject({ submission_state: "cancelled" })
+    expect(f.completionCount()).toBe(0)
+  } finally {
+    f.cleanup()
+  }
+})

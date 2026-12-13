@@ -481,3 +481,21 @@ test("readback recovery accepts only the exact submitted head and post-submissio
     f.cleanup()
   }
 })
+
+test("a live acknowledgement reopens a cancelled same-action record", () => {
+  const f = ledgerFixture()
+  try {
+    expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(true)
+    f.repository.atomic((db) => cancelAutoMergeSubmissionIn(db, "/project", f.targetID, f.head))
+    expect(submissionState(f)).toBe("cancelled")
+    // A foreign action's acknowledgement still cannot reopen the record.
+    const foreign: AutoMergeSubmission = { ...f.submission, actionID: "foreign-action" }
+    expect(acceptAutoMergeSubmission(f.repository, foreign)).toBe(false)
+    expect(submissionState(f)).toBe("cancelled")
+    // The same action's live acknowledgement reopens its own cancelled record.
+    expect(acceptAutoMergeSubmission(f.repository, f.submission)).toBe(true)
+    expect(submissionState(f)).toBe("submitted")
+  } finally {
+    f.cleanup()
+  }
+})
