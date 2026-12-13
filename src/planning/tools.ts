@@ -340,7 +340,7 @@ export function registerPlanningTools(
     editor.add({
       name: "lz-plan-draft",
       description:
-        'Store a plan as complete task drafts, revise it, finalize it or abandon it. A draft is exactly what lz-submit-task takes (minus idempotencyKey) plus draftID and dependsOn. action "store" without planningID starts a plan; with planningID and expectedRevision it adds a revision and never overwrites a newer one. Returns the breakdown, plan link and validation. Incomplete drafts are saved; tasking validates them before dispatch. "evidence" returns the owner answers and resolved findings about one draft, for a task review. "guide" returns a runbook.',
+        'Store or revise a plan with body: { plan, tasks }. Each item in body.tasks takes the lz-submit-task fields (minus idempotencyKey) plus draftID and dependsOn. action "store" without planningID starts a plan; with planningID and expectedRevision it adds a revision and never overwrites a newer one. Returns the breakdown, plan link and validation. Incomplete drafts are saved; tasking validates them before dispatch. "evidence" returns the owner answers and resolved findings about one draft, for a task review. "guide" returns a runbook.',
       input: PlanDraftInput,
       output: z.record(z.string(), z.unknown()),
       options: { codemode: true, permission: "lz-plan-draft" },
