@@ -41,6 +41,8 @@ export function harness(
     save?: ProfileOutcomeView
     /** Sessions of open tabs, for starting setup from Settings. */
     sessions?: { id: string; directory: string }[]
+    /** What a `setSetting` write answers instead of storing, to exercise a refused write. */
+    settingRefusal?: ProjectsOutcome
   } = {},
 ) {
   const tabs: { id: string; focus?: boolean }[] = []
@@ -105,7 +107,7 @@ export function harness(
     setSetting: (input: {
       scope: ProjectScope
       name: string
-      value: number | null | ProjectsListing["globalSettings"]["decisionModel"]
+      value: number | string | null | ProjectsListing["globalSettings"]["decisionModel"]
     }): ProjectsOutcome => {
       if (
         input.scope.kind === "global" &&
@@ -116,14 +118,17 @@ export function harness(
         settings.decisionModel = input.value
         return ok
       }
+      if (options.settingRefusal) return options.settingRefusal
       const project = find(input.scope)!
       const defaults: Record<string, number | null> = {
         limit: null,
         weight: 1,
         spendCeilingTokens: 5000,
       }
-      ;(project.settings as Record<string, number | null>)[input.name] =
-        typeof input.value === "number" ? input.value : (defaults[input.name] ?? null)
+      ;(project.settings as Record<string, number | string | null>)[input.name] =
+        typeof input.value === "number" || typeof input.value === "string"
+          ? input.value
+          : (defaults[input.name] ?? null)
       return ok
     },
   }

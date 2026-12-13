@@ -26,6 +26,13 @@ const FIRST_WINDOW = 16
 
 const scopeKey = (scope: ProjectScope) => (scope.kind === "global" ? "global" : scope.key)
 
+type PlanWorkspaceMode = ProjectView["settings"]["planWorkspaceMode"]
+/** The plan workspace modes in the per-project select, default first: isolated is the PR-based workflow. */
+const WORKSPACE_MODE_CHOICES: readonly { value: PlanWorkspaceMode; label: string }[] = [
+  { value: "isolated", label: "Isolated" },
+  { value: "shared", label: "Shared" },
+]
+
 /** A number field that saves as the owner types: a valid number stores it, an empty field clears it. */
 function parseField(text: string, whole: boolean): { value: number | null } | { error: string } {
   const trimmed = text.trim()
@@ -651,6 +658,54 @@ export function setupProjects(ctx: Ctx) {
       </Ui.SettingsRow>
     )
 
+    const PlanWorkspaceModeRow = (props: { project: ProjectView }) => {
+      const id = () => `${props.project.key}:planWorkspaceMode`
+      return (
+        <Ui.SettingsRow
+          title={
+            <SettingLabel child name="Plan workspace mode" hint={`in ${props.project.name}`} />
+          }
+          description={
+            <span class="lazers-projects-detail">
+              <span>
+                Where a new plan’s tasks work: isolated gives each task its own worktree, shared
+                keeps the plan’s writers serialized in one checkout. A plan that names its own mode
+                still wins.
+              </span>
+              <Show when={refusals()[id()]}>
+                {(message) => (
+                  <span class="lazers-projects-refusal" role="alert">
+                    {message()}
+                  </span>
+                )}
+              </Show>
+            </span>
+          }
+        >
+          <Ui.Select
+            label={`Plan workspace mode for ${props.project.name}`}
+            value={
+              props.project.settings.planWorkspaceMode ??
+              projectSettingDefs.planWorkspaceMode.builtIn
+            }
+            options={WORKSPACE_MODE_CHOICES}
+            onChange={(value) =>
+              void write(id(), () =>
+                ctx.client.rpc(Projects).setSetting(
+                  {
+                    scope: { kind: "project", key: props.project.key },
+                    name: "planWorkspaceMode",
+                    value,
+                  },
+                  { signal: signal() },
+                ),
+              )
+            }
+          />
+        </Ui.SettingsRow>
+      )
+    }
+
     return (
       <>
         <Ui.SettingsSection
@@ -704,6 +759,7 @@ export function setupProjects(ctx: Ctx) {
                 <VerificationGroup ctx={ctx} project={project} transport={transport} />
                 <PlanningSwitch project={project} />
                 <WorktreeCopyOnWriteSwitch project={project} />
+                <PlanWorkspaceModeRow project={project} />
               </>
             )}
           </For>
