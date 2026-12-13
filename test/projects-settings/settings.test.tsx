@@ -5,6 +5,7 @@ import solid from "vite-plugin-solid"
 import { build } from "vite"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { ProjectView } from "../../src/projects/contract.ts"
+import type { RepositoryReview } from "../../src/projects/setting-schemas.ts"
 
 const project = (
   over: Partial<ProjectView> & Pick<ProjectView, "key" | "code" | "name">,
@@ -28,6 +29,21 @@ const seed = [
   }),
   project({ key: "c", code: "GAM", name: "gamma", loaded: false }),
 ]
+
+/** A project whose PR rules are stored, so the row opens on a saved review. */
+const withReviewRules = (rules: RepositoryReview): ProjectView =>
+  project({
+    key: "a",
+    code: "ALP",
+    name: "alpha",
+    settings: {
+      limit: null,
+      weight: 1,
+      spendCeilingTokens: null,
+      setupDismissedAt: null,
+      repositoryReview: rules,
+    },
+  })
 
 const dom = new Window({ url: "https://projects-settings.localhost" })
 const globals = [
@@ -285,6 +301,82 @@ test("an invalid number is refused in the row and not sent", async () => {
   expect(ui.row("alpha").querySelector("[role=alert]")!.textContent).toBe(
     "Enter a whole number of 1 or more.",
   )
+  ui.close()
+})
+
+test("clearing the minimum approvals field keeps the saved count and asks for a value", async () => {
+  const ui = await open([withReviewRules({ requiredHumanApprovals: 3, retryTestJobs: [] })])
+  expect(ui.q("Minimum human approvals").value).toBe("3")
+  await ui.type("Minimum human approvals", "")
+  await ui.press("Save PR rules")
+  // Nothing is sent while the draft is empty, so no stored review carries an accidental 0.
+  expect(ui.api.calls.some((c) => c.method === "setSetting")).toBe(false)
+  expect(ui.api.stored("a").settings.repositoryReview).toMatchObject({ requiredHumanApprovals: 3 })
+  expect(ui.row("alpha").querySelector("[role=alert]")!.textContent).toBe(
+    "Enter a whole number of 0 to 50.",
+  )
+  // The row keeps its other drafts and keeps asking until a value is typed.
+  await ui.type("Test jobs to retry, separated by commas", "build")
+  await ui.press("Save PR rules")
+  expect(ui.api.calls.some((c) => c.method === "setSetting")).toBe(false)
+  expect(ui.q("Test jobs to retry, separated by commas").value).toBe("build")
+  ui.close()
+})
+
+test("a typed 0 is intentional and saves with no validation message", async () => {
+  const ui = await open([withReviewRules({ requiredHumanApprovals: 3, retryTestJobs: [] })])
+  await ui.type("Minimum human approvals", "0")
+  await ui.press("Save PR rules")
+  expect(ui.api.calls.findLast((call) => call.method === "setSetting")?.input).toMatchObject({
+    scope: { kind: "project", key: "a" },
+    name: "repositoryReview",
+    value: { requiredHumanApprovals: 0 },
+  })
+  expect(ui.api.stored("a").settings.repositoryReview).toMatchObject({ requiredHumanApprovals: 0 })
+  expect(ui.row("alpha").querySelector("[role=alert]")).toBeNull()
+  ui.close()
+})
+
+test("other PR-rules drafts survive the approvals error and save with the corrected count", async () => {
+  const ui = await open([withReviewRules({ requiredHumanApprovals: 3, retryTestJobs: ["unit"] })])
+  const jobs = "Test jobs to retry, separated by commas"
+  const mentions = "Review app GitHub logins to mention, separated by commas"
+  const drafts = "Required draft check names, separated by commas"
+  const confidence = "Comment skip confidence (0.5–1, blank to disable)"
+  await ui.type("Minimum human approvals", "")
+  await ui.type(jobs, "build, lint")
+  await ui.type(mentions, "@Pullfrog")
+  await ui.type(drafts, "ci")
+  await ui.type(confidence, "0.9")
+  await ui.press("Save PR rules")
+  expect(ui.api.calls.some((c) => c.method === "setSetting")).toBe(false)
+  expect(ui.row("alpha").querySelector("[role=alert]")!.textContent).toBe(
+    "Enter a whole number of 0 to 50.",
+  )
+  // Every draft is still in the row while the error is corrected.
+  expect(ui.q(jobs).value).toBe("build, lint")
+  expect(ui.q(mentions).value).toBe("@Pullfrog")
+  expect(ui.q(drafts).value).toBe("ci")
+  expect(ui.q(confidence).value).toBe("0.9")
+  await ui.type("Minimum human approvals", "2")
+  await ui.press("Save PR rules")
+  expect(ui.api.calls.findLast((call) => call.method === "setSetting")?.input).toMatchObject({
+    scope: { kind: "project", key: "a" },
+    name: "repositoryReview",
+    value: {
+      requiredHumanApprovals: 2,
+      retryTestJobs: ["build", "lint"],
+      reviewMentionApps: ["pullfrog"],
+      draftChecks: ["ci"],
+      commentSkipConfidence: 0.9,
+    },
+  })
+  // The corrected count and every edit are stored together and shown back.
+  expect(ui.api.stored("a").settings.repositoryReview).toMatchObject({
+    requiredHumanApprovals: 2,
+    retryTestJobs: ["build", "lint"],
+  })
+  expect(ui.q("Minimum human approvals").value).toBe("2")
   ui.close()
 })
 
