@@ -75,7 +75,8 @@ export const schemaModules = {
     ],
   },
   "runner-pr-delivery": {
-    generation: 8,
+    // 9: standalone auto-merge submission attribution and confirmed completions.
+    generation: 9,
     source: "src/runner/pr-delivery/store.ts",
     tables: [
       "runner_pr_deliveries",
@@ -85,6 +86,8 @@ export const schemaModules = {
       "runner_pr_check_decisions",
       "runner_pr_comment_decisions",
       "runner_pr_feedback_responses",
+      "runner_pr_auto_merge_submissions",
+      "runner_pr_auto_merge_completions",
     ],
   },
   runner: {
