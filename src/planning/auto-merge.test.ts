@@ -1514,11 +1514,12 @@ test("a foreign merge on the same head after a cleanly failed immediate submissi
     ).toBe("retry")
     expect(f.submissionRow()).toMatchObject({ submission_state: "cancelled" })
     // The PR later merges on the same head, but nothing LAZERS submitted landed.
+    // The merge postdates the failed attempt, so a stale record would confirm.
     expect(
       new PrDeliveryStore(f.repository).observe(
         "/project",
         f.targetID,
-        landedStandaloneRemote(f.head, f.base, "2026-12-08T15:00:00Z"),
+        landedStandaloneRemote(f.head, f.base, new Date(Date.now() + 1_000).toISOString()),
       ).state,
     ).toBe("merged")
     expect(f.submissionRow()).toMatchObject({
