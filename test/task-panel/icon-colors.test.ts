@@ -22,16 +22,10 @@ const paints = (body: string, token: RegExp) =>
 const statusColor = /--task-tone-|--icon-(success|warning|critical)|--icon-interactive/
 const successColor = /--task-tone-success|--icon-success/
 
-test("green identifies integrated tasks and open pull requests", () => {
+test("green identifies integrated tasks", () => {
   const green = rules.filter(([, body]) => paints(body, successColor))
   expect(green.length).toBeGreaterThan(0)
   for (const [selector] of green) {
-    if (selector.includes(".lazers-tasks-row-pr")) {
-      expect(selector).toBe(
-        '.lazers-tasks-row-pr:is([data-status="Open"], [data-status="Ready to merge"])',
-      )
-      continue
-    }
     for (const part of selector.replace(/:is\([^)]*\)/g, "X").split(",")) {
       expect(part).toMatch(/data-tone="integrated"/)
     }
@@ -43,6 +37,52 @@ test("green identifies integrated tasks and open pull requests", () => {
   expect(css).toMatch(
     /activity-indicator\[data-state="active"\]\s*\{\s*background: var\(--task-tone-running\)/,
   )
+})
+
+test("the merged pull-request badge keeps its own selector and accessible status", async () => {
+  const { taskPullRequestLink } = await import("../../src/tasks/pull-request-link.ts")
+  const merged = taskPullRequestLink({
+    url: "https://github.com/acme/tools/pull/52",
+    state: "MERGED",
+    draft: false,
+    review: null,
+  })
+  // The presentation is the badge's only source: merged keeps its own color and a
+  // label whose accessible name carries the status.
+  expect(merged?.status).toBe("Merged")
+  expect(merged?.color).toBe("merged")
+  expect(merged?.label).toBe("Open PR #52 on GitHub · Merged")
+
+  // The row anchor renders that color and label; the legacy data-status hook is gone.
+  const panel = readFileSync(
+    fileURLToPath(new URL("../../src/tasks/panel.tsx", import.meta.url)),
+    "utf8",
+  )
+  const anchor = /<a\b[^>]*class="lazers-tasks-row-pr"[\s\S]*?<\/a>/.exec(panel)?.[0]
+  expect(anchor).toBeTruthy()
+  expect(anchor).toContain("data-pr-color={pr().color}")
+  expect(anchor).toContain("aria-label={pr().label}")
+  expect(anchor).not.toContain("data-status")
+
+  // Exactly one badge rule per state paints its own Primer token. Merged stays on
+  // its own selector: no rule falls back to a legacy data-status selector, the open
+  // rule never widens to merged, and no badge rule paints with a status/success token
+  // or reaches the task glyph's tone.
+  const badge = rules.filter(([selector]) => selector.includes(".lazers-tasks-row-pr"))
+  for (const [selector, body] of badge) {
+    expect(selector).not.toContain("data-status")
+    expect(selector).not.toContain("data-tone")
+    expect(paints(body, successColor)).toBe(false)
+  }
+  for (const color of ["open", "merged"] as const) {
+    const own = badge.filter(([selector]) => selector.includes(`[data-pr-color="${color}"]`))
+    expect(own).toHaveLength(1)
+    expect(paints(own[0]![1], new RegExp(`--task-pr-${color}`))).toBe(true)
+  }
+  for (const [selector] of badge.filter(([selector]) =>
+    selector.includes('[data-pr-color="open"]'),
+  ))
+    expect(selector).not.toContain('[data-pr-color="merged"]')
 })
 
 test("the link icons carry no status color and no sequencing icon exists", () => {
