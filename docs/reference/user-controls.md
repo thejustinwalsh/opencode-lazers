@@ -4,6 +4,8 @@
 
 Select **Architect** from OpenCode Desktop's agent list. Describe the feature or change you want. Architect plans the work and requests runtime dispatch when the plan has enough detail.
 
+After a task is accepted, its row reads **Accepted** and **Progress** stays at **Review** while the bound Architect reviews the result and decides the next action. The runtime wakes that Architect session with the accepted result; choose **Open Architect** in the task's actions to open the session.
+
 OpenCode permissions still control native tools and file access. Answer any permission prompt that OpenCode shows.
 
 ## Tasks
