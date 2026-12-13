@@ -112,7 +112,16 @@ export async function autoMergeReviewAction(
   const current = currentFacts(context)
   if (!reviewActionIsCurrent(context, current)) return "retry"
   if (current.delivery?.state === "stacked") return mergeStackedReviewAction(context)
-  if (current.delivery?.state !== "standalone") return "retry"
+  if (current.delivery?.state !== "standalone") {
+    // A delivery-first restart can confirm this head's submission before the
+    // action re-runs; the landed merge already has its record.
+    if (
+      current.delivery?.state === "merged" &&
+      ownsAutoMergeSubmission(context.repository, submissionFor(context))
+    )
+      return "submitted"
+    return "retry"
+  }
   return mergeStandaloneReviewAction(context)
 }
 
@@ -191,8 +200,12 @@ async function mergeStandaloneReviewAction(
   const submission = submissionFor(context)
   if (!review || !matchesStandaloneReview(context, beforeObservation, observed, pullRequest.number))
     // The reviewed head may have landed while its acknowledgement was lost;
-    // only the exact readback of a persisted submission recovers it.
-    return recoverLostAcknowledgement(context, submission, observed) ? "submitted" : "retry"
+    // only the exact readback of a persisted submission recovers it. A
+    // delivery-first confirmation already holds this head's submission.
+    return recoverLostAcknowledgement(context, submission, observed) ||
+      ownsAutoMergeSubmission(context.repository, submission)
+      ? "submitted"
+      : "retry"
   if (review.autoMergeEnabled === true) return reconcileLiveAutoMerge(context, submission, observed)
   if (review.autoMergeEnabled !== false) return "retry"
   // GitHub reports no deferred auto-merge on this head, so any prior LAZERS

@@ -147,6 +147,9 @@ export function recordAutoMergeAttempt(
 }
 
 // Either the CLI acknowledgement or PR Delivery's verified read can arrive first.
+// A live CLI acknowledgement also reopens a record cancelled by a concurrent
+// readback: the ack is direct evidence of this action's submission, while the
+// cancelling read may predate the submission taking effect.
 function acceptAutoMergeSubmissionIn(
   db: Database,
   projectDirectory: string,
@@ -160,7 +163,7 @@ function acceptAutoMergeSubmissionIn(
          SET submission_state='submitted',enabled_at=coalesce(?,enabled_at)
          WHERE project_directory=? AND target_id=? AND repository=?
            AND pull_request_number=? AND head=?
-           AND action_id=? AND submission_state IN ('attempted','submitted')
+           AND action_id=? AND submission_state IN ('attempted','submitted','cancelled')
            AND confirmed_at IS NULL`,
       )
       .run(

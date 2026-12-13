@@ -1215,6 +1215,180 @@ test("a lost immediate-merge acknowledgement is confirmed from the exact landed 
   f.cleanup()
 })
 
+test("a delivery readback during a live immediate merge does not lose the acknowledgement", async () => {
+  const f = standaloneAutoMergeFixture()
+  f.install()
+  try {
+    const delivery = new PrDeliveryStore(f.repository)
+    const calls: string[][] = []
+    expect(
+      await autoMergeReviewAction({
+        repository: f.repository,
+        controls: unavailableControls,
+        directory: "/project",
+        action: f.action,
+        host: {
+          observePullRequest: async () =>
+            standaloneRemote(f.head, f.base, standaloneReview(f.head, { autoMergeAllowed: false })),
+        },
+        command: async (_directory, _executable, args) => {
+          calls.push(args)
+          if (args[0] === "api")
+            return {
+              code: 0,
+              stdout: JSON.stringify({
+                allow_squash_merge: false,
+                allow_merge_commit: true,
+                allow_rebase_merge: false,
+              }),
+              stderr: "",
+            }
+          // An explicit reconciliation reads GitHub while the merge command runs:
+          // the PR is still open and an immediate merge enables no auto-merge.
+          expect(
+            delivery.observe(
+              "/project",
+              f.targetID,
+              standaloneRemote(
+                f.head,
+                f.base,
+                standaloneReview(f.head, { autoMergeAllowed: false }),
+              ),
+            ).state,
+          ).toBe("standalone")
+          return { code: 0, stdout: "", stderr: "" }
+        },
+      }),
+    ).toBe("submitted")
+    expect(calls.map((args) => args[0])).toEqual(["api", "pr"])
+    expect(
+      delivery.observe(
+        "/project",
+        f.targetID,
+        landedStandaloneRemote(f.head, f.base, "2026-12-08T15:00:00Z"),
+      ).state,
+    ).toBe("merged")
+    expect(f.submissionRow()).toMatchObject({
+      submission_state: "submitted",
+      confirmed_at: expect.any(Number),
+      merged_at: "2026-12-08T15:00:00Z",
+    })
+    expect(f.completionCount()).toBe(1)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("an action re-run after a delivery-first confirmation reports submitted", async () => {
+  const f = standaloneAutoMergeFixture()
+  f.install()
+  let merged = false
+  let mergedAt: string | null = null
+  const host = {
+    observePullRequest: async () =>
+      merged
+        ? {
+            ...standaloneRemote(f.head, f.base),
+            state: "MERGED" as const,
+            mergedAt: mergedAt!,
+            mergeCommit: "f".repeat(40),
+          }
+        : standaloneRemote(f.head, f.base, standaloneReview(f.head, { autoMergeAllowed: false })),
+  }
+  const command = async (_directory: string, _executable: "git" | "gh", args: string[]) => {
+    if (args[0] === "api")
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          allow_squash_merge: false,
+          allow_merge_commit: true,
+          allow_rebase_merge: false,
+        }),
+        stderr: "",
+      }
+    merged = true
+    mergedAt = new Date(Date.now() + 1_000).toISOString()
+    throw new Error("lost acknowledgement after GitHub merged the pull request")
+  }
+  await expect(
+    autoMergeReviewAction({
+      repository: f.repository,
+      controls: unavailableControls,
+      directory: "/project",
+      action: f.action,
+      host,
+      command,
+    }),
+  ).rejects.toThrow("lost acknowledgement")
+  const reopened = f.reopen()
+  // The delivery observation lands before the re-run action confirms the attempt.
+  expect(
+    new PrDeliveryStore(reopened).observe(
+      "/project",
+      f.targetID,
+      landedStandaloneRemote(f.head, f.base, mergedAt!),
+    ).state,
+  ).toBe("merged")
+  expect(f.completionCount()).toBe(1)
+  expect(
+    await autoMergeReviewAction({
+      repository: reopened,
+      controls: unavailableControls,
+      directory: "/project",
+      action: f.action,
+      host,
+      command,
+    }),
+  ).toBe("submitted")
+  f.cleanup()
+})
+
+test("an action re-run before delivery catches up reports submitted for an acknowledged merge", async () => {
+  const f = standaloneAutoMergeFixture()
+  f.install()
+  let merged = false
+  const host = {
+    observePullRequest: async () =>
+      merged
+        ? {
+            ...standaloneRemote(f.head, f.base),
+            state: "MERGED" as const,
+            mergedAt: new Date(Date.now() + 1_000).toISOString(),
+            mergeCommit: "f".repeat(40),
+          }
+        : standaloneRemote(f.head, f.base, standaloneReview(f.head, { autoMergeAllowed: false })),
+  }
+  const command = async (_directory: string, _executable: "git" | "gh", args: string[]) => {
+    if (args[0] === "api")
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          allow_squash_merge: false,
+          allow_merge_commit: true,
+          allow_rebase_merge: false,
+        }),
+        stderr: "",
+      }
+    merged = true
+    return { code: 0, stdout: "", stderr: "" }
+  }
+  const input = {
+    repository: f.repository,
+    controls: unavailableControls,
+    directory: "/project",
+    action: f.action,
+    host,
+    command,
+  }
+  // The first run acknowledges the immediate merge; the action's disposition
+  // is never recorded and delivery has not observed the merge yet.
+  expect(await autoMergeReviewAction(input)).toBe("submitted")
+  expect(f.submissionRow()).toMatchObject({ submission_state: "submitted" })
+  // The re-run sees the landed merge while delivery is still standalone.
+  expect(await autoMergeReviewAction(input)).toBe("submitted")
+  f.cleanup()
+})
+
 test("a repository without a permitted merge method stays operator-controlled", async () => {
   const f = standaloneAutoMergeFixture()
   f.install()
