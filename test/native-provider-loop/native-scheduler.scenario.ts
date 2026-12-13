@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { $ } from "bun"
 import { Database } from "bun:sqlite"
 import { realpathSync, rmSync } from "node:fs"
+import { join } from "node:path"
 import { withNativeServer } from "./native-server.fixture.ts"
 import { RECEIPT_PATH, WRITE_TOOL, type CapturedRequest } from "./native-host.fixture.ts"
 import {
@@ -137,6 +138,16 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       agent: "architect",
       model: NATIVE_MODEL,
     })
+    const faultMarker = join(fixture.state, "worktree-disk-fault")
+    await client.project.update({
+      projectID: owner.projectID,
+      commands: {
+        start: `if mkdir '${faultMarker}' 2>/dev/null; then
+  echo 'fatal: cannot create directory: No space left on device (ENOSPC)' >&2
+  exit 28
+fi`,
+      },
+    })
     await client.session.prompt({
       sessionID: owner.id,
       text: "Submit and admit the native-provider-loop fixture task, then let LAZERS run it.",
@@ -150,6 +161,27 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
     const planID = submittedPlanID
     expect(taskID).toMatch(/^[0-9a-f-]{36}$/)
     expect(planID).toMatch(/^[0-9a-f-]{36}$/)
+
+    const faultDatabase = new Database(`${fixture.dataDirectory}/tasks.sqlite`, {
+      readonly: true,
+      strict: true,
+    })
+    const failedStartup = faultDatabase.query<
+      { attempt_id: string; state: string; receipt: string | null },
+      [string]
+    >("SELECT attempt_id,state,receipt FROM runner_effects WHERE plan_id=? AND kind='worktree'")
+    let reservedAttemptID: string
+    try {
+      const failed = await waitFor(() => {
+        const row = failedStartup.get(planID)
+        return row?.state === "uncertain" ? row : undefined
+      }, "the scheduled native checkout to report disk exhaustion")
+      expect(failed.receipt).toContain("ENOSPC")
+      expect(JSON.parse(failed.receipt!).startupRetry?.dueAt).toBeGreaterThan(Date.now())
+      reservedAttemptID = failed.attempt_id
+    } finally {
+      faultDatabase.close()
+    }
 
     const worker = await waitFor(
       () =>
@@ -214,6 +246,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
           "SELECT r.attempt_id,r.assignment_id,r.input_id,r.state,r.result FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id WHERE a.task_id=? AND r.assignment_id=a.message_id",
         )
         .get(taskID)!
+      expect(before.attempt_id).toBe(reservedAttemptID)
       expect(before.state).toBe("submitted")
       const responses = fixture.provider.toolExecutions
         .filter((e) => e.tool === IMPLEMENTATION_TOOL && e.sessionID === worker)
