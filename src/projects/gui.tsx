@@ -44,6 +44,20 @@ function parseField(text: string, whole: boolean): { value: number | null } | { 
 }
 
 /**
+ * The minimum-approvals draft as the text to save. Unlike `parseField`, an empty field is not a
+ * clear: `Number("")` is 0, which would silently relax the review rules, so a cleared draft answers
+ * with an error and the saved count stands until a value is entered. A typed 0 is intentional.
+ */
+function approvalsField(
+  draft: string | undefined,
+  saved: number,
+): { value: string } | { error: string } {
+  if (draft === undefined) return { value: String(saved) }
+  if (!draft.trim()) return { error: "Enter a whole number of 0 to 50." }
+  return { value: draft }
+}
+
+/**
  * The Projects section of the LAZERS settings page: dispatch pause for all projects and for each
  * one, a project's code, and its limit, weight and spend ceiling. The rows are two streams over
  * the stored overview (`projects.list`, `projects.global`), so a write shows when it is stored
@@ -315,7 +329,9 @@ export function setupProjects(ctx: Ctx) {
       const [mentionApps, setMentionApps] = createSignal<string>()
       const savedMentionApps = () => settings().reviewMentionApps?.join(", ") ?? ""
       const save = async () => {
-        const approvals = count() ?? String(settings().requiredHumanApprovals)
+        const approvalsDraft = approvalsField(count(), settings().requiredHumanApprovals)
+        if ("error" in approvalsDraft) return refuse(props.project.key, approvalsDraft.error)
+        const approvals = approvalsDraft.value
         const names = jobs() ?? settings().retryTestJobs.join(", ")
         const draftNames = draftJobs() ?? settings().draftChecks?.join(", ") ?? ""
         const confidence = (cutoff() ?? savedCutoff()).trim()
