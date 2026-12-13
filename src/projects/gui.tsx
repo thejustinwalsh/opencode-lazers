@@ -353,68 +353,89 @@ export function setupProjects(ctx: Ctx) {
       return (
         <Ui.SettingsRow
           title={`PR rules for ${props.project.name}`}
-          description="Set the minimum human approvals and the GitHub Actions test jobs to retry once before waking the Architect."
+          description={
+            <span class="lazers-projects-detail">
+              <span>
+                Set the minimum human approvals and the GitHub Actions test jobs to retry once
+                before waking the Architect.
+              </span>
+              <span class="lazers-projects-fields">
+                <label class="lazers-projects-field">
+                  <span>Human approvals</span>
+                  <span class="lazers-projects-number">
+                    <Ui.TextInput
+                      label="Minimum human approvals"
+                      class="lazers-settings-number"
+                      value={count() ?? String(settings().requiredHumanApprovals)}
+                      onInput={setCount}
+                      onSubmit={save}
+                    />
+                  </span>
+                </label>
+                <label class="lazers-projects-field">
+                  <span>Required draft checks</span>
+                  <span class="lazers-projects-names">
+                    <Ui.TextInput
+                      label="Required draft check names, separated by commas"
+                      value={draftJobs() ?? settings().draftChecks?.join(", ") ?? ""}
+                      onInput={setDraftJobs}
+                      onSubmit={save}
+                    />
+                  </span>
+                </label>
+                <label class="lazers-projects-field">
+                  <span>Test jobs</span>
+                  <span class="lazers-projects-names">
+                    <Ui.TextInput
+                      label="Test jobs to retry, separated by commas"
+                      value={jobs() ?? settings().retryTestJobs.join(", ")}
+                      onInput={setJobs}
+                      onSubmit={save}
+                    />
+                  </span>
+                </label>
+                <label class="lazers-projects-field">
+                  <span>Mention review apps</span>
+                  <span class="lazers-projects-names">
+                    <Ui.TextInput
+                      label="Review app GitHub logins to mention, separated by commas"
+                      placeholder="@pullfrog"
+                      value={mentionApps() ?? savedMentionApps()}
+                      onInput={setMentionApps}
+                      onSubmit={save}
+                    />
+                  </span>
+                </label>
+                <label class="lazers-projects-field">
+                  <span>Comment skip confidence</span>
+                  <span class="lazers-projects-number">
+                    <Ui.TextInput
+                      label="Comment skip confidence (0.5–1, blank to disable)"
+                      value={cutoff() ?? savedCutoff()}
+                      onInput={setCutoff}
+                      onSubmit={save}
+                    />
+                  </span>
+                </label>
+              </span>
+            </span>
+          }
         >
-          <label>
-            Human approvals{" "}
-            <Ui.TextInput
-              label="Minimum human approvals"
-              class="lazers-settings-number"
-              value={count() ?? String(settings().requiredHumanApprovals)}
-              onInput={setCount}
-              onSubmit={save}
-            />
-          </label>
-          <label>
-            Required draft checks{" "}
-            <Ui.TextInput
-              label="Required draft check names, separated by commas"
-              value={draftJobs() ?? settings().draftChecks?.join(", ") ?? ""}
-              onInput={setDraftJobs}
-              onSubmit={save}
-            />
-          </label>
-          <label>
-            Test jobs{" "}
-            <Ui.TextInput
-              label="Test jobs to retry, separated by commas"
-              value={jobs() ?? settings().retryTestJobs.join(", ")}
-              onInput={setJobs}
-              onSubmit={save}
-            />
-          </label>
-          <label>
-            Mention review apps{" "}
-            <Ui.TextInput
-              label="Review app GitHub logins to mention, separated by commas"
-              placeholder="@pullfrog"
-              value={mentionApps() ?? savedMentionApps()}
-              onInput={setMentionApps}
-              onSubmit={save}
-            />
-          </label>
-          <label>
-            Comment skip confidence{" "}
-            <Ui.TextInput
-              label="Comment skip confidence (0.5–1, blank to disable)"
-              value={cutoff() ?? savedCutoff()}
-              onInput={setCutoff}
-              onSubmit={save}
-            />
-          </label>
-          <Ui.Button
-            size="small"
-            disabled={
-              count() === undefined &&
-              jobs() === undefined &&
-              draftJobs() === undefined &&
-              mentionApps() === undefined &&
-              cutoff() === undefined
-            }
-            onClick={save}
-          >
-            Save PR rules
-          </Ui.Button>
+          <div class="lazers-projects-controls">
+            <Ui.Button
+              size="small"
+              disabled={
+                count() === undefined &&
+                jobs() === undefined &&
+                draftJobs() === undefined &&
+                mentionApps() === undefined &&
+                cutoff() === undefined
+              }
+              onClick={save}
+            >
+              Save PR rules
+            </Ui.Button>
+          </div>
         </Ui.SettingsRow>
       )
     }
@@ -706,6 +727,8 @@ const projectsStyles = `
 .lazers-projects-fields { display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; margin-top:4px; }
 .lazers-projects-number { display:inline-flex; width:96px; min-width:0; }
 .lazers-projects-number > * { width:100%; min-width:0; }
+.lazers-projects-names { display:inline-flex; width:200px; max-width:100%; min-width:0; }
+.lazers-projects-names > * { width:100%; min-width:0; }
 .lazers-projects-path { color:var(--text-weak); font-family:var(--font-family-mono, ui-monospace, monospace); font-size:12px; overflow-wrap:anywhere; }
 .lazers-projects-note { color:var(--text-weak); font-size:12px; }
 .lazers-projects-refusal { color:var(--text-critical-base, var(--icon-critical-base)); font-size:12px; }

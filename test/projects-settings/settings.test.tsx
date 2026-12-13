@@ -266,6 +266,31 @@ test("limit and weight save on change; clearing a value falls back to the defaul
 
 test("project PR rules save optional review mention app logins", async () => {
   const ui = await open(seed.slice(0, 1))
+  // The row passes one width-bounded container as its control slot: the heading and
+  // description keep the text column, the five labeled fields live in the description's
+  // field container and only the Save button follows, so the row fits the native width.
+  const rulesRow = [...ui.root.querySelectorAll(".fixture-row")].find((row) =>
+    row.textContent!.includes("PR rules for alpha"),
+  )!
+  expect([...rulesRow.children].map((el) => el.className)).toEqual([
+    "fixture-title",
+    "fixture-description",
+    "lazers-projects-controls",
+  ])
+  const fields = rulesRow.querySelector<HTMLElement>(
+    ".fixture-description .lazers-projects-fields",
+  )!
+  for (const name of [
+    "Minimum human approvals",
+    "Required draft check names, separated by commas",
+    "Test jobs to retry, separated by commas",
+    "Review app GitHub logins to mention, separated by commas",
+    "Comment skip confidence (0.5–1, blank to disable)",
+  ])
+    expect(fields.querySelector(`[aria-label="${name}"]`)).not.toBeNull()
+  expect(rulesRow.querySelector(".lazers-projects-controls button")!.textContent).toBe(
+    "Save PR rules",
+  )
   const label = "Review app GitHub logins to mention, separated by commas"
   expect(ui.q(label).value).toBe("")
   await ui.type(label, "@Pullfrog, another-app")
