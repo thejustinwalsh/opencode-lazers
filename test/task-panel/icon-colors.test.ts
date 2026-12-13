@@ -64,20 +64,28 @@ test("the merged pull-request badge keeps its own selector and accessible status
   expect(anchor).toContain("aria-label={pr().label}")
   expect(anchor).not.toContain("data-status")
 
-  // Exactly one badge rule per state paints its own Primer token. Merged stays on
-  // its own selector: no rule falls back to a legacy data-status selector, the open
-  // rule never widens to merged, and no badge rule paints with a status/success token
-  // or reaches the task glyph's tone.
+  // Exactly one badge rule per state paints its Primer token; the neutral (attached)
+  // state deliberately shares the draft token. Merged stays on its own selector: no
+  // rule falls back to a legacy data-status selector, the open rule never widens to
+  // merged, and no badge rule paints with a status/success token or reaches the task
+  // glyph's tone.
   const badge = rules.filter(([selector]) => selector.includes(".lazers-tasks-row-pr"))
   for (const [selector, body] of badge) {
     expect(selector).not.toContain("data-status")
     expect(selector).not.toContain("data-tone")
     expect(paints(body, successColor)).toBe(false)
   }
-  for (const color of ["open", "merged"] as const) {
+  const badgeTokens = {
+    open: "open",
+    merged: "merged",
+    closed: "closed",
+    draft: "draft",
+    neutral: "draft",
+  } as const
+  for (const [color, token] of Object.entries(badgeTokens)) {
     const own = badge.filter(([selector]) => selector.includes(`[data-pr-color="${color}"]`))
-    expect(own).toHaveLength(1)
-    expect(paints(own[0]![1], new RegExp(`--task-pr-${color}`))).toBe(true)
+    expect(own, `exactly one badge rule for ${color}`).toHaveLength(1)
+    expect(paints(own[0]![1], new RegExp(`--task-pr-${token}`))).toBe(true)
   }
   for (const [selector] of badge.filter(([selector]) =>
     selector.includes('[data-pr-color="open"]'),
