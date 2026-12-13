@@ -18,6 +18,9 @@ import {
   nativeWorktreeFailureEvidence,
   nativeWorktreeFailureFromReceipt,
   UNCERTAIN_EFFECT_RECEIPT_SCHEMA,
+  worktreeDiskFull,
+  worktreeRetryDelays,
+  worktreeRetryOf,
 } from "./startup-recovery.ts"
 import type { AttemptRow, EffectRow, PlanRow } from "./store.ts"
 import { planIs } from "./identity-read.ts"
@@ -35,6 +38,7 @@ export type JournalDeps = {
     authorization: StartupRecoveryAuthorization,
   ) => boolean
   holdAdoption: AdoptionExecution["holdAdoption"]
+  wakeScheduler?: (delay: number) => void
 }
 
 /**
@@ -50,7 +54,7 @@ export class RuntimeJournal {
 
   constructor(
     private readonly core: RuntimeCore,
-    deps: JournalDeps,
+    private readonly deps: JournalDeps,
   ) {
     this.adoptionExecution = { holdAdoption: (...args) => deps.holdAdoption(...args) }
     this.workerObservationCurrent = (...args) => deps.workerObservationCurrent(...args)
@@ -338,6 +342,16 @@ export class RuntimeJournal {
     const nativeFailure = ["worktree", "worktree-recovery", "graph-worktree"].includes(effect.kind)
       ? (nativeWorktreeFailureEvidence(error) ?? nativeWorktreeFailureFromReceipt(effect.receipt))
       : undefined
+    const message = errorText(error)
+    const retryCount = worktreeRetryOf(effect.receipt)?.count ?? 0
+    const retryDelay = worktreeRetryDelays[retryCount]
+    const startupRetry =
+      effect.kind === "worktree" && worktreeDiskFull(message)
+        ? {
+            count: retryCount,
+            dueAt: retryDelay === undefined ? null : this.core.now() + retryDelay,
+          }
+        : undefined
     const changed = this.store.fenced(
       this.owner,
       fence,
@@ -349,7 +363,8 @@ export class RuntimeJournal {
           .run(
             JSON.stringify({
               ...(!nativeFailure ? { schema: UNCERTAIN_EFFECT_RECEIPT_SCHEMA } : {}),
-              error: errorText(error),
+              error: message,
+              ...(startupRetry && { startupRetry }),
               ...(result === undefined ? {} : { result }),
               ...(nativeFailure ? { nativeFailure } : {}),
             }),
@@ -357,6 +372,7 @@ export class RuntimeJournal {
           ).changes,
     )
     if (changed !== 1) return
+    if (startupRetry?.dueAt != null) this.deps.wakeScheduler?.(startupRetry.dueAt - this.core.now())
     // A check reads its candidate: the next pass supersedes the uncertain run and runs it again.
     if (isRerunnableEffect(effect.kind)) return
     const plan = this.store.plan(effect.plan_id)
@@ -374,7 +390,7 @@ export class RuntimeJournal {
         return
     }
     {
-      const reason = `Recovery uncertain for ${effect.kind} ${effect.id}: ${errorText(error)}`
+      const reason = `Recovery uncertain for ${effect.kind} ${effect.id}: ${message}`
       const payload = JSON.parse(effect.payload) as { adoptionID?: unknown }
       if (effect.kind.startsWith("adoption-") && typeof payload.adoptionID === "string")
         this.adoptionExecution.holdAdoption(plan, payload.adoptionID, reason, "pending", fence)

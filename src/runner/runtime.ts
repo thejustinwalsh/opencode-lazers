@@ -455,6 +455,7 @@ export class TaskRuntime {
       ...this.planWorkspaceCoreDependencies(),
     }
     this.journal = new RuntimeJournal(this.core, {
+      wakeScheduler: this.wakeScheduler,
       workerObservationCurrent: (...args) =>
         this.workerObservation.workerObservationCurrent(...args),
       startupRecoveryAuthorization: (...args) =>
@@ -494,6 +495,8 @@ export class TaskRuntime {
       retainedDependencyInstaller: this.retainedDependencyInstaller,
     })
     this.effectReconciliation = new EffectReconciliation(this.core, {
+      wakeScheduler: this.wakeScheduler,
+      preparationAllowed: (attempt) => this.dispatchModule.preparationAllowed(attempt),
       supersedeEffect: (...args) => this.journal.supersedeEffect(...args),
       uncertain: (...args) => this.journal.uncertain(...args),
       hold: (...args) => this.journal.hold(...args),

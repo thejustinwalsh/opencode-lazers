@@ -13,7 +13,8 @@ import { checkSucceeded } from "./checks.ts"
 import { protectedPaths } from "./scope.ts"
 import type { WorkerInstruction } from "./host.ts"
 import { hostMessageByID } from "./host-reads.ts"
-import { nativeWorktreeFailureFromReceipt } from "./startup-recovery.ts"
+import { nativeWorktreeFailureFromReceipt, worktreeRetryOf } from "./startup-recovery.ts"
+import type { Dispatch } from "./dispatch.ts"
 import { forgetVerificationActivity, verificationActivityKey } from "./verification-activities.ts"
 import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import { sameNativeModel } from "./model-route.ts"
@@ -49,6 +50,8 @@ export type EffectReconciliationDeps = {
     startupRecoveryReason: string,
   ) => void
   requestRetick: RetickRequest
+  wakeScheduler?: (delay: number) => void
+  preparationAllowed: Dispatch["preparationAllowed"]
 }
 
 /**
@@ -69,7 +72,7 @@ export class EffectReconciliation {
 
   constructor(
     private readonly core: RuntimeCore,
-    deps: EffectReconciliationDeps,
+    private readonly deps: EffectReconciliationDeps,
   ) {
     this.supersedeEffect = (...args) => deps.supersedeEffect(...args)
     this.uncertain = (...args) => deps.uncertain(...args)
@@ -448,10 +451,22 @@ export class EffectReconciliation {
     const nativeFailure = effect.kind.startsWith("adoption-")
       ? undefined
       : nativeWorktreeFailureFromReceipt(effect.receipt)
-    const startupRecoveryReason = startupWorktreeRecoveryReason(effect, nativeFailure)
+    const retry =
+      effect.kind === "worktree" && effect.state === "uncertain"
+        ? worktreeRetryOf(effect.receipt)
+        : undefined
+    const startupRecoveryReason = startupWorktreeRecoveryReason(
+      effect,
+      retry ? undefined : nativeFailure,
+    )
+    const retryWorkspace =
+      retry && retry.dueAt !== null
+        ? await this.retryStartupWorktree(effect, payload, fence, retry)
+        : undefined
+    if (retryWorkspace === false) return true
     // A typed native failure is affirmative terminal evidence, not a lost
     // success response. It can never be promoted to a ready workspace.
-    if (nativeFailure && effect.state === "uncertain") return false
+    if (!retryWorkspace && (nativeFailure || retry) && effect.state === "uncertain") return false
     if (
       effect.kind.startsWith("adoption-") &&
       effect.state === "intended" &&
@@ -460,7 +475,8 @@ export class EffectReconciliation {
       this.supersedeEffect(effect, "Its adoption has ended", fence)
       return true
     }
-    const workspace = await this.resolveWorktreeEffect(effect, payload, nativeFailure)
+    const workspace =
+      retryWorkspace ?? (await this.resolveWorktreeEffect(effect, payload, nativeFailure))
     if (!workspace) return false
     const finalized = await this.finalizeWorktreeEffectBranch(
       effect,
@@ -496,6 +512,75 @@ export class EffectReconciliation {
     if (startupRecoveryReason && effect.attempt_id)
       this.resumeStartupRecovery(effect, fence, workspace, startupRecoveryReason)
     return true
+  }
+
+  private async retryStartupWorktree(
+    effect: EffectRow,
+    payload: { workspace: string; base: string },
+    fence: number,
+    retry: { count: number; dueAt: number | null },
+  ): Promise<string | false | undefined> {
+    const permitted = () => {
+      const plan = this.store.plan(effect.plan_id)
+      const attempt = this.store.attempt(effect.attempt_id ?? "")
+      return plan &&
+        (plan.state === "running" ||
+          (plan.state === "blocked" &&
+            plan.reason?.startsWith(`Recovery uncertain for worktree ${effect.id}: `))) &&
+        !this.store.effectiveDispatchPause(plan.id) &&
+        attempt?.state === "preparing" &&
+        attempt.plan_id === plan.id &&
+        attempt.task_id === effect.task_id &&
+        attempt.workspace === payload.workspace &&
+        attempt.base_commit === payload.base &&
+        this.deps.preparationAllowed(attempt)
+        ? attempt
+        : undefined
+    }
+    const planVersion = this.store.plan(effect.plan_id)?.version
+    const attempt = permitted()
+    if (!attempt) return undefined
+    const wait = (retry.dueAt ?? 0) - this.core.now()
+    if (wait > 0) {
+      this.deps.wakeScheduler?.(wait)
+      return false
+    }
+    const { present, leftovers } = await this.observeWorktrees(effect, payload)
+    // Any existing path needs adjudication. A failed checkout is never adopted as ready.
+    if (present.length || leftovers.length || (await this.host.session(attempt.session_id)))
+      return false
+    const reserved = this.store.fenced(this.owner, fence, (db) => {
+      const current = permitted()
+      if (
+        current?.id !== attempt.id ||
+        current.session_id !== attempt.session_id ||
+        current.message_id !== attempt.message_id ||
+        this.store.plan(effect.plan_id)?.version !== planVersion
+      )
+        return false
+      return (
+        db
+          .query(
+            `UPDATE runner_effects SET receipt=json_set(json_remove(receipt,'$.nativeFailure'),'$.startupRetry',json(?))
+         WHERE id=? AND state='uncertain' AND json_extract(receipt,'$.startupRetry.count')=?
+         AND json_extract(receipt,'$.startupRetry.dueAt')=?`,
+          )
+          .run(
+            JSON.stringify({ count: retry.count + 1, dueAt: null }),
+            effect.id,
+            retry.count,
+            retry.dueAt,
+          ).changes === 1
+      )
+    })
+    if (!reserved) return false
+    try {
+      return await this.createWorktreeAgain(payload)
+    } catch (error) {
+      const current = this.store.effects(effect.plan_id).find((row) => row.id === effect.id)
+      if (current) this.uncertain(current, error, fence)
+      return false
+    }
   }
 
   private async resolveWorktreeEffect(

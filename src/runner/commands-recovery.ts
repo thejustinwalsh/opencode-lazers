@@ -9,7 +9,11 @@ import type { HostSession } from "./host.ts"
 import { PlanInput } from "./schema.ts"
 import type { NodeRow } from "./store.ts"
 import { matchesReviewInputAlias, parseReviewInputAlias } from "./review-input.ts"
-import { startupFailureSettlementFromReceipt } from "./startup-recovery.ts"
+import {
+  startupFailureSettlementFromReceipt,
+  worktreeDiskFull,
+  worktreeRetryOf,
+} from "./startup-recovery.ts"
 import { verificationActivitiesForDatabase } from "./verification-activities.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { ContinuationPreparation } from "./continuation-preparation.ts"
@@ -648,6 +652,27 @@ export class CommandsRecovery {
         reason: "Uncertain effects require conclusive host/artifact evidence",
         version: plan.version,
       }
+    const diskStartup =
+      !reviewInput && plan.state === "blocked"
+        ? unresolved.find(
+            (effect) =>
+              effect.kind === "worktree" &&
+              effect.state === "uncertain" &&
+              plan.reason?.startsWith(`Recovery uncertain for worktree ${effect.id}: `) &&
+              worktreeDiskFull(plan.reason),
+          )
+        : undefined
+    if (diskStartup) {
+      const prior = worktreeRetryOf(diskStartup.receipt)
+      db.query(
+        "UPDATE runner_effects SET receipt=json_set(receipt,'$.startupRetry',json(?)) WHERE id=?",
+      ).run(
+        JSON.stringify({ count: prior?.dueAt == null ? 0 : prior.count, dueAt: this.core.now() }),
+        diskStartup.id,
+      )
+      this.store.record(plan.id, null, "RECONCILE_REQUESTED", { caller, effectID: diskStartup.id })
+      return { status: "reconciling", version: plan.version }
+    }
     // The Architect's request begins each uncertain effect again: the next step observes the host,
     // settles what it finds, runs what is absent, and holds again on anything it cannot decide.
     for (const effect of unresolved) {

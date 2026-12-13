@@ -8,6 +8,29 @@ const DirectoryUnavailableErrorShape = Schema.Struct({
   directory: AbsolutePath,
 })
 
+// Delay applies to a new attempt at the same startup operation, not its timeout.
+export const worktreeRetryDelays = [15_000, 60_000] as const
+
+export function worktreeDiskFull(error: string) {
+  return /\bENOSPC\b|no space left on device/i.test(error)
+}
+
+export function worktreeRetryOf(
+  receipt: string | null,
+): { count: number; dueAt: number | null } | undefined {
+  try {
+    const retry = JSON.parse(receipt ?? "{}")?.startupRetry
+    return retry &&
+      Number.isInteger(retry.count) &&
+      retry.count >= 0 &&
+      (retry.dueAt === null || Number.isFinite(retry.dueAt))
+      ? retry
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
 type NativeWorktreeOperationFailureEvidence = {
   schema: "lazers-native-worktree-failure/v2"
   api: "worktree.create"
