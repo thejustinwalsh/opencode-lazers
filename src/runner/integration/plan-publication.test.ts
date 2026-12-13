@@ -16,6 +16,8 @@ import {
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
 import { git } from "../artifacts.ts"
+import { planClosedByTaskDeliveries } from "./merged-delivery.ts"
+import { RECOVERY_STALE_MS } from "../recovery-bundle.ts"
 import { taskHandoff } from "../task-handoff.ts"
 import { serveTestGitHubRemote } from "./test-github-remote.ts"
 import type { PrDeliveryHost } from "../pr-delivery/host.ts"
@@ -511,10 +513,12 @@ async function runPublicationScenario(
         ).rejects.toThrow("does not contain these tasks' current accepted artifacts")
         expect(f.store.plan(planID)?.state).toBe("accepted")
         expectNoIntegrationRecorded()
+        expect(planClosedByTaskDeliveries(f.store, f.store.plan(planID)!)).toBe(false)
         mergedCommit = mergeCommit(f.root, baseRevision, reviewedHead)
         git(f.root, ["update-ref", "refs/heads/main", mergedCommit])
         expect((await settlement.reconcileTaskPR(target.target.id)).state).toBe("merged")
       }
+      expect(planClosedByTaskDeliveries(f.store, f.store.plan(planID)!)).toBe(false)
       const settled = await settlement.command(
         { ...landing, requestID: "settle-exact-merged-plan" },
         architect,
@@ -573,12 +577,30 @@ async function runPublicationScenario(
       expect(pushCount).toBe(0)
       expect(createCount).toBe(0)
       if (memberOnlyCloseout) {
+        expect(planClosedByTaskDeliveries(f.store, f.store.plan(planID)!)).toBe(true)
         const version = f.store.plan(planID)!.version
         const replay = await settlement.command(
           { ...landing, requestID: "repeat-merged-member" },
           "owner",
         )
         expect(replay).toMatchObject({ version })
+        const recoveryNotices = () =>
+          f.store.read((db) =>
+            db
+              .query(
+                `SELECT id FROM runner_outbox
+           WHERE (json_extract(payload,'$.status')='queue-review' AND EXISTS (
+             SELECT 1 FROM json_each(payload,'$.waiting') WHERE json_extract(value,'$.planID')=?
+           )) OR (json_extract(payload,'$.status')='recovery-bundle' AND EXISTS (
+             SELECT 1 FROM json_each(payload,'$.items') WHERE json_extract(value,'$.planID')=?
+           )) ORDER BY id`,
+              )
+              .all(planID, planID),
+          )
+        const previousNotices = recoveryNotices()
+        now += RECOVERY_STALE_MS + 1
+        await drive(settlement, 4)
+        expect(recoveryNotices()).toEqual(previousNotices)
         const { taskID: _member, ...planLanding } = landing
         const result = await settlement.command(
           { ...planLanding, requestID: "close-merged-member-plan" },

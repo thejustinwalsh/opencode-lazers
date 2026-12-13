@@ -1,8 +1,47 @@
 import type { Database } from "bun:sqlite"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import { isAncestorAsync, isObjectID } from "./git.ts"
-import type { RunnerStore } from "../store.ts"
+import { planIs } from "../identity-read.ts"
+import type { PlanRow, RunnerStore } from "../store.ts"
 import { readPrDeliveryIn } from "../pr-delivery/store.ts"
+
+/** Individually landed tasks can finish delivery without an aggregate plan merge. */
+export function planClosedByTaskDeliveries(
+  store: RunnerStore,
+  plan: Pick<PlanRow, "id" | "state">,
+): boolean {
+  if (plan.state !== "accepted") return false
+  return store.read((db) => {
+    if (
+      !db
+        .query(
+          "SELECT 1 WHERE EXISTS(SELECT 1 FROM sqlite_schema WHERE name='code_review_integration_target_tasks') AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='runner_pr_deliveries')",
+        )
+        .get()
+    )
+      return false
+    const planKey = planIs(db, "runner_transitions", "event", "node.plan_id")
+    const pending = db
+      .query(
+        `SELECT 1 FROM runner_nodes node
+       WHERE node.plan_id=? AND NOT EXISTS (
+         SELECT 1 FROM code_review_integration_target_tasks target
+         JOIN runner_pr_deliveries delivery USING(project_directory,target_id)
+         WHERE target.project_directory=? AND target.task_id=node.task_id
+           AND node.state='accepted' AND node.artifact IS NOT NULL AND delivery.state='merged'
+           AND EXISTS (
+             SELECT 1 FROM runner_transitions event WHERE ${planKey}
+               AND event.task_id=node.task_id AND event.event='TASK_INTEGRATION_RECORDED'
+               AND json_extract(event.payload,'$.artifact')=node.artifact
+               AND json_extract(event.payload,'$.targetID')=delivery.target_id
+               AND json_extract(event.payload,'$.mergedDelivery.mergeCommit')=delivery.current_merge_commit
+           )
+       ) LIMIT 1`,
+      )
+      .get(plan.id, store.repository.projectDirectory)
+    return !pending && !!db.query("SELECT 1 FROM runner_nodes WHERE plan_id=? LIMIT 1").get(plan.id)
+  })
+}
 
 export type AcceptedDeliveryArtifact = {
   planID: string
