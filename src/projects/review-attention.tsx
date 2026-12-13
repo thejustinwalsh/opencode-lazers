@@ -4,6 +4,11 @@ import { Schema } from "effect"
 import { Projects } from "./contract.ts"
 import type { ReviewAttentionView } from "./contract.ts"
 import { reviewAttentionCandidates } from "./review-attention/candidates.ts"
+import {
+  queryReviewAttention,
+  type CompletionCursorRow,
+  type CompletionCursorStore,
+} from "./review-attention/completions.ts"
 import { createReviewAttentionPoller } from "./review-attention/poller.ts"
 
 type Ctx = Parameters<Plugin.Setup>[0]
@@ -17,6 +22,11 @@ const AttentionState = Schema.Struct({
       sessionID: Schema.String,
     }),
   ),
+  // Durable auto-merge completion cursors, one per polled project. Optional so stores written by
+  // earlier releases still decode.
+  completionCursors: Schema.optional(
+    Schema.Array(Schema.Struct({ key: Schema.String, sequence: Schema.Number })),
+  ),
 })
 export type ReviewAttentionAction = Extract<ReviewAttentionView, { ok: true }>["actions"][number]
 
@@ -25,10 +35,15 @@ export function reviewAttentionNotice(action: ReviewAttentionAction) {
     title:
       action.kind === "mergeReady"
         ? `PR #${action.pullRequestNumber} ready to merge`
-        : action.kind === "humanReviewReady"
-          ? `PR #${action.pullRequestNumber} ready for human review`
-          : `PR #${action.pullRequestNumber} needs attention`,
-    description: `${action.brief} Open the task to inspect the current GitHub state.`,
+        : action.kind === "autoMergeCompleted"
+          ? `PR #${action.pullRequestNumber} merged automatically`
+          : action.kind === "humanReviewReady"
+            ? `PR #${action.pullRequestNumber} ready for human review`
+            : `PR #${action.pullRequestNumber} needs attention`,
+    description:
+      action.kind === "autoMergeCompleted"
+        ? `${action.brief} Open the task to inspect the completed merge.`
+        : `${action.brief} Open the task to inspect the current GitHub state.`,
   }
 }
 
@@ -54,8 +69,21 @@ export async function notifyReviewAttention(
 export function registerReviewAttention(ctx: Ctx): void {
   const state = ctx.storage.store("review-attention", {
     schema: AttentionState,
-    initial: { raised: [], locations: [] },
+    initial: { raised: [], locations: [], completionCursors: [] },
   })
+  const readCursor = (key: string): number =>
+    state.value?.completionCursors?.find((row) => row.key === key)?.sequence ?? 0
+  const cursors: CompletionCursorStore = {
+    read: readCursor,
+    write: (key, sequence) => {
+      state.update((draft) => {
+        const rows: CompletionCursorRow[] = draft.completionCursors ?? []
+        const current = rows.find((row) => row.key === key)
+        if (current && current.sequence >= sequence) return
+        draft.completionCursors = [...rows.filter((row) => row.key !== key), { key, sequence }]
+      })
+    },
+  }
   const poller = createReviewAttentionPoller({
     signal: ctx.signal,
     readSeen: () => state.value?.raised,
@@ -80,14 +108,16 @@ export function registerReviewAttention(ctx: Ctx): void {
       if (!state.value) return []
       const server = ctx.servers.get(candidate.server)
       if (!server) return []
-      const result = await server.client.rpc(Projects).reviewAttention(
-        { sessionID: candidate.sessionID },
-        {
-          location: candidate.location,
-          signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
-        },
-      )
-      return result.ok ? result.actions : []
+      return queryReviewAttention({
+        candidate,
+        fetchReviewAttention: (input) =>
+          server.client.rpc(Projects).reviewAttention(input, {
+            location: candidate.location,
+            signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+          }),
+        store: cursors,
+        isSeen: (id) => (state.value?.raised ?? []).includes(id),
+      })
     },
     notify: (action, candidate) =>
       notifyReviewAttention(ctx, action, {

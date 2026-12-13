@@ -62,6 +62,69 @@ const refuse = (
 ): Extract<ProjectsOutcome, { ok: false }> => ({ ok: false, refusal, message })
 const OK: ProjectsOutcome = { ok: true }
 
+type ReviewAttentionKind = Extract<ReviewAttentionView, { ok: true }>["actions"][number]["kind"]
+/** The action kinds the review-attention contract delivers, including confirmed auto-merges. */
+const REVIEW_ATTENTION_KINDS: readonly string[] = [
+  "humanReviewReady",
+  "mergeReady",
+  "autoMergeCompleted",
+  "feedback",
+  "checkFailed",
+  "reviewSetup",
+]
+
+/** The validated string fields of a stored action, or undefined when any required field is absent. */
+function reviewAttentionStrings(value: Record<string, unknown>):
+  | {
+      id: string
+      projectDirectory: string
+      targetID: string
+      taskID: string
+      pullRequestURL: string
+      brief: string
+    }
+  | undefined {
+  const { id, projectDirectory, targetID, taskID, pullRequestURL, brief } = value
+  if (
+    typeof id !== "string" ||
+    typeof projectDirectory !== "string" ||
+    typeof targetID !== "string" ||
+    typeof taskID !== "string" ||
+    typeof pullRequestURL !== "string" ||
+    typeof brief !== "string"
+  )
+    return undefined
+  return { id, projectDirectory, targetID, taskID, pullRequestURL, brief }
+}
+
+/**
+ * A stored action payload is actionable only when every contract field parses. A malformed row is
+ * dropped, never surfaced, so it can never become a false confirmation.
+ */
+function parseReviewAttentionAction(
+  action_json: string,
+): Extract<ReviewAttentionView, { ok: true }>["actions"][number] | undefined {
+  let value: Record<string, unknown>
+  try {
+    value = JSON.parse(action_json) as Record<string, unknown>
+  } catch {
+    return undefined
+  }
+  const strings = reviewAttentionStrings(value)
+  if (
+    !strings ||
+    !Number.isSafeInteger(value.pullRequestNumber) ||
+    typeof value.kind !== "string" ||
+    !REVIEW_ATTENTION_KINDS.includes(value.kind)
+  )
+    return undefined
+  return {
+    ...strings,
+    pullRequestNumber: value.pullRequestNumber as number,
+    kind: value.kind as ReviewAttentionKind,
+  }
+}
+
 /** Architect-contact pause, per checkout in the runner table; the project is paused when any is. */
 function architectContactReason(repository: Pick<TaskRepository, "read">, paths: string[]) {
   return repository.read((db) => {
@@ -309,11 +372,18 @@ export function projectsOperations(
         }
       }
     },
-    async reviewAttention(sessionID: string): Promise<ReviewAttentionView> {
+    async reviewAttention(sessionID: string, completionCursor = 0): Promise<ReviewAttentionView> {
       const project = await setupProject(sessionID)
       if ("ok" in project) return project
-      const actions: Extract<ReviewAttentionView, { ok: true }>["actions"] = repository.read((db) =>
-        db
+      const rows = repository.read((db) => {
+        const completed = db
+          .query<{ sequence: number; action_json: string }, [string, number]>(
+            `SELECT sequence,action_json FROM runner_pr_auto_merge_completions
+             WHERE project_directory=? AND sequence>?
+             ORDER BY sequence LIMIT 100`,
+          )
+          .all(repository.projectDirectory, completionCursor)
+        const current = db
           .query<{ action_json: string }, [string]>(
             `SELECT action_json FROM runner_pr_review_actions
              WHERE project_directory=?
@@ -346,44 +416,24 @@ export function projectsOperations(
              ORDER BY rowid LIMIT 100`,
           )
           .all(repository.projectDirectory)
-          .flatMap((row) => {
-            try {
-              const value = JSON.parse(row.action_json) as Record<string, unknown>
-              if (
-                typeof value.id !== "string" ||
-                typeof value.projectDirectory !== "string" ||
-                typeof value.targetID !== "string" ||
-                typeof value.taskID !== "string" ||
-                !Number.isSafeInteger(value.pullRequestNumber) ||
-                typeof value.pullRequestURL !== "string" ||
-                ![
-                  "humanReviewReady",
-                  "mergeReady",
-                  "feedback",
-                  "checkFailed",
-                  "reviewSetup",
-                ].includes(String(value.kind)) ||
-                typeof value.brief !== "string"
-              )
-                return []
-              return [
-                {
-                  id: value.id,
-                  projectDirectory: value.projectDirectory,
-                  targetID: value.targetID,
-                  taskID: value.taskID,
-                  pullRequestNumber: value.pullRequestNumber as number,
-                  pullRequestURL: value.pullRequestURL,
-                  kind: value.kind as (typeof actions)[number]["kind"],
-                  brief: value.brief,
-                },
-              ]
-            } catch {
-              return []
-            }
-          }),
-      )
-      return { ok: true, actions }
+        return { completed, current }
+      })
+      const actions = rows.current.flatMap((row) => {
+        const action = parseReviewAttentionAction(row.action_json)
+        return action ? [action] : []
+      })
+      const completions = rows.completed.flatMap((row) => {
+        const action = parseReviewAttentionAction(row.action_json)
+        return action ? [{ sequence: row.sequence, action }] : []
+      })
+      return {
+        ok: true,
+        actions,
+        autoMergeCompletions: {
+          items: completions,
+          nextCursor: rows.completed.at(-1)?.sequence ?? null,
+        },
+      }
     },
     dismissSetup(key: string): ProjectsOutcome {
       if (!projectExists(repository, key))
@@ -615,7 +665,8 @@ export function registerProjects(
       Effect.promise(() => operations.startSetup(input.sessionID, input.skillsOnly)),
     dismissSetup: (input) => Effect.sync(() => operations.dismissSetup(input.key)),
     resumeSetupNotice: (input) => Effect.sync(() => operations.resumeSetupNotice(input.key)),
-    reviewAttention: (input) => Effect.promise(() => operations.reviewAttention(input.sessionID)),
+    reviewAttention: (input) =>
+      Effect.promise(() => operations.reviewAttention(input.sessionID, input.completionCursor)),
     saveProfile: (input) =>
       Effect.tryPromise({
         try: () => operations.saveProfile(input),
