@@ -41,6 +41,7 @@ function notificationText(action: PrReviewAction): string {
       `LAZERS ${prefix}: ${target} (${action.pullRequestURL}) at ${action.head}`,
       `Action ${action.id}, task ${action.taskID}`,
       action.brief,
+      "Resolve in-scope feedback under the existing delivery authorization. Use OpenCode’s question tool if a material product decision or access is missing.",
       "Check for later replies. Answer each listed item on GitHub, replying inline in its original thread. Record its fix or pass and reply permalink with lz-stack acknowledge-feedback.",
     ].join("\n")
   }
@@ -102,7 +103,7 @@ export async function deliverReviewAction(
     await runtime.host.notify(
       {
         sessionID: session.id,
-        id: `msg_lazers_review_${action.id}`,
+        id: `msg_lazers_review_${action.id}${action.followUp ? "_followup" : ""}`,
         text: notificationText(action),
         resume,
       },

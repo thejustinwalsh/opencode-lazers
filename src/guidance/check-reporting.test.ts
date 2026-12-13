@@ -32,7 +32,7 @@ test("the Architect prefers committed or profile toolchain discovery", () => {
 test("an unresolved failure ends in investigation and a correction or native question", () => {
   expect(lead).toContain("Investigate every unresolved failure or blocker handed to you")
   expect(lead).toContain(
-    "Ask the user only when investigation leaves a material product decision unresolved",
+    "Use OpenCode’s `question` tool if investigation leaves a material product decision unresolved",
   )
   for (const topic of ["recovery-bundle", "takeover", "worker-concerns"] as const) {
     const text = flat(runbook(topic))

@@ -1,4 +1,5 @@
 import { reviewMentionBody, reviewMentionMarker } from "./review-enrollment.ts"
+import { PROJECT_RECONCILIATION_INTERVAL_MS } from "../scheduler-coordinator.ts"
 import { landingCancelledIn } from "./landing-binding.ts"
 import {
   reviewVersion,
@@ -58,6 +59,7 @@ export const prReviewMachine = createMachine({
 })
 
 export type PrReviewAction = {
+  followUp?: boolean
   commentBatch?: CommentBatch
   bypassReason?: string
   id: string
@@ -827,6 +829,7 @@ export function observeReviewWatchIn(
     : null
   const classifierInput =
     next.items && facts ? feedbackClassifierInput(next.items, facts) : undefined
+  let rearmed = false
   if (!continuing || previous.actionKey !== key) {
     db.query("DELETE FROM runner_pr_review_actions WHERE project_directory=? AND target_id=?").run(
       project,
@@ -863,9 +866,20 @@ export function observeReviewWatchIn(
     }
   } else if (classifierInput && watch.actionID) {
     refreshFeedbackActionIn(db, watch.actionID, watch.brief, classifierInput)
+    // Repair previously delivered feedback that was left without a scheduled follow-up.
+    rearmed =
+      db
+        .query(
+          `UPDATE runner_pr_review_actions
+       SET due_at=?,action_json=json_set(action_json,'$.followUp',json('true'))
+       WHERE id=? AND due_at IS NULL AND disposition IS NULL AND attempts>0
+         AND json_extract(action_json,'$.followUp') IS NULL`,
+        )
+        .run(now, watch.actionID).changes > 0
   }
   writeWatch(db, project, target, watch)
   return (
+    rearmed ||
     watch.state !== previous?.state ||
     watch.brief !== previous.brief ||
     watch.actionID !== previous.actionID
@@ -1272,9 +1286,20 @@ function finishReviewActionClaim(
     if (lease.signal.aborted) return
     repository.atomic((db) => {
       if (!reviewActionClaimCurrentIn(db, action, owner, claim.lease_until, now(), false)) return
+      const followUp = done && action.kind === "feedback" && !action.followUp
+      const due = followUp
+        ? now() + PROJECT_RECONCILIATION_INTERVAL_MS
+        : done
+          ? null
+          : now() + 60_000
       db.query(
-        "UPDATE runner_pr_review_actions SET attempts=attempts+1,due_at=CASE WHEN due_at IS NULL THEN NULL ELSE ? END,lease_until=NULL,lease_owner=NULL WHERE id=? AND lease_owner=? AND lease_until=? AND lease_until>?",
-      ).run(done ? null : now() + 60_000, claim.id, owner, claim.lease_until, now())
+        `UPDATE runner_pr_review_actions SET attempts=attempts+1,
+         due_at=CASE WHEN due_at IS NULL THEN NULL ELSE ? END,
+         action_json=CASE WHEN ? AND due_at IS NOT NULL THEN
+           json_set(action_json,'$.followUp',json('true')) ELSE action_json END,
+         lease_until=NULL,lease_owner=NULL
+         WHERE id=? AND lease_owner=? AND lease_until=? AND lease_until>?`,
+      ).run(due, followUp ? 1 : 0, claim.id, owner, claim.lease_until, now())
     })
   } finally {
     lease.dispose()
