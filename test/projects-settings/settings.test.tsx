@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { Window } from "happy-dom"
-import type { HTMLElement as DomElement, HTMLInputElement } from "happy-dom"
+import type { HTMLElement as DomElement, HTMLInputElement, HTMLSelectElement } from "happy-dom"
 import solid from "vite-plugin-solid"
 import { build } from "vite"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -280,8 +280,95 @@ test("limit and weight save on change; clearing a value falls back to the defaul
   ui.close()
 })
 
+test("the plan workspace mode row shows the saved mode and saves the owner's choice", async () => {
+  const ui = await open([
+    project({ key: "a", code: "ALP", name: "alpha" }),
+    project({
+      key: "b",
+      code: "BET",
+      name: "beta",
+      settings: {
+        limit: null,
+        weight: 1,
+        spendCeilingTokens: null,
+        setupDismissedAt: null,
+        planWorkspaceMode: "shared",
+      },
+    }),
+  ])
+  const mode = (name: string) => ui.q<HTMLSelectElement>(`Plan workspace mode for ${name}`)
+  // Nothing stored reads the built-in default; the stored shared shows itself.
+  expect(mode("alpha").value).toBe("isolated")
+  expect(mode("beta").value).toBe("shared")
+  const select = mode("beta")
+  select.value = "isolated"
+  select.dispatchEvent(new dom.Event("change", { bubbles: true }))
+  await tick()
+  // The stored choice reads back on the re-read; the write named only beta's project.
+  expect(mode("beta").value).toBe("isolated")
+  expect(ui.api.calls.filter((call) => call.method === "setSetting")).toEqual([
+    {
+      method: "setSetting",
+      input: {
+        scope: { kind: "project", key: "b" },
+        name: "planWorkspaceMode",
+        value: "isolated",
+      },
+    },
+  ])
+  ui.close()
+})
+
+test("a refused plan workspace mode write shows its message beside the row", async () => {
+  const ui = await open(seed.slice(0, 1), {
+    settingRefusal: {
+      ok: false,
+      refusal: "SETTING_INVALID",
+      message: "This project's workspace mode is managed.",
+    },
+  })
+  const select = ui.q<HTMLSelectElement>("Plan workspace mode for alpha")
+  select.value = "shared"
+  select.dispatchEvent(new dom.Event("change", { bubbles: true }))
+  await tick()
+  expect(ui.api.calls.find((call) => call.method === "setSetting")?.input).toEqual({
+    scope: { kind: "project", key: "a" },
+    name: "planWorkspaceMode",
+    value: "shared",
+  })
+  expect(ui.row("Plan workspace mode").querySelector("[role=alert]")!.textContent).toBe(
+    "This project's workspace mode is managed.",
+  )
+  ui.close()
+})
+
 test("project PR rules save optional review mention app logins", async () => {
   const ui = await open(seed.slice(0, 1))
+  // The row passes one width-bounded container as its control slot: the heading and
+  // description keep the text column, the five labeled fields live in the description's
+  // field container and only the Save button follows, so the row fits the native width.
+  const rulesRow = [...ui.root.querySelectorAll(".fixture-row")].find((row) =>
+    row.textContent!.includes("PR rules for alpha"),
+  )!
+  expect([...rulesRow.children].map((el) => el.className)).toEqual([
+    "fixture-title",
+    "fixture-description",
+    "lazers-projects-controls",
+  ])
+  const fields = rulesRow.querySelector<HTMLElement>(
+    ".fixture-description .lazers-projects-fields",
+  )!
+  for (const name of [
+    "Minimum human approvals",
+    "Required draft check names, separated by commas",
+    "Test jobs to retry, separated by commas",
+    "Review app GitHub logins to mention, separated by commas",
+    "Comment skip confidence (0.5–1, blank to disable)",
+  ])
+    expect(fields.querySelector(`[aria-label="${name}"]`)).not.toBeNull()
+  expect(rulesRow.querySelector(".lazers-projects-controls button")!.textContent).toBe(
+    "Save PR rules",
+  )
   const label = "Review app GitHub logins to mention, separated by commas"
   expect(ui.q(label).value).toBe("")
   await ui.type(label, "@Pullfrog, another-app")
