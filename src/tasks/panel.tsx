@@ -1275,7 +1275,6 @@ export function TasksSurface(props: {
               {(pr) => (
                 <a
                   class="lazers-tasks-row-pr"
-                  data-status={pr().status}
                   data-pr-color={pr().color}
                   href={pr().url}
                   aria-label={pr().label}
