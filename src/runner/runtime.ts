@@ -114,7 +114,7 @@ import {
   planWorkspaceDirectory,
   physicalWorkspaceKey,
 } from "./plan-workspace/binding.ts"
-import { artifactUnchanged, gitAsync } from "./artifacts.ts"
+import { artifactUnchanged, combineArtifacts, gitAsync } from "./artifacts.ts"
 
 import type { PlanRow, PlanSubmitCommit } from "./store.ts"
 import { RunnerStore } from "./store.ts"
@@ -438,6 +438,37 @@ export class TaskRuntime {
         }),
         now: this.now,
         wake: (at) => this.wakeScheduler?.(Math.max(0, at - this.now())),
+        onRefreshRequired: async (row, error) => {
+          const binding = taskBinding(this, row.taskID, row.targetID)
+          if (!binding || binding.cancelled) return
+          const candidate = await combineArtifacts(row.projectDirectory, row.reviewedCommit, [
+            error.baseHead,
+          ]).catch(() => undefined)
+          const current = this.publication?.store.read(row.projectDirectory, row.targetID)
+          const authority = taskBinding(this, row.taskID, row.targetID)
+          if (
+            current?.reviewedCommit !== row.reviewedCommit ||
+            current.reason !== error.message ||
+            !authority ||
+            authority.cancelled ||
+            authority.planID !== binding.planID
+          )
+            return
+          this.journal.outcome(
+            binding.planID,
+            {
+              status: "publication-refresh",
+              taskID: row.taskID,
+              targetBranch: row.headBranch,
+              reviewedCommit: row.reviewedCommit,
+              baseBranch: row.baseBranch,
+              baseHead: error.baseHead,
+              ...(candidate ? { candidate } : {}),
+            },
+            true,
+          )
+          this.wakeScheduler?.()
+        },
         onPublished: async (row, result, context) => {
           await this.stackWatch?.enrollPublished(row, result, context)
         },

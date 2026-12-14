@@ -782,8 +782,8 @@ async function runPublicationScenario(
       expect(handoff?.target?.publication).toMatchObject({
         state: "queued",
         reviewedCommit: review.finalCommit,
-        reason: "Refresh the target base and re-review the combined candidate",
-        nextAttemptAt: now + 1_000,
+        reason: `Refresh the target base and re-review the combined candidate. Current main: ${advancedBase}`,
+        nextAttemptAt: now + 3_600_000,
       })
       expect(git(f.root, ["rev-parse", review.finalCommit])).toBe(review.finalCommit)
       expect(pushCount).toBe(0)
@@ -792,9 +792,22 @@ async function runPublicationScenario(
       retryScheduled.unsubscribe()
       await blocked.runtime.stop()
     }
+    const notice = blocked.store.read((db) =>
+      db
+        .query<{ payload: string }, [string]>(
+          "SELECT payload FROM runner_outbox WHERE plan_id=? AND json_extract(payload,'$.status')='publication-refresh'",
+        )
+        .get(planID),
+    )
+    expect(notice).toBeDefined()
+    const { candidate, baseHead } = JSON.parse(notice!.payload)
+    expect(baseHead).toBe(advancedBase)
+    expect(git(f.root, ["show", "-s", "--format=%P", candidate])).toBe(
+      `${review.finalCommit} ${advancedBase}`,
+    )
     // The mocked GitHub comparison is valid again before the next scheduled attempt.
     advancedBase = undefined
-    now += 1_000
+    now += 3_600_000
   }
   const reopened = reopenRuntime(f)
   const publicationChanged = observePublicationState(

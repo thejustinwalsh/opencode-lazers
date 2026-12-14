@@ -1,3 +1,4 @@
+import { PublicationBaseChanged } from "./host.ts"
 import { randomUUID } from "node:crypto"
 import { sameObservedPullRequest } from "../../code-review/integrations/pr-identity.ts"
 import type { TaskRepository } from "../../storage.ts"
@@ -40,6 +41,7 @@ export type PublicationServiceOptions = {
   owner?: string
   wake?: (at: number) => void
   reconcileTaskPR?: (targetID: string) => Promise<void> | void
+  onRefreshRequired?: (row: PublicationRow, error: PublicationBaseChanged) => Promise<void>
   onPublished?: (
     row: PublicationRow,
     result: PublicationResult,
@@ -185,7 +187,15 @@ export class PublicationService {
       if (!this.store.markPublished(current.leaseOwner!, current.id, result, this.now()))
         throw new Error("Publication lease was lost before recording success")
     } catch (error) {
-      this.store.markRetry(row.leaseOwner!, row.id, error, this.now())
+      const retry = this.store.markRetry(
+        row.leaseOwner!,
+        row.id,
+        error,
+        this.now(),
+        error instanceof PublicationBaseChanged ? 3_600_000 : undefined,
+      )
+      if (retry && error instanceof PublicationBaseChanged && row.lastError !== error.message)
+        await this.options.onRefreshRequired?.(row, error)
     }
   }
 

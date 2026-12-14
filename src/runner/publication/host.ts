@@ -169,6 +169,39 @@ async function commitTree(command: HostCommand, input: PublicationInput, revisio
   return result.stdout.trim()
 }
 
+export class PublicationBaseChanged extends Error {
+  constructor(
+    readonly baseBranch: string,
+    readonly baseHead: string,
+  ) {
+    super(
+      `Refresh the target base and re-review the combined candidate. Current ${baseBranch}: ${baseHead}`,
+    )
+  }
+}
+
+async function fetchObservedCommit(
+  command: HostCommand,
+  input: PublicationInput,
+  url: string,
+  branch: string,
+  head: string,
+) {
+  const has = async () =>
+    (await command(input.directory, "git", ["cat-file", "-e", `${head}^{commit}`])).code === 0
+  if (await has()) return
+  await command(input.directory, "git", [
+    "fetch",
+    "--no-tags",
+    "--no-write-fetch-head",
+    "--",
+    url,
+    `refs/heads/${branch}`,
+  ])
+  if (!(await has()))
+    throw new Error(`The observed remote ${branch} commit is unavailable after fetch`)
+}
+
 async function isAncestor(
   command: HostCommand,
   input: PublicationInput,
@@ -242,7 +275,7 @@ async function verifiedCurrentBaseRestack(
     await isVerifiedRestack(command, input, baseBefore, expectedRemoteHead, existing, pullRequest)
   )
     return true
-  throw new Error("Refresh the target base and re-review the combined candidate")
+  throw new PublicationBaseChanged(input.baseBranch, baseBefore)
 }
 
 async function assertExistingTipIsReviewedAncestor(
@@ -319,8 +352,10 @@ async function publishBranch(
       "The target base branch is unavailable; wait for the stacked parent or refresh the target",
     )
   const publishedHead = alreadyRestacked ? existing! : input.reviewedCommit
+  if (baseAfter !== baseBefore)
+    await fetchObservedCommit(command, input, pushURL, input.baseBranch, baseAfter)
   if (!(await isAncestor(command, input, baseAfter, publishedHead)))
-    throw new Error("Refresh the target base and re-review the combined candidate")
+    throw new PublicationBaseChanged(input.baseBranch, baseAfter)
   return { remoteHead: publishedHead, pushAcknowledged }
 }
 
@@ -470,6 +505,7 @@ export async function publishReviewedCommit(
     throw new Error(
       "The target base branch is unavailable; wait for the stacked parent or refresh the target",
     )
+  await fetchObservedCommit(command, input, pushURL, input.baseBranch, baseBefore)
   const existing = await remoteHead(command, input.directory, pushURL, input.branch)
   const pullRequest = input.boundPullRequest
     ? await inspectPullRequest(command, input, input.boundPullRequest.url, { requireHead: false })

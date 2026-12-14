@@ -377,13 +377,13 @@ export class PublicationStore {
     })
   }
 
-  markRetry(owner: string, id: string, error: unknown, now = Date.now()): boolean {
+  markRetry(owner: string, id: string, error: unknown, now = Date.now(), waitMs?: number): boolean {
     return this.repository.atomic((db) => {
       const row = rowIn(db, id)
       if (!row || row.state !== "publishing" || row.leaseOwner !== owner) return false
       const state = publicationTransition(row.state, { type: "RETRY" })
       const attempts = row.attempts + 1
-      const delay = Math.min(300_000, 1_000 * 2 ** Math.min(attempts - 1, 8))
+      const delay = waitMs ?? Math.min(300_000, 1_000 * 2 ** Math.min(attempts - 1, 8))
       const reason = String(error instanceof Error ? error.message : error)
       const updated = db
         .query(
