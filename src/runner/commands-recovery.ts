@@ -9,11 +9,7 @@ import type { HostSession } from "./host.ts"
 import { PlanInput } from "./schema.ts"
 import type { NodeRow } from "./store.ts"
 import { matchesReviewInputAlias, parseReviewInputAlias } from "./review-input.ts"
-import {
-  startupFailureSettlementFromReceipt,
-  worktreeDiskFull,
-  worktreeRetryOf,
-} from "./startup-recovery.ts"
+import { startupFailureSettlementFromReceipt, worktreeRetryOf } from "./startup-recovery.ts"
 import { verificationActivitiesForDatabase } from "./verification-activities.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { ContinuationPreparation } from "./continuation-preparation.ts"
@@ -658,18 +654,23 @@ export class CommandsRecovery {
             (effect) =>
               effect.kind === "worktree" &&
               effect.state === "uncertain" &&
-              plan.reason?.startsWith(`Recovery uncertain for worktree ${effect.id}: `) &&
-              worktreeDiskFull(plan.reason),
+              plan.reason?.startsWith(`Recovery uncertain for worktree ${effect.id}: `),
           )
         : undefined
-    if (diskStartup) {
-      const prior = worktreeRetryOf(diskStartup.receipt)
-      db.query(
-        "UPDATE runner_effects SET receipt=json_set(receipt,'$.startupRetry',json(?)) WHERE id=?",
-      ).run(
-        JSON.stringify({ count: prior?.dueAt == null ? 0 : prior.count, dueAt: this.core.now() }),
-        diskStartup.id,
-      )
+    const diskRetry = diskStartup && worktreeRetryOf(diskStartup.receipt)
+    if (diskStartup && diskRetry) {
+      // Keep disk recovery uncertain: only the scheduler can adjudicate the current
+      // checkout and writer state. A reserved slot is already due, not exhausted.
+      if (!diskRetry.reserved)
+        db.query(
+          "UPDATE runner_effects SET receipt=json_set(receipt,'$.startupRetry',json(?)) WHERE id=?",
+        ).run(
+          JSON.stringify({
+            count: diskRetry.dueAt === null ? 0 : diskRetry.count,
+            dueAt: this.core.now(),
+          }),
+          diskStartup.id,
+        )
       this.store.record(plan.id, null, "RECONCILE_REQUESTED", { caller, effectID: diskStartup.id })
       return { status: "reconciling", version: plan.version }
     }
