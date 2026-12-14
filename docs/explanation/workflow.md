@@ -32,6 +32,8 @@ The runtime admits plans, resolves workers and resources, dispatches eligible ta
 
 Independent tasks on distinct PR targets can edit overlapping files in their own OpenCode-managed worktrees. Tasks writing to the same target or shared checkout serialize. The runtime applies configured verification timeouts and does not treat a worker report as acceptance.
 
+Outcome notices stay durable in the runtime queue while a plan's current Architect is unavailable. When a replacement Architect is available, the notices follow the plan and are coalesced into one notice summarizing each plan's latest outcome; queued copies in the former Architect's inbox are cancelled. If no live Architect can be found or created, notices remain queued and delivery retries on later passes. A user-set Architect-contact pause keeps every notice queued until it is lifted.
+
 ## Workers implement and report
 
 Each worker runs as a native OpenCode session. Workers implement their assigned task, run its checks, and return changed files, evidence, and unresolved issues. The runtime records the result for Architect review.
