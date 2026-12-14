@@ -233,7 +233,8 @@ test("single-task acceptance coalesces its task handoff while another plan worke
   expect(f.store.plan(f.receipt.planID)?.state).toBe("accepted")
   const combined = notifications.find((input) => input.text.includes('"status":"accepted"'))!
   expect(combined.resume).toBe(true)
-  expect(combined.text).toContain("Review and merge")
+  expect(combined.text).toContain("Record each verified task landing for separate PRs")
+  expect(combined.text).toContain("record plan integration for a combined target")
   expect(notifications.some((input) => input.text.includes('"status":"task-accepted"'))).toBe(false)
   const delivery = f.store.detail(f.receipt.planID).delivery as {
     payload: string
