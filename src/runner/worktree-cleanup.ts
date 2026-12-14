@@ -278,8 +278,8 @@ export class WorktreeCleanup {
             `Approved task workspace drift could not be observed; preserve it: ${errorText(error)}`,
           )
         }
-        // The task checkout can have advanced to the reviewed PR head after worker acceptance.
-        // Its current clean commits must be contained in that task's verified landing.
+        // The approved artifact may have landed from a separate verification checkout.
+        // Any clean head already contained in the recorded landing can be retired.
         if (
           (drift.paths.length || (drift.headChanged && drift.head !== attempt.artifact)) &&
           (allowCancelled || !(await this.approvedCheckoutLanded(attempt, workspace)))
@@ -323,16 +323,11 @@ export class WorktreeCleanup {
   }
 
   private async approvedCheckoutLanded(attempt: AttemptRow, workspace: string) {
-    const payload = integrationTargetPayload(this.runtime.store, attempt.plan_id)
-    if (!payload || !("taskDeliveries" in payload) || !attempt.artifact) return false
-    const landing = payload.taskDeliveries.find(({ taskID }) => taskID === attempt.task_id)
+    const landing = this.recordedIntegrationTarget(attempt.plan_id, attempt.task_id)
     if (!landing) return false
     const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
     if ((await worktreeDirtyPaths(workspace, head)).length) return false
-    return (
-      (await isAncestorAsync(workspace, attempt.artifact, head)) &&
-      (await isAncestorAsync(workspace, head, landing.mergeCommit))
-    )
+    return isAncestorAsync(workspace, head, landing.head)
   }
 
   private async assertSpecialWorktreeQuiescent(

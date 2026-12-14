@@ -681,6 +681,52 @@ test("integrated cleanup normalizes only approved source edits in a private work
   expect(await f.host.worktrees()).not.toContain(workspace)
 })
 
+test("cleanup retires a clean source left at the base of its reviewed local target", async () => {
+  const { f, plan, attempt } = await acceptedMergedFixture()
+  const branch = "reviewed-local"
+  git(f.root, ["branch", branch, f.base])
+  git(f.root, ["branch", "cleanup-base", f.base])
+  await f.runtime.command(
+    {
+      requestID: "select-local-cleanup-target",
+      planID: plan.id,
+      action: "integration-target",
+      targetBranch: branch,
+      expectedTargetHead: f.base,
+      targetBaseBranch: "cleanup-base",
+      targetBaseRevision: f.base,
+      targetTaskIDs: [attempt.task_id],
+      reason: "Record the reviewed local target.",
+    },
+    "owner",
+  )
+  git(f.root, ["update-ref", `refs/heads/${branch}`, plan.artifact!, f.base])
+  git(attempt.workspace, ["reset", "--hard", f.base])
+  f.store.atomic((db) =>
+    db
+      .query(
+        "UPDATE runner_attempts SET policy=json_set(policy,'$.commitHandoff',json('true')) WHERE id=?",
+      )
+      .run(attempt.id),
+  )
+  await acceptIntegrationReview(f, { planID: plan.id, targetBranch: branch })
+  await f.runtime.command(
+    {
+      requestID: "integrate-local-cleanup-target",
+      planID: plan.id,
+      action: "integrated",
+      artifact: plan.artifact!,
+      targetBranch: branch,
+      expectedTargetHead: plan.artifact!,
+      reason: "Close the reviewed local landing.",
+    },
+    "owner",
+  )
+  await drive(f.runtime, 4)
+  expect(f.store.plan(plan.id)).toMatchObject({ state: "integrated", reason: null })
+  expect(await f.host.worktrees()).not.toContain(attempt.workspace)
+})
+
 test("integrated cleanup normalizes an approved selected untracked file without unlinking it", async () => {
   const { f, plan, attempt, integrate } = await acceptedMergedFixture()
   const workspace = attempt.workspace
