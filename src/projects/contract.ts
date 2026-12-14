@@ -117,20 +117,59 @@ const SetupStarted = z.union([
   z.strictObject({ ok: z.literal(true), sessionID: z.string() }),
   z.strictObject({ ok: z.literal(false), refusal: Refusal, message: z.string() }),
 ])
-const ReviewAttentionAction = z.strictObject({
+export const ReviewAttentionAction = z.strictObject({
   id: z.string().min(1),
   projectDirectory: z.string().min(1),
   targetID: z.string().min(1),
   taskID: z.string().min(1),
   pullRequestNumber: z.int().positive(),
   pullRequestURL: z.string().url(),
-  kind: z.enum(["humanReviewReady", "mergeReady", "feedback", "reviewSetup", "checkFailed"]),
+  kind: z.enum([
+    "humanReviewReady",
+    "mergeReady",
+    "autoMergeCompleted",
+    "feedback",
+    "reviewSetup",
+    "checkFailed",
+  ]),
   brief: z.string().min(1),
 })
+/**
+ * A cursor-paged window of the project's confirmed auto-merge completions. Only merges the
+ * delivery ledger recorded as LAZERS submissions ever land here, so an empty page is the
+ * no-attribution answer: there is nothing to confirm.
+ */
+const CompletionSweep = z.strictObject({
+  after: z.int().nonnegative(),
+  through: z.int().nonnegative().nullable(),
+})
+export type CompletionSweep = z.infer<typeof CompletionSweep>
+const AutoMergeCompletionPage = z.strictObject({
+  items: z.array(
+    z.strictObject({
+      sequence: z.int().positive(),
+      action: ReviewAttentionAction,
+    }),
+  ),
+  nextCursor: z.int().nonnegative().nullable(),
+  sweep: CompletionSweep.optional(),
+})
 const ReviewAttention = z.union([
-  z.strictObject({ ok: z.literal(true), actions: z.array(ReviewAttentionAction) }),
+  z.strictObject({
+    ok: z.literal(true),
+    actions: z.array(ReviewAttentionAction),
+    autoMergeCompletions: AutoMergeCompletionPage,
+  }),
   z.strictObject({ ok: z.literal(false), refusal: Refusal, message: z.string() }),
 ])
+const CompletionAttentionInput = z.strictObject({
+  sessionID: z.string().min(1).max(200),
+  id: z.string().min(1).max(1024),
+  projectDirectory: z.string().min(1).max(4096),
+  taskID: z.string().min(1).max(200),
+  targetID: z.string().min(1).max(200),
+})
+export type CompletionAttentionInput = z.infer<typeof CompletionAttentionInput>
 export type SetupStatusView = z.infer<typeof SetupStatus>
 export type SetupStartedView = z.infer<typeof SetupStarted>
 export type ReviewAttentionView = z.infer<typeof ReviewAttention>
@@ -283,8 +322,25 @@ export const Projects = Rpc.define({
     dismissSetup: { input: z.strictObject({ key: z.string().min(1) }), output: Outcome },
     resumeSetupNotice: { input: z.strictObject({ key: z.string().min(1) }), output: Outcome },
     reviewAttention: {
-      input: z.strictObject({ sessionID: z.string().min(1).max(200) }),
+      input: z.strictObject({
+        sessionID: z.string().min(1).max(200),
+        /** Durable completion cursor: the read answers only with completions after it. */
+        completionCursor: z.int().nonnegative().optional(),
+        completionSweep: CompletionSweep.optional(),
+      }),
       output: ReviewAttention,
+    },
+    completionAttentionSession: {
+      input: CompletionAttentionInput,
+      output: z.string().nullable(),
+    },
+    claimCompletionToast: {
+      input: CompletionAttentionInput,
+      output: z.boolean(),
+    },
+    acknowledgeCompletionAttention: {
+      input: CompletionAttentionInput,
+      output: z.boolean(),
     },
     /** `value: null` clears the stored value, so the plugin option or built-in default applies. */
     setSetting: {

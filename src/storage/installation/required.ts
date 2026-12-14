@@ -26,6 +26,7 @@ import { taskEventsProjection } from "../../events/task-events-refresh.ts"
 import { installGuidanceSchema } from "../../guidance/index.ts"
 import { nativeCallDisplayProjection } from "../../progress/native-call-display.ts"
 import { projectOverviewProjection } from "../../projects/overview-store.ts"
+import { completionToastInstallation } from "../../projects/review-attention/server.ts"
 import { transcriptMetaSeedProjection } from "../../transcript-meta/schema.ts"
 import { ensureTaskEffortSchema, taskEffortSeedProjection } from "../../trajectory/effort-store.ts"
 import { installAttemptAgentSchema } from "../../trajectory/attempt-agent-schema.ts"
@@ -213,6 +214,7 @@ export function requiredDatabaseSteps(info: InstallationInfo): readonly Installa
       ...schemaModules["runner-pr-delivery"],
       install: installPrDeliverySchema,
     },
+    completionToastInstallation,
     integrationReviewInstallationExtension,
   ] as const
 }

@@ -1,12 +1,15 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
+import type { Database } from "bun:sqlite"
 import { Effect } from "effect"
 import { isAbsolute } from "node:path"
 import { timedRpc } from "../diagnostics/stall-probe.ts"
 import type { TaskRepository } from "../storage.ts"
-import { Projects } from "./contract.ts"
+import { Projects, ReviewAttentionAction } from "./contract.ts"
 import type {
+  CompletionAttentionInput,
+  CompletionSweep,
   ProfileOutcomeView,
   ProfileRevisionView,
   ProfileView,
@@ -19,6 +22,12 @@ import type {
   ProjectsListing,
   ProjectsOutcome,
 } from "./contract.ts"
+import {
+  acknowledgeCompletionAttention,
+  claimCompletionToast,
+  completionOwner,
+  pendingAttentionPageIn,
+} from "./review-attention/server.ts"
 import { pauseRecords, setPause } from "./pause.ts"
 import type { PauseScope } from "./pause.ts"
 import { ProjectCodeError, projectForDirectory, projects, setProjectCode } from "./registry.ts"
@@ -61,6 +70,34 @@ const refuse = (
   message: string,
 ): Extract<ProjectsOutcome, { ok: false }> => ({ ok: false, refusal, message })
 const OK: ProjectsOutcome = { ok: true }
+
+// Live review actions also store runner metadata (e.g. head and commentBatch).
+const CurrentReviewAttentionAction = ReviewAttentionAction.strip()
+
+function parseStoredActionJSON(json: string): unknown {
+  try {
+    return JSON.parse(json)
+  } catch {
+    return undefined
+  }
+}
+
+const reviewAttentionFilterConnections = new WeakSet<Database>()
+
+/** Reject corrupt live actions before LIMIT, without loading a larger candidate page into JS. */
+function registerReviewAttentionFilter(db: Database) {
+  if (reviewAttentionFilterConnections.has(db)) return
+  db.function(
+    "lz_valid_review_attention_action",
+    { deterministic: true, directOnly: true },
+    (json: unknown) =>
+      typeof json === "string" &&
+      CurrentReviewAttentionAction.safeParse(parseStoredActionJSON(json)).success
+        ? 1
+        : 0,
+  )
+  reviewAttentionFilterConnections.add(db)
+}
 
 /** Architect-contact pause, per checkout in the runner table; the project is paused when any is. */
 function architectContactReason(repository: Pick<TaskRepository, "read">, paths: string[]) {
@@ -309,16 +346,38 @@ export function projectsOperations(
         }
       }
     },
-    async reviewAttention(sessionID: string): Promise<ReviewAttentionView> {
+    async reviewAttention(
+      sessionID: string,
+      completionCursor = 0,
+      completionSweep?: CompletionSweep,
+    ): Promise<ReviewAttentionView> {
       const project = await setupProject(sessionID)
       if ("ok" in project) return project
-      const actions: Extract<ReviewAttentionView, { ok: true }>["actions"] = repository.read((db) =>
-        db
+      const rows = repository.read((db) => {
+        registerReviewAttentionFilter(db)
+        const window = completionSweep
+          ? pendingAttentionPageIn(
+              db,
+              repository.projectDirectory,
+              completionCursor,
+              completionSweep,
+            )
+          : undefined
+        const completed =
+          window?.completed ??
+          db
+            .query<{ sequence: number; action_id: string; action_json: string }, [string, number]>(
+              `SELECT sequence,action_id,action_json FROM runner_pr_auto_merge_completions
+             WHERE project_directory=? AND sequence>?
+             ORDER BY sequence LIMIT 100`,
+            )
+            .all(repository.projectDirectory, completionCursor)
+        const current = db
           .query<{ action_json: string }, [string]>(
             `SELECT action_json FROM runner_pr_review_actions
              WHERE project_directory=?
                AND (disposition IS NULL OR disposition='manual')
-               AND (
+               AND CASE WHEN json_valid(action_json) THEN (
                  (json_extract(action_json,'$.kind') IN ('feedback','checkFailed','reviewSetup') AND attempts>0 AND due_at IS NOT NULL) OR json_extract(action_json,'$.kind')='humanReviewReady'
                  OR (
                    json_extract(action_json,'$.kind')='mergeReady'
@@ -337,53 +396,68 @@ export function projectsOperations(
                        WHERE target.project_directory=runner_pr_review_actions.project_directory
                          AND target.target_id=runner_pr_review_actions.target_id
                          AND target.merge_policy='auto'
-                         AND json_extract(watch.snapshot,'$.autoMergeAllowed')=1
+                         AND CASE WHEN json_valid(watch.snapshot)
+                           THEN json_extract(watch.snapshot,'$.autoMergeAllowed')=1 ELSE 0 END
                          AND disposition IS NULL
                      )
                    )
                  )
-               )
+               ) ELSE 0 END
+               AND lz_valid_review_attention_action(action_json)=1
              ORDER BY rowid LIMIT 100`,
           )
           .all(repository.projectDirectory)
-          .flatMap((row) => {
-            try {
-              const value = JSON.parse(row.action_json) as Record<string, unknown>
-              if (
-                typeof value.id !== "string" ||
-                typeof value.projectDirectory !== "string" ||
-                typeof value.targetID !== "string" ||
-                typeof value.taskID !== "string" ||
-                !Number.isSafeInteger(value.pullRequestNumber) ||
-                typeof value.pullRequestURL !== "string" ||
-                ![
-                  "humanReviewReady",
-                  "mergeReady",
-                  "feedback",
-                  "checkFailed",
-                  "reviewSetup",
-                ].includes(String(value.kind)) ||
-                typeof value.brief !== "string"
-              )
-                return []
-              return [
-                {
-                  id: value.id,
-                  projectDirectory: value.projectDirectory,
-                  targetID: value.targetID,
-                  taskID: value.taskID,
-                  pullRequestNumber: value.pullRequestNumber as number,
-                  pullRequestURL: value.pullRequestURL,
-                  kind: value.kind as (typeof actions)[number]["kind"],
-                  brief: value.brief,
-                },
-              ]
-            } catch {
-              return []
-            }
-          }),
-      )
-      return { ok: true, actions }
+        return { completed, current, sweep: window?.sweep }
+      })
+      const actions = rows.current.flatMap((row) => {
+        const action = CurrentReviewAttentionAction.safeParse(
+          parseStoredActionJSON(row.action_json),
+        )
+        return action.success ? [action.data] : []
+      })
+      const completions = rows.completed.flatMap((row) => {
+        const action = ReviewAttentionAction.safeParse(parseStoredActionJSON(row.action_json))
+        if (
+          !action.success ||
+          action.data.kind !== "autoMergeCompleted" ||
+          action.data.projectDirectory !== repository.projectDirectory ||
+          action.data.id !== row.action_id
+        )
+          return []
+        return [{ sequence: row.sequence, action: action.data }]
+      })
+      return {
+        ok: true,
+        actions,
+        autoMergeCompletions: {
+          items: completions,
+          nextCursor: rows.completed.at(-1)?.sequence ?? null,
+          ...(rows.sweep ? { sweep: rows.sweep } : {}),
+        },
+      }
+    },
+    async completionAttentionSession(input: CompletionAttentionInput): Promise<string | null> {
+      const project = await setupProject(input.sessionID)
+      if ("ok" in project) return null
+      const owner = completionOwner(repository, input)
+      if (!owner) return null
+      const session = await options.sessionOf?.(owner).catch(() => null)
+      return session?.id === owner &&
+        session.agent === "architect" &&
+        !session.archived &&
+        completionOwner(repository, input) === owner
+        ? owner
+        : null
+    },
+    async claimCompletionToast(input: CompletionAttentionInput): Promise<boolean> {
+      const project = await setupProject(input.sessionID)
+      if ("ok" in project) return false
+      return claimCompletionToast(repository, input)
+    },
+    async acknowledgeCompletionAttention(input: CompletionAttentionInput, signal?: AbortSignal) {
+      const project = await setupProject(input.sessionID)
+      if ("ok" in project) return false
+      return acknowledgeCompletionAttention(repository, input, signal)
     },
     dismissSetup(key: string): ProjectsOutcome {
       if (!projectExists(repository, key))
@@ -615,7 +689,15 @@ export function registerProjects(
       Effect.promise(() => operations.startSetup(input.sessionID, input.skillsOnly)),
     dismissSetup: (input) => Effect.sync(() => operations.dismissSetup(input.key)),
     resumeSetupNotice: (input) => Effect.sync(() => operations.resumeSetupNotice(input.key)),
-    reviewAttention: (input) => Effect.promise(() => operations.reviewAttention(input.sessionID)),
+    reviewAttention: (input) =>
+      Effect.promise(() =>
+        operations.reviewAttention(input.sessionID, input.completionCursor, input.completionSweep),
+      ),
+    completionAttentionSession: (input) =>
+      Effect.promise(() => operations.completionAttentionSession(input)),
+    claimCompletionToast: (input) => Effect.promise(() => operations.claimCompletionToast(input)),
+    acknowledgeCompletionAttention: (input) =>
+      Effect.promise((signal) => operations.acknowledgeCompletionAttention(input, signal)),
     saveProfile: (input) =>
       Effect.tryPromise({
         try: () => operations.saveProfile(input),

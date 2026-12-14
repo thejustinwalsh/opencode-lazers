@@ -75,7 +75,8 @@ export const schemaModules = {
     ],
   },
   "runner-pr-delivery": {
-    generation: 8,
+    // 11: require a mutation receipt for attribution; retain deferred timeline baselines.
+    generation: 11,
     source: "src/runner/pr-delivery/store.ts",
     tables: [
       "runner_pr_deliveries",
@@ -85,7 +86,14 @@ export const schemaModules = {
       "runner_pr_check_decisions",
       "runner_pr_comment_decisions",
       "runner_pr_feedback_responses",
+      "runner_pr_auto_merge_submissions",
+      "runner_pr_auto_merge_completions",
     ],
+  },
+  "project-completion-toast": {
+    generation: 2,
+    source: "src/projects/review-attention/server.ts",
+    tables: ["project_completion_toast_claims", "project_completion_attention_pending"],
   },
   runner: {
     // 36: read the accepted report for an exact attempt even after notice coalescing.
