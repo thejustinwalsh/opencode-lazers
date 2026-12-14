@@ -1,3 +1,4 @@
+import type { TaskDeliveryLanding } from "./integration/merged-delivery.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
 import type { Database } from "bun:sqlite"
 import { existsSync, lstatSync } from "node:fs"
@@ -83,6 +84,7 @@ type WorktreeCleanupRun = {
 }
 
 type RecordedTargetPayload = { targetID: string; branch: string; head: string }
+type RecordedTaskDeliveries = { artifact: string; taskDeliveries: TaskDeliveryLanding[] }
 type RetiredLocationResult = WorktreeLocationRetirement | "unsupported" | "not-loaded" | "evicted"
 type ReviewMaintenance = ReturnType<typeof supersededReviewMaintenance>
 
@@ -93,7 +95,7 @@ function maintenanceField(maintenance: ReviewMaintenance) {
 function integrationTargetPayload(
   store: TaskRuntime["store"],
   planID: string,
-): RecordedTargetPayload | undefined {
+): RecordedTargetPayload | RecordedTaskDeliveries | undefined {
   const row = store.read((db) =>
     db
       .query<{ payload: string }, [string]>(
@@ -109,6 +111,21 @@ function integrationTargetPayload(
     payload = JSON.parse(row.payload)
   } catch {
     throw new Error("Integration target receipt is malformed; preserve the worktree")
+  }
+  if (isRecord(payload) && Array.isArray(payload.taskDeliveries)) {
+    if (
+      !isCommitID(payload.artifact) ||
+      !payload.taskDeliveries.length ||
+      payload.taskDeliveries.some(
+        (landing) =>
+          !isRecord(landing) ||
+          typeof landing.taskID !== "string" ||
+          typeof landing.branch !== "string" ||
+          !isCommitID(landing.mergeCommit),
+      )
+    )
+      throw new Error("Recorded task landings are incomplete; preserve the worktree")
+    return { artifact: payload.artifact, taskDeliveries: payload.taskDeliveries }
   }
   if (!isRecord(payload) || payload.targetID === undefined) return undefined
   if (
@@ -432,7 +449,7 @@ export class WorktreeCleanup {
   /** Prove accepted changes in the recorded target, falling back to legacy HEAD receipts. */
   private async assertArtifactIntegrated(attempt: AttemptRow) {
     if (!attempt.artifact) return
-    const target = this.recordedIntegrationTarget(attempt.plan_id)
+    const target = this.recordedIntegrationTarget(attempt.plan_id, attempt.task_id)
     try {
       const proof = await proofForArtifact(
         (run) => this.runtime.store.repository.read(run),
@@ -462,16 +479,35 @@ export class WorktreeCleanup {
     }
   }
 
-  /** Resolve only the plan's pinned target receipt; old receipts continue using HEAD. */
-  private recordedIntegrationTarget(planID: string): { branch: string; head: string } | undefined {
-    const payload = integrationTargetPayload(this.runtime.store, planID)
-    return payload
-      ? resolveRecordedTarget(this.runtime.store.repository, this.runtime.projectID, payload)
-      : undefined
+  private recordedIntegrationTarget(
+    planID: string,
+    taskID?: string | null,
+    payload = integrationTargetPayload(this.runtime.store, planID),
+  ): { branch: string; head: string } | undefined {
+    if (!payload) return undefined
+    if ("taskDeliveries" in payload) {
+      const landing = payload.taskDeliveries.find((entry) => entry.taskID === taskID)
+      return landing && { branch: landing.branch, head: landing.mergeCommit }
+    }
+    return resolveRecordedTarget(this.runtime.store.repository, this.runtime.projectID, payload)
   }
 
   /** A worktree is removable only if its head is contained in the selected or legacy target. */
-  private async assertHeadMerged(planID: string, workspace: string, head: string) {
+  private async assertHeadMerged(
+    planID: string,
+    workspace: string,
+    head: string,
+    source?: EffectRow,
+  ) {
+    const payload = integrationTargetPayload(this.runtime.store, planID)
+    // The exact combined check commit is a local composition of the landed sources.
+    if (
+      payload &&
+      "taskDeliveries" in payload &&
+      source?.kind === "graph-worktree" &&
+      head === payload.artifact
+    )
+      return
     const base = this.runtime.store.repository.read(
       (db) =>
         db
@@ -480,7 +516,7 @@ export class WorktreeCleanup {
           )
           .get(workspace)?.base_commit,
     )
-    const target = this.recordedIntegrationTarget(planID)
+    const target = this.recordedIntegrationTarget(planID, source?.task_id, payload)
     const directory = this.runtime.store.planGitDirectory(planID)
     const result = await headContained(directory, head, target?.head ?? "HEAD", base)
     if (result.status === "contained") return
@@ -513,7 +549,7 @@ export class WorktreeCleanup {
         })
       )
         await assertHeldAdoptionHeadContained(this.runtime, run.plan.id, run.workspace, head)
-      else await this.assertHeadMerged(run.plan.id, run.workspace, head)
+      else await this.assertHeadMerged(run.plan.id, run.workspace, head, source)
     } catch (unmerged) {
       if (source.kind !== "integration-review-worktree") throw unmerged
       const { reviewID } = JSON.parse(source.payload) as { reviewID: string }

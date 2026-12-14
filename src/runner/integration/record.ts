@@ -26,6 +26,7 @@ import {
 } from "../integration-review/gate.ts"
 import {
   sameMergedDeliveryEvidence,
+  taskDeliveryLandingsIn,
   verifiedMergedPlanDeliveryIn,
   verifiedMergedTaskDeliveryIn,
   type MergedDeliveryEvidence,
@@ -671,6 +672,37 @@ function recordMergedPlanCloseout(input: IntegrationInput) {
     "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'cleaning'),reason=NULL,version=version+1 WHERE id=?",
   ).run(plan.id)
   return { status: "cleanup-requested", version: store.plan(plan.id)!.version }
+}
+
+/** Settle a plan delivered through separate targets using the Architect's recorded task decisions. */
+export function settleTaskDeliveredPlan(
+  store: RunnerStore,
+  planID: string,
+  owner: string,
+  fence: number,
+) {
+  const project = store.repository.projectDirectory
+  const separateTargets = (db: Database) => {
+    const landings = taskDeliveryLandingsIn(db, project, planID)
+    if (landings && new Set(landings.map(({ targetID }) => targetID)).size > 1) return landings
+  }
+  if (!store.read(separateTargets)) return
+  store.fencedAtomic(owner, fence, (db) => {
+    const taskDeliveries = separateTargets(db)
+    if (!taskDeliveries) return
+    const updated = db
+      .query<{ artifact: string }, [string, string]>(
+        `UPDATE runner_plans SET state=lz_runner_transition('plan',state,'cleaning'),reason=NULL,version=version+1
+       WHERE id=? AND project_directory=? AND state='accepted' AND artifact IS NOT NULL RETURNING artifact`,
+      )
+      .get(planID, project)
+    if (!updated) return
+    store.record(planID, null, "INTEGRATION_RECORDED", {
+      artifact: updated.artifact,
+      reason: "All task landings were recorded against their verified merged PRs.",
+      taskDeliveries,
+    })
+  })
 }
 
 function recordPlanIntegration(input: IntegrationInput) {

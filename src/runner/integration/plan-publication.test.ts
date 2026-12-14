@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { writeFileSync } from "node:fs"
+import { existsSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { PublicationStore } from "../publication/store.ts"
 import { githubPublicationHost } from "../publication/production.ts"
@@ -28,7 +28,7 @@ import { releaseTaskPhase } from "../task-phase.ts"
 
 useRuntimeFixtureCleanup()
 
-test("independent PR targets can verify overlapping file scopes in parallel", async () => {
+test("independent PRs verify overlapping scopes and settle the plan after both merged closeouts", async () => {
   const f = fixture({
     independent: true,
     delayed: true,
@@ -83,6 +83,7 @@ test("independent PR targets can verify overlapping file scopes in parallel", as
   }
   const targets = new CodeReviewIntegrationTargetStore(f.repository)
   const publications = new PublicationStore(f.repository)
+  const landings: { taskID: string; targetID: string; branch: string; artifact: string }[] = []
   for (const [index, task] of f.tasks.entries()) {
     const targetBranch = `independent-${index}`
     const artifact = f.store.node(planID, task.id)!.artifact!
@@ -103,6 +104,7 @@ test("independent PR targets can verify overlapping file scopes in parallel", as
     )
     expect(result).toMatchObject({ status: "task-integration-recorded" })
     const target = targets.targetByBranch(targetBranch)!.target
+    landings.push({ taskID: task.id, targetID: target.id, branch: targetBranch, artifact })
     expect(publications.read(f.root, target.id)).toMatchObject({
       targetID: target.id,
       reviewedCommit: review.finalCommit,
@@ -110,6 +112,118 @@ test("independent PR targets can verify overlapping file scopes in parallel", as
     })
   }
   expect(git(f.root, ["rev-parse", "HEAD"])).toBe(f.base)
+  const planArtifact = f.store.plan(planID)!.artifact!
+  const firstMerge = mergeCommit(f.root, f.base, landings[0]!.artifact)
+  const secondMerge = mergeCommit(f.root, firstMerge, landings[1]!.artifact, planArtifact)
+  git(f.root, ["update-ref", "refs/heads/main", secondMerge])
+  expect(git(f.root, ["log", "--format=%H", "main"]).split("\n")).not.toContain(planArtifact)
+  // Keep the plan's regular checkout behind the remote destination during settlement.
+  git(f.root, ["switch", "--detach", f.base])
+  await f.runtime.stop()
+  f.store.releaseLease(f.runtime.owner)
+  installPrDelivery(f.repository)
+  const pullRequest = (index: number) => ({
+    id: `PR_${index + 1}`,
+    number: index + 1,
+    url: `https://github.com/example/project/pull/${index + 1}`,
+    title: "Independent landing",
+  })
+  for (const [index, landing] of landings.entries())
+    f.repository.atomic((db) => targets.bindPullRequestIn(db, landing.targetID, pullRequest(index)))
+  let now = Date.now()
+  const startRuntime = () =>
+    new TaskRuntime(f.store, f.host, "project", undefined, {
+      now: () => now,
+      prDeliveryHost: {
+        observePullRequest: async ({ pullRequestNumber }) => {
+          const index = pullRequestNumber - 1
+          const landing = landings[index]!
+          const pr = pullRequest(index)
+          const merge = [firstMerge, secondMerge][index]!
+          return {
+            repository: "github.com/example/project",
+            pullRequestID: pr.id,
+            pullRequestNumber,
+            pullRequestURL: pr.url,
+            branch: landing.branch,
+            head: landing.artifact,
+            base: "main",
+            baseRevision: f.base,
+            defaultBranch: "main",
+            state: "MERGED",
+            draft: false,
+            mergedAt: "2026-12-05T12:00:00Z",
+            mergeCommit: merge,
+            containment: {
+              status: "checked",
+              contained: true,
+              compareStatus: "ahead",
+              aheadBy: 1,
+              behindBy: 0,
+              mergeCommit: merge,
+              defaultBranch: "main",
+              destinationBranch: "main",
+            },
+            stackStatus: "standalone",
+            authoritative: true,
+          }
+        },
+      },
+    })
+  let runtime = startRuntime()
+  try {
+    for (const [index, landing] of landings.entries()) {
+      expect((await runtime.reconcileTaskPR(landing.targetID)).state).toBe("merged")
+      await drive(runtime, 2)
+      expect(f.store.plan(planID)?.state).toBe("accepted")
+      await runtime.command(
+        {
+          requestID: `land-merged-${index}`,
+          action: "integrated",
+          planID,
+          taskID: landing.taskID,
+          artifact: landing.artifact,
+          targetBranch: landing.branch,
+          expectedTargetHead: landing.artifact,
+          reason: "Record the verified merge of this reviewed task.",
+        },
+        "owner",
+      )
+    }
+    await runtime.stop()
+    f.store.releaseLease(runtime.owner)
+    const dirty = join(attempts[0]!.workspace, "unreviewed.txt")
+    writeFileSync(dirty, "A later unreviewed edit")
+    runtime = startRuntime()
+    await drive(runtime, 8)
+    expect(f.store.plan(planID)).toMatchObject({
+      state: "cleanup-blocked",
+      reason: expect.stringContaining("dirty"),
+    })
+    expect(existsSync(dirty)).toBe(true)
+    rmSync(dirty)
+    now += 61_000
+    await drive(runtime, 4)
+    expect(f.store.plan(planID)).toMatchObject({ state: "integrated", reason: null })
+    expect(f.store.latestTransition(planID, null, "INTEGRATION_RECORDED")).toMatchObject({
+      artifact: planArtifact,
+      taskDeliveries: landings.map(({ taskID, targetID }, index) => ({
+        taskID,
+        targetID,
+        mergeCommit: [firstMerge, secondMerge][index],
+      })),
+    })
+    expect(await f.host.worktrees()).toEqual([f.root])
+    expect(git(f.root, ["rev-parse", "HEAD"])).toBe(f.base)
+    expect(
+      await runtime["dispatchModule"].integratedPrerequisiteBaseline([planID], firstMerge),
+    ).toBeUndefined()
+    expect(
+      await runtime["dispatchModule"].integratedPrerequisiteBaseline([planID], secondMerge),
+    ).toBe(secondMerge)
+  } finally {
+    await runtime.stop()
+  }
 })
 
 function observePublicationState(
@@ -143,8 +257,8 @@ function commitChild(root: string, parent: string, message: string) {
   ])
 }
 
-function mergeCommit(root: string, base: string, head: string) {
-  const tree = git(root, ["rev-parse", `${head}^{tree}`])
+function mergeCommit(root: string, base: string, head: string, treeSource = head) {
+  const tree = git(root, ["rev-parse", `${treeSource}^{tree}`])
   return git(root, [
     "-c",
     "user.name=fixture",

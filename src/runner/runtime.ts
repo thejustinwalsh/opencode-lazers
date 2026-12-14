@@ -152,6 +152,7 @@ import type { RetainedDependencyInstaller } from "./retained-verification/isolat
 import { RuntimeOperations } from "./runtime-operations.ts"
 import { PublicationService, type PublicationHost } from "./publication/service.ts"
 import { installPublication } from "./publication/store.ts"
+import { settleTaskDeliveredPlan } from "./integration/record.ts"
 import { observePullRequest } from "./stack-watch/host.ts"
 import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts"
 import { cleanRestackWorkspace, verifyRestackedChild } from "./pr-delivery/restack.ts"
@@ -2109,6 +2110,13 @@ export class TaskRuntime {
       await sectionAsync("tick:settleStaleAttempts", () =>
         this.attemptAdvance.settleStaleAttempts(fence),
       )
+      // Accepted plans are outside regular execution. Settle separately landed plans
+      // before sending a closeout reminder or stepping any dependent plan.
+      if (this.prDelivery)
+        for (const { id } of this.store.runnablePlans(new Set(), ["accepted"]))
+          await this.reconcilePlan(id, fence, "step", async () => {
+            settleTaskDeliveredPlan(this.store, id, this.owner, fence)
+          })
       for (const planID of section("tick:closeoutReviewPlanIDs", () =>
         this.store.closeoutReviewPlanIDs(),
       )) {

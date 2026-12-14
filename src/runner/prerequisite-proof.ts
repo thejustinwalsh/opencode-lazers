@@ -124,15 +124,25 @@ function planProofRow(
   if (
     accepted.artifact !== row.artifact ||
     integration.artifact !== row.artifact ||
+    typeof integration.reason !== "string" ||
+    !integration.reason.trim()
+  )
+    return undefined
+  if (Array.isArray(integration.taskDeliveries)) {
+    const commits = integration.taskDeliveries.map((landing: unknown) =>
+      isRecord(landing) ? landing.reviewedCommit : undefined,
+    )
+    if (!commits.length || !commits.every(isCommitID)) return undefined
+    return commits.map((commit) => ({ planID: row.plan_id, artifact: commit }))
+  }
+  if (
     !artifact ||
     typeof integration.branch !== "string" ||
     !integration.branch.trim() ||
-    typeof integration.reason !== "string" ||
-    !integration.reason.trim() ||
     !isCommitID(integration.head)
   )
     return undefined
-  return { planID: row.plan_id, artifact }
+  return [{ planID: row.plan_id, artifact }]
 }
 
 function taskProofRow(
@@ -220,7 +230,7 @@ export async function evaluatePrerequisiteIntegration(
   for (const row of rows) {
     const candidate = planProofRow(prerequisites, projectDirectory, row)
     if (!candidate) return undefined
-    proof.push(candidate)
+    proof.push(...candidate)
   }
   let baseline: string | undefined
   try {
