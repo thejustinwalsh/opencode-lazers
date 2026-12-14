@@ -31,6 +31,7 @@ useRuntimeFixtureCleanup()
 
 test("independent PRs verify overlapping scopes and settle the plan after a squash closeout", async () => {
   const f = fixture({
+    configureGitIdentity: true,
     independent: true,
     delayed: true,
     allowScopeOverlap: true,
@@ -464,6 +465,7 @@ async function runPublicationScenario(
   }
   const wholePlanCloseout = settleMergedPlan && !taskScoped
   const f = fixture({
+    configureGitIdentity: true,
     delayed: true,
     commit: true,
     independent: wholePlanCloseout,
