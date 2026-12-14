@@ -68,7 +68,19 @@ type AutoMergeEvent = { id: string; kind: "enabled" | "disabled"; createdAt: str
 
 // One saved anchor plus up to two complete enable/disable cycles.
 const autoMergeTimelineLimit = 5
-const autoMergeTimeline = `headRefOid state timelineItems(last:${autoMergeTimelineLimit},itemTypes:[AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){pageInfo{hasPreviousPage} nodes{__typename ... on AutoMergeEnabledEvent{id createdAt} ... on AutoMergeDisabledEvent{id createdAt}}}`
+const autoMergeTimeline = `headRefOid state
+  timelineItems(last:${autoMergeTimelineLimit},itemTypes:[
+    AUTO_MERGE_ENABLED_EVENT, AUTO_SQUASH_ENABLED_EVENT, AUTO_REBASE_ENABLED_EVENT, AUTO_MERGE_DISABLED_EVENT
+  ]){
+    pageInfo{hasPreviousPage}
+    nodes{
+      __typename
+      ... on AutoMergeEnabledEvent{id createdAt}
+      ... on AutoSquashEnabledEvent{id createdAt}
+      ... on AutoRebaseEnabledEvent{id createdAt}
+      ... on AutoMergeDisabledEvent{id createdAt}
+    }
+  }`
 const reviewQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision mergeable mergeStateStatus autoMergeRequest{enabledAt} viewerCanEnableAutoMerge ${autoMergeTimeline} author{login} reviewRequests(first:100){pageInfo{hasNextPage endCursor}nodes{requestedReviewer{__typename ... on User{login} ... on Bot{login} ... on Team{slug name}}}} comments(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt updatedAt url author{__typename login}}} reviews(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId author{__typename login} state body submittedAt updatedAt commit{oid}}} reviewThreads(first:100){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated comments(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt updatedAt url path line author{__typename login} commit{oid}}}}}}}}`
 
 const pageQueries = {
@@ -308,7 +320,12 @@ function parseAutoMergeTimeline(value: unknown): GithubReviewFacts["autoMergeTim
 function parseAutoMergeEvent(node: unknown): AutoMergeEvent | undefined {
   const { __typename, id, createdAt } = object(node, "auto-merge event")
   if (typeof id !== "string" || !id || typeof createdAt !== "string") return
-  if (__typename === "AutoMergeEnabledEvent") return { id, kind: "enabled", createdAt }
+  if (
+    __typename === "AutoMergeEnabledEvent" ||
+    __typename === "AutoSquashEnabledEvent" ||
+    __typename === "AutoRebaseEnabledEvent"
+  )
+    return { id, kind: "enabled", createdAt }
   if (__typename === "AutoMergeDisabledEvent") return { id, kind: "disabled", createdAt }
 }
 

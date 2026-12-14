@@ -5,7 +5,10 @@ import { tmpdir } from "node:os"
 import { TaskRepository } from "../storage.ts"
 import { installPrDelivery, PrDeliveryStore } from "../runner/pr-delivery/store.ts"
 import type { PrDeliveryObservation } from "../runner/pr-delivery/store.ts"
-import type { GithubReviewFacts } from "../runner/pr-delivery/github-review.ts"
+import {
+  readReviewConversation,
+  type GithubReviewFacts,
+} from "../runner/pr-delivery/github-review.ts"
 import { taskHandoff } from "../runner/task-handoff.ts"
 import { nextDuty } from "../runner/task-handoff-view.ts"
 import { readTaskPrDeliveryIn } from "../code-review/integrations/task-delivery.ts"
@@ -1148,6 +1151,143 @@ test.each([
         submission_state: "submitted",
         action_id: f.action.id,
       })
+    } finally {
+      f.cleanup()
+    }
+  },
+)
+
+test.each([
+  ["squash", "AutoSquashEnabledEvent"],
+  ["rebase", "AutoRebaseEnabledEvent"],
+])(
+  "an accepted %s receipt hands back after a method-specific enable and later disable",
+  async (method, __typename) => {
+    const f = standaloneAutoMergeFixture()
+    f.install()
+    try {
+      const calls: string[][] = []
+      const delivery = new PrDeliveryStore(f.repository)
+      const anchor = { id: "baseline", createdAt: "2025-12-31T23:59:59Z" }
+      let remote = standaloneRemote(
+        f.head,
+        f.base,
+        standaloneReview(f.head, {
+          autoMergeAllowed: true,
+          autoMergeEnabled: false,
+          autoMergeTimeline: {
+            hasPreviousPage: false,
+            events: [{ ...anchor, kind: "disabled" }],
+          },
+        }),
+      )
+      const attempt = () =>
+        autoMergeReviewAction({
+          repository: f.repository,
+          controls: unavailableControls,
+          directory: "/project",
+          action: f.action,
+          host: { observePullRequest: async () => remote },
+          command: async (_directory, _executable, args) => {
+            calls.push(args)
+            return {
+              code: 0,
+              stdout:
+                args[0] === "api"
+                  ? "HTTP/2.0 200 OK\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\n\r\n" +
+                    JSON.stringify({
+                      allow_squash_merge: method === "squash",
+                      allow_merge_commit: false,
+                      allow_rebase_merge: method === "rebase",
+                    })
+                  : "",
+              stderr:
+                args[0] === "api"
+                  ? ""
+                  : `✓ Pull request acme/project#8 will be automatically merged via ${method} when all requirements are met`,
+            }
+          },
+        })
+      expect(await attempt()).toBe("submitted")
+      expect(calls.filter((args) => args[0] === "pr")).toEqual([
+        [
+          "pr",
+          "merge",
+          "8",
+          "--auto",
+          "--match-head-commit",
+          f.head,
+          `--${method}`,
+          "--repo",
+          remote.repository,
+        ],
+      ])
+
+      const empty = { pageInfo: { hasNextPage: false }, nodes: [] }
+      const review = await readReviewConversation(
+        {
+          directory: "/project",
+          host: "github.com",
+          owner: "acme",
+          name: "project",
+          pullRequestNumber: 8,
+          command: async () => ({
+            code: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    headRefOid: f.head,
+                    state: "OPEN",
+                    reviewDecision: null,
+                    autoMergeRequest: null,
+                    timelineItems: {
+                      pageInfo: { hasPreviousPage: false },
+                      nodes: [
+                        { __typename: "AutoMergeDisabledEvent", ...anchor },
+                        { __typename, id: "enable", createdAt: "2026-01-01T00:00:01Z" },
+                        {
+                          __typename: "AutoMergeDisabledEvent",
+                          id: "disable",
+                          createdAt: "2026-01-01T00:00:02Z",
+                        },
+                      ],
+                    },
+                    reviewRequests: empty,
+                    comments: empty,
+                    reviews: empty,
+                    reviewThreads: empty,
+                  },
+                },
+              },
+            }),
+          }),
+        },
+        { head: f.head, state: "OPEN" },
+      )
+      remote = {
+        ...remote,
+        review: standaloneReview(f.head, {
+          autoMergeEnabled: review.autoMergeEnabled,
+          autoMergeTimeline: review.autoMergeTimeline,
+        }),
+      }
+      delivery.observe("/project", f.targetID, remote)
+      expect(f.submissionRow()).toMatchObject({
+        submission_state: "disabled",
+        confirmed_at: null,
+      })
+      expect(await attempt()).toBe("manual")
+      expect(calls.filter((args) => args[0] === "pr")).toHaveLength(1)
+      expect(
+        delivery.observe(
+          "/project",
+          f.targetID,
+          landedStandaloneRemote(f.head, f.base, "2026-01-01T00:00:03Z"),
+        ).state,
+      ).toBe("merged")
+      expect(f.completionCount()).toBe(0)
     } finally {
       f.cleanup()
     }
