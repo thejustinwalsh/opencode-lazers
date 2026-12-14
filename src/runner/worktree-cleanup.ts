@@ -1,3 +1,4 @@
+import { isAncestorAsync } from "./integration/git.ts"
 import type { TaskDeliveryLanding } from "./integration/merged-delivery.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
 import type { Database } from "bun:sqlite"
@@ -277,9 +278,12 @@ export class WorktreeCleanup {
             `Approved task workspace drift could not be observed; preserve it: ${errorText(error)}`,
           )
         }
-        // A retry after the path-only CAS below legitimately has HEAD at the approved artifact;
-        // that is not a source advance. Any other changed head or dirty path remains a blocker.
-        if (drift.paths.length || (drift.headChanged && drift.head !== attempt.artifact))
+        // The task checkout can have advanced to the reviewed PR head after worker acceptance.
+        // Its current clean commits must be contained in that task's verified landing.
+        if (
+          (drift.paths.length || (drift.headChanged && drift.head !== attempt.artifact)) &&
+          (allowCancelled || !(await this.approvedCheckoutLanded(attempt, workspace)))
+        )
           throw new LiveActivityBlockedError(
             `Approved task workspace has unaccounted edits or advanced source; preserve it: ${drift.paths.join(", ")}`,
           )
@@ -316,6 +320,19 @@ export class WorktreeCleanup {
           `Owned worktree worker is not idle; preserve it: ${blockers.join("; ")}`,
         )
     }
+  }
+
+  private async approvedCheckoutLanded(attempt: AttemptRow, workspace: string) {
+    const payload = integrationTargetPayload(this.runtime.store, attempt.plan_id)
+    if (!payload || !("taskDeliveries" in payload) || !attempt.artifact) return false
+    const landing = payload.taskDeliveries.find(({ taskID }) => taskID === attempt.task_id)
+    if (!landing) return false
+    const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
+    if ((await worktreeDirtyPaths(workspace, head)).length) return false
+    return (
+      (await isAncestorAsync(workspace, attempt.artifact, head)) &&
+      (await isAncestorAsync(workspace, head, landing.mergeCommit))
+    )
   }
 
   private async assertSpecialWorktreeQuiescent(

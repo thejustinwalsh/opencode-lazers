@@ -15,7 +15,7 @@ import {
   runPlan,
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
-import { git } from "../artifacts.ts"
+import { combineArtifacts, git } from "../artifacts.ts"
 import { planClosedByTaskDeliveries } from "./merged-delivery.ts"
 import { RECOVERY_STALE_MS } from "../recovery-bundle.ts"
 import { taskHandoff } from "../task-handoff.ts"
@@ -83,12 +83,40 @@ test("independent PRs verify overlapping scopes and settle the plan after both m
   }
   const targets = new CodeReviewIntegrationTargetStore(f.repository)
   const publications = new PublicationStore(f.repository)
-  const landings: { taskID: string; targetID: string; branch: string; artifact: string }[] = []
+  const landings: {
+    taskID: string
+    targetID: string
+    branch: string
+    artifact: string
+    reviewedHead: string
+  }[] = []
   for (const [index, task] of f.tasks.entries()) {
     const targetBranch = `independent-${index}`
     const artifact = f.store.node(planID, task.id)!.artifact!
-    git(f.root, ["update-ref", `refs/heads/${targetBranch}`, artifact, f.base])
-    const review = await acceptIntegrationReview(f, { planID, taskID: task.id, targetBranch })
+    let reviewedHead = artifact
+    if (index === 1) {
+      // The Architect advanced the settled worker workspace before the PR review.
+      const attempt = attempts.find((entry) => entry.task_id === task.id)!
+      git(attempt.workspace, ["reset", "--hard", artifact])
+      writeFileSync(join(attempt.workspace, "review-fix.txt"), "reviewed correction\n")
+      git(attempt.workspace, ["add", "review-fix.txt"])
+      git(attempt.workspace, ["commit", "-m", "Apply the final review correction"])
+      reviewedHead = git(attempt.workspace, ["rev-parse", "HEAD"])
+      f.store.atomic((db) =>
+        db
+          .query(
+            "UPDATE runner_attempts SET policy=json_set(policy,'$.commitHandoff',json('true')) WHERE id=?",
+          )
+          .run(attempt.id),
+      )
+    }
+    git(f.root, ["update-ref", `refs/heads/${targetBranch}`, reviewedHead, f.base])
+    const review = await acceptIntegrationReview(f, {
+      planID,
+      taskID: task.id,
+      targetBranch,
+      candidate: reviewedHead,
+    })
     const result = await f.runtime.command(
       {
         requestID: `land-${index}`,
@@ -97,14 +125,20 @@ test("independent PRs verify overlapping scopes and settle the plan after both m
         taskID: task.id,
         artifact,
         targetBranch,
-        expectedTargetHead: artifact,
+        expectedTargetHead: reviewedHead,
         reason: "Record this task's separate reviewed result.",
       },
       "owner",
     )
     expect(result).toMatchObject({ status: "task-integration-recorded" })
     const target = targets.targetByBranch(targetBranch)!.target
-    landings.push({ taskID: task.id, targetID: target.id, branch: targetBranch, artifact })
+    landings.push({
+      taskID: task.id,
+      targetID: target.id,
+      branch: targetBranch,
+      artifact,
+      reviewedHead,
+    })
     expect(publications.read(f.root, target.id)).toMatchObject({
       targetID: target.id,
       reviewedCommit: review.finalCommit,
@@ -114,7 +148,8 @@ test("independent PRs verify overlapping scopes and settle the plan after both m
   expect(git(f.root, ["rev-parse", "HEAD"])).toBe(f.base)
   const planArtifact = f.store.plan(planID)!.artifact!
   const firstMerge = mergeCommit(f.root, f.base, landings[0]!.artifact)
-  const secondMerge = mergeCommit(f.root, firstMerge, landings[1]!.artifact, planArtifact)
+  const reviewedCombined = await combineArtifacts(f.root, planArtifact, [landings[1]!.reviewedHead])
+  const secondMerge = mergeCommit(f.root, firstMerge, landings[1]!.reviewedHead, reviewedCombined)
   git(f.root, ["update-ref", "refs/heads/main", secondMerge])
   expect(git(f.root, ["log", "--format=%H", "main"]).split("\n")).not.toContain(planArtifact)
   // Keep the plan's regular checkout behind the remote destination during settlement.
@@ -146,7 +181,7 @@ test("independent PRs verify overlapping scopes and settle the plan after both m
             pullRequestNumber,
             pullRequestURL: pr.url,
             branch: landing.branch,
-            head: landing.artifact,
+            head: landing.reviewedHead,
             base: "main",
             baseRevision: f.base,
             defaultBranch: "main",
@@ -184,7 +219,7 @@ test("independent PRs verify overlapping scopes and settle the plan after both m
           taskID: landing.taskID,
           artifact: landing.artifact,
           targetBranch: landing.branch,
-          expectedTargetHead: landing.artifact,
+          expectedTargetHead: landing.reviewedHead,
           reason: "Record the verified merge of this reviewed task.",
         },
         "owner",
