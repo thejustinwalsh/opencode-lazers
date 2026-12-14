@@ -200,10 +200,10 @@ function mergedObservation(f: Ledger): PrDeliveryObservation {
   }
 }
 
-/** Records + acknowledges a LAZERS submission, then observes GitHub's merged state. */
+/** Records a proven immediate mutation, then observes GitHub's merged state. */
 function confirmLazersMerge(f: Ledger): void {
   expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(true)
-  expect(acceptAutoMergeSubmission(f.repository, f.submission)).toBe(true)
+  expect(acceptAutoMergeSubmission(f.repository, f.submission, "merge")).toBe(true)
   expect(f.delivery.observe(projectDirectory, f.targetID, mergedObservation(f)).state).toBe(
     "merged",
   )
