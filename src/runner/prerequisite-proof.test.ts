@@ -54,6 +54,59 @@ test("valid integration proves the artifact in the baseline for dispatch and sel
       ])
     }
   }
+
+  const firstMerge = "d".repeat(40)
+  const secondMerge = "e".repeat(40)
+  const first = { reviewedCommit: head, mergeCommit: firstMerge }
+  const second = { reviewedCommit: artifact, mergeCommit: secondMerge }
+  const delivered = (taskDeliveries: unknown) => ({
+    ...row(),
+    integration_payload: JSON.stringify({ artifact, reason: "Both PRs landed", taskDeliveries }),
+  })
+  const cases = [
+    { landings: [first, second], ancestors: [firstMerge, secondMerge], expected: baseline },
+    { landings: [first, second], ancestors: [head, secondMerge], expected: baseline },
+    { landings: [first, second], ancestors: [head, artifact], expected: baseline },
+    {
+      landings: [{ reviewedCommit: head }, { reviewedCommit: artifact }],
+      ancestors: [head, artifact],
+      expected: baseline,
+    },
+    { landings: [first, second], ancestors: [firstMerge], expected: undefined },
+    { landings: [first, second], ancestors: [secondMerge], expected: undefined },
+  ]
+  for (const { landings, ancestors, expected } of cases) {
+    expect(
+      await evaluatePrerequisiteIntegration(
+        directory,
+        ["parent"],
+        [delivered(landings)],
+        async (_directory, args) => {
+          if (args[0] === "rev-parse") return baseline
+          if (!ancestors.includes(args[2]!)) throw new Error("Commit is not an ancestor")
+          return ""
+        },
+        baseline,
+        (commit) => {
+          expect([head, artifact]).toContain(commit)
+          return undefined
+        },
+      ),
+    ).toBe(expected)
+  }
+  for (const partial of [[], [first, { ...second, reviewedCommit: "main" }]]) {
+    const probe = recorder()
+    expect(
+      await evaluatePrerequisiteIntegration(
+        directory,
+        ["parent"],
+        [delivered(partial)],
+        probe.git,
+        baseline,
+      ),
+    ).toBeUndefined()
+    expect(probe.calls).toEqual([])
+  }
 })
 
 test("all durable evidence is validated before starting any Git process", async () => {

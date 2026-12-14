@@ -1,4 +1,4 @@
-import { isAncestorAsync } from "./integration/git.ts"
+import { commitResolves, isAncestorAsync } from "./integration/git.ts"
 import type { TaskDeliveryLanding } from "./integration/merged-delivery.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
 import type { Database } from "bun:sqlite"
@@ -86,6 +86,7 @@ type WorktreeCleanupRun = {
 
 type RecordedTargetPayload = { targetID: string; branch: string; head: string }
 type RecordedTaskDeliveries = { artifact: string; taskDeliveries: TaskDeliveryLanding[] }
+type CleanupTarget = { branch: string; head: string; reviewedCommit?: string }
 type RetiredLocationResult = WorktreeLocationRetirement | "unsupported" | "not-loaded" | "evicted"
 type ReviewMaintenance = ReturnType<typeof supersededReviewMaintenance>
 
@@ -136,6 +137,15 @@ function integrationTargetPayload(
   )
     throw new Error("Integration target receipt is incomplete; preserve the worktree")
   return { targetID: payload.targetID, branch: payload.branch, head: payload.head }
+}
+
+/** Only a recorded task delivery supplies reviewed ancestry for a rewritten landing. */
+async function inReviewedLanding(directory: string, commit: string, target?: CleanupTarget) {
+  return (
+    isCommitID(target?.reviewedCommit) &&
+    (await commitResolves(directory, target.head)) &&
+    (await isAncestorAsync(directory, commit, target.reviewedCommit).catch(() => false))
+  )
 }
 
 function resolveRecordedTarget(
@@ -327,7 +337,10 @@ export class WorktreeCleanup {
     if (!landing) return false
     const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
     if ((await worktreeDirtyPaths(workspace, head)).length) return false
-    return isAncestorAsync(workspace, head, landing.head)
+    return (
+      (await inReviewedLanding(workspace, head, landing)) ||
+      (await isAncestorAsync(workspace, head, landing.head))
+    )
   }
 
   private async assertSpecialWorktreeQuiescent(
@@ -495,11 +508,17 @@ export class WorktreeCleanup {
     planID: string,
     taskID?: string | null,
     payload = integrationTargetPayload(this.runtime.store, planID),
-  ): { branch: string; head: string } | undefined {
+  ): CleanupTarget | undefined {
     if (!payload) return undefined
     if ("taskDeliveries" in payload) {
       const landing = payload.taskDeliveries.find((entry) => entry.taskID === taskID)
-      return landing && { branch: landing.branch, head: landing.mergeCommit }
+      return (
+        landing && {
+          branch: landing.branch,
+          head: landing.mergeCommit,
+          reviewedCommit: landing.reviewedCommit,
+        }
+      )
     }
     return resolveRecordedTarget(this.runtime.store.repository, this.runtime.projectID, payload)
   }
