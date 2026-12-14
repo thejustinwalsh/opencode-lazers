@@ -154,8 +154,13 @@ async function mergeStandaloneReviewAction(
   if (!review || !matchesStandaloneReview(context, beforeObservation, observed, pullRequest.number))
     return "retry"
   if (review.autoMergeEnabled === true) return "submitted"
-  if (review.autoMergeAllowed !== true) return "manual"
-  return submitStandaloneMerge(context, host, pullRequest.number, observed)
+  const deferred = review.autoMergeAllowed === true
+  const result = await submitStandaloneMerge(context, host, pullRequest.number, observed, deferred)
+  if (typeof result === "string") return result
+  if (!matchesStandaloneReview(context, currentFacts(context), result, pullRequest.number))
+    return "retry"
+  const fallback = await submitStandaloneMerge(context, host, pullRequest.number, result, false)
+  return typeof fallback === "string" ? fallback : "retry"
 }
 
 function matchesStandaloneReview(
@@ -182,7 +187,9 @@ async function submitStandaloneMerge(
   host: PrDeliveryHost,
   pullRequestNumber: number,
   observed: Awaited<ReturnType<PrDeliveryHost["observePullRequest"]>>,
-): Promise<"submitted" | "manual" | "retry"> {
+  deferred: boolean,
+): Promise<"submitted" | "manual" | "retry" | typeof observed> {
+  if (!reviewActionIsCurrent(context, currentFacts(context))) return "retry"
   const refreshed = context.repository.atomic((db) => {
     const delivery = new PrDeliveryStore(context.repository).read(
       context.repository.projectDirectory,
@@ -213,14 +220,14 @@ async function submitStandaloneMerge(
   if (current.delivery?.state !== "standalone" || !reviewActionIsCurrent(context, current))
     return "retry"
   assertLeaseCurrent(context)
-  await context.command(
+  const sent = await context.command(
     context.directory,
     "gh",
     [
       "pr",
       "merge",
       String(pullRequestNumber),
-      "--auto",
+      ...(deferred ? ["--auto"] : []),
       "--match-head-commit",
       context.action.head,
       `--${method}`,
@@ -241,7 +248,14 @@ async function submitStandaloneMerge(
     context.signal,
   )
   assertLeaseCurrent(context)
-  if (after.state === "MERGED" || after.review?.autoMergeEnabled === true) return "submitted"
+  if (
+    after.head === context.action.head &&
+    (after.state === "MERGED" || after.review?.autoMergeEnabled === true)
+  )
+    return "submitted"
+  // A failed response can reflect a lost acknowledgement. Fall back only after
+  // GitHub shows the reviewed comparison open with deferred merge disabled.
+  if (deferred && sent.code !== 0 && after.review?.autoMergeEnabled === false) return after
   return "retry"
 }
 

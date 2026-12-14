@@ -119,6 +119,8 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   const calls: string[][] = []
   let enabled = false
   let allowed = true
+  let merged = false
+  let declineDeferred = false
   let observedBase = "main"
   let observedBaseRevision = "b".repeat(40)
   const host = {
@@ -130,7 +132,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
       head,
       base: observedBase,
       baseRevision: observedBaseRevision,
-      state: enabled ? "OPEN" : ("OPEN" as const),
+      state: merged ? ("MERGED" as const) : ("OPEN" as const),
       draft: false,
       mergedAt: null,
       authoritative: true,
@@ -166,7 +168,10 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
         }),
         stderr: "",
       }
-    enabled = true
+    if (args.includes("--auto")) {
+      if (declineDeferred) return { code: 1, stdout: "", stderr: "Deferred merge declined" }
+      enabled = true
+    } else merged = true
     return { code: 0, stdout: "", stderr: "" }
   }
   const controls = {
@@ -368,10 +373,40 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
       host,
       command,
     }),
-  ).toBe("manual")
-  expect(calls).toEqual([])
-
+  ).toBe("submitted")
+  expect(calls.filter((args) => args[0] === "pr")).toEqual([
+    [
+      "pr",
+      "merge",
+      "1",
+      "--match-head-commit",
+      head,
+      "--merge",
+      "--repo",
+      "github.com/acme/project",
+    ],
+  ])
+  merged = false
+  calls.length = 0
+  enabled = false
   allowed = true
+  declineDeferred = true
+  expect(
+    await autoMergeReviewAction({
+      repository,
+      controls,
+      directory: "/project",
+      action,
+      host,
+      command,
+    }),
+  ).toBe("submitted")
+  expect(calls.filter((args) => args[0] === "pr").map((args) => args.includes("--auto"))).toEqual([
+    true,
+    false,
+  ])
+  declineDeferred = false
+  merged = false
   calls.length = 0
   repository.atomic((db) => {
     db.query(
