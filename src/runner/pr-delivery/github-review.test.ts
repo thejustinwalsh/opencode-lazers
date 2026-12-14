@@ -36,6 +36,18 @@ test("collects current-head reviews, requested reviewers, threads, conversation 
             mergeStateStatus: "CLEAN",
             viewerCanEnableAutoMerge: true,
             autoMergeRequest: null,
+            headRefOid: oid,
+            state: "OPEN",
+            timelineItems: {
+              pageInfo: { hasPreviousPage: false },
+              nodes: [
+                {
+                  __typename: "AutoMergeDisabledEvent",
+                  id: "disabled",
+                  createdAt: "2026-01-01T00:00:00Z",
+                },
+              ],
+            },
             reviewRequests: {
               pageInfo: { hasNextPage: false },
               nodes: [
@@ -123,7 +135,7 @@ test("collects current-head reviews, requested reviewers, threads, conversation 
       ],
     },
   )
-  const facts = await observeGithubReview({
+  const input = {
     command,
     directory: "/tmp/project",
     host: "github.com",
@@ -131,13 +143,18 @@ test("collects current-head reviews, requested reviewers, threads, conversation 
     name: "project",
     pullRequestNumber: 4,
     head: oid,
-  })
+  }
+  const facts = await observeGithubReview(input)
   expect(facts).toMatchObject({
     head: oid,
     decision: "APPROVED",
     mergeable: "MERGEABLE",
     autoMergeAllowed: true,
     autoMergeEnabled: false,
+    autoMergeTimeline: {
+      hasPreviousPage: false,
+      events: [{ kind: "disabled", id: "disabled", createdAt: "2026-01-01T00:00:00Z" }],
+    },
     requestedUsers: ["alice"],
     requestedTeams: ["platform"],
   })
@@ -160,6 +177,16 @@ test("collects current-head reviews, requested reviewers, threads, conversation 
       source: "status",
     }),
   )
+  // The final REST read cannot validate merge facts from a different GraphQL head.
+  const staleGraph: StackHostCommand = async (directory, executable, args, signal) => {
+    const result = await command(directory, executable, args, signal)
+    return args.includes("graphql")
+      ? { ...result, stdout: result.stdout.replace(oid, "b".repeat(40)) }
+      : result
+  }
+  await expect(observeGithubReview({ ...input, command: staleGraph })).rejects.toThrow(
+    "GitHub pull request head changed during GraphQL review observation",
+  )
 })
 
 test("fails closed when GitHub repeats a review page cursor", async () => {
@@ -173,6 +200,8 @@ test("fails closed when GitHub repeats a review page cursor", async () => {
             mergeStateStatus: "UNKNOWN",
             viewerCanEnableAutoMerge: false,
             autoMergeRequest: null,
+            headRefOid: oid,
+            state: "OPEN",
             author: null,
             reviewRequests: { pageInfo: { hasNextPage: true, endCursor: "cursor" }, nodes: [] },
             comments: { pageInfo: { hasNextPage: false }, nodes: [] },
@@ -215,6 +244,8 @@ test("paginates comments and preserves amended review facts before the final hea
           mergeStateStatus: "CLEAN",
           viewerCanEnableAutoMerge: false,
           autoMergeRequest: null,
+          headRefOid: oid,
+          state: "OPEN",
           author: { login: "owner" },
           reviewRequests: { pageInfo: { hasNextPage: false }, nodes: [] },
           comments: { pageInfo: { hasNextPage: true, endCursor: "comments-1" }, nodes: comments },

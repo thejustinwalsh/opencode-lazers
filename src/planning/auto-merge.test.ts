@@ -145,6 +145,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
         mergeStateStatus: "CLEAN",
         autoMergeAllowed: allowed,
         autoMergeEnabled: enabled,
+        autoMergeTimeline: { hasPreviousPage: false, events: [] },
         requestedUsers: [],
         requestedBots: [],
         requestedTeams: [],
@@ -161,16 +162,18 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
     if (args[0] === "api")
       return {
         code: 0,
-        stdout: JSON.stringify({
-          allow_squash_merge: false,
-          allow_merge_commit: true,
-          allow_rebase_merge: false,
-        }),
+        stdout:
+          "HTTP/2.0 200 OK\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\n\r\n" +
+          JSON.stringify({
+            allow_squash_merge: false,
+            allow_merge_commit: true,
+            allow_rebase_merge: false,
+          }),
         stderr: "",
       }
     // Only a deferred request enables auto-merge; an immediate merge leaves it off.
     if (args.includes("--auto")) enabled = true
-    return { code: 0, stdout: "", stderr: "" }
+    return mergeAcknowledgement(args, 1)
   }
   const controls = {
     call: async () => ({
@@ -330,6 +333,9 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   expect(calls).toEqual([
     [
       "api",
+      "--include",
+      "-H",
+      "Cache-Control: no-cache",
       "--hostname",
       "github.com",
       "repos/acme/project",
@@ -363,8 +369,8 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   calls.length = 0
   enabled = false
   allowed = false
-  // GitHub no longer offers deferred auto-merge: the eligible target receives
-  // an ordinary immediate merge against the exact reviewed head.
+  const stale = await host.observePullRequest()
+  delivery.observe("/project", targetID, stale)
   expect(
     await autoMergeReviewAction({
       repository,
@@ -375,26 +381,7 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
       command,
     }),
   ).toBe("submitted")
-  expect(calls).toEqual([
-    [
-      "api",
-      "--hostname",
-      "github.com",
-      "repos/acme/project",
-      "--jq",
-      "{allow_squash_merge,allow_merge_commit,allow_rebase_merge}",
-    ],
-    [
-      "pr",
-      "merge",
-      "1",
-      "--match-head-commit",
-      head,
-      "--merge",
-      "--repo",
-      "github.com/acme/project",
-    ],
-  ])
+  expect(calls).toEqual([])
   expect(
     repository.read((db) =>
       db
@@ -405,10 +392,36 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
         .get("/project", targetID),
     ),
   ).toEqual({ submission_state: "submitted" })
+  delivery.observe("/project", targetID, {
+    ...stale,
+    review: {
+      ...stale.review,
+      autoMergeTimeline: {
+        hasPreviousPage: false,
+        events: [
+          { id: "enable", kind: "enabled", createdAt: "2026-01-01T00:00:01Z" },
+          { id: "disable", kind: "disabled", createdAt: "2026-01-01T00:00:02Z" },
+        ],
+      },
+    },
+  })
+  expect(
+    await autoMergeReviewAction({
+      repository,
+      controls,
+      directory: "/project",
+      action,
+      host,
+      command,
+    }),
+  ).toBe("manual")
+  expect(calls.filter((args) => args[0] === "pr")).toEqual([])
 
   allowed = true
   calls.length = 0
   repository.atomic((db) => {
+    // Start a separate lease-race scenario with no existing submission.
+    db.query("DELETE FROM runner_pr_auto_merge_submissions WHERE target_id=?").run(targetID)
     db.query(
       "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,due_at) VALUES(?,?,?,?,?)",
     ).run(action.id, "/project", targetID, JSON.stringify(action), 0)
@@ -761,7 +774,17 @@ function mergeMethodsCommand(
   return async (_directory: string, _executable: "git" | "gh", args: string[]) => {
     calls.push(args)
     if (args[0] === "api") return result
-    return { code: 0, stdout: "", stderr: "" }
+    return mergeAcknowledgement(args)
+  }
+}
+
+function mergeAcknowledgement(args: string[], number = 8) {
+  return {
+    code: 0,
+    stdout: "",
+    stderr: args.includes("--auto")
+      ? `✓ Pull request acme/project#${number} will be automatically merged when all requirements are met`
+      : `✓ Merged pull request acme/project#${number} (Reviewed PR)`,
   }
 }
 
@@ -985,6 +1008,9 @@ test("GitHub not offering deferred auto-merge submits an ordinary immediate merg
     expect(calls).toEqual([
       [
         "api",
+        "--include",
+        "-H",
+        "Cache-Control: no-cache",
         "--hostname",
         "github.com",
         "repos/acme/project",
@@ -1042,29 +1068,38 @@ test("GitHub not offering deferred auto-merge submits an ordinary immediate merg
   }
 })
 
-test("a deferred submission that does not take effect falls through to an immediate merge", async () => {
+test("GitHub refusing the deferred mutation falls through to an immediate merge", async () => {
   const f = standaloneAutoMergeFixture()
   f.install()
   try {
     const calls: string[][] = []
+    const command = mergeMethodsCommand(calls)
     expect(
       await autoMergeReviewAction({
         repository: f.repository,
         controls: unavailableControls,
         directory: "/project",
         action: f.action,
-        // GitHub accepts the deferred request but never shows it enabled.
         host: {
           observePullRequest: async () =>
             standaloneRemote(f.head, f.base, standaloneReview(f.head, { autoMergeAllowed: true })),
         },
-        command: mergeMethodsCommand(calls),
+        command: async (directory, executable, args) => {
+          const result = await command(directory, executable, args)
+          return args.includes("--auto")
+            ? {
+                code: 1,
+                stdout: "",
+                stderr: "GraphQL: Pull request is in clean status (enablePullRequestAutoMerge)",
+              }
+            : result
+        },
       }),
     ).toBe("submitted")
     expect(calls.map((args) => args.join(" "))).toEqual([
-      "api --hostname github.com repos/acme/project --jq {allow_squash_merge,allow_merge_commit,allow_rebase_merge}",
+      "api --include -H Cache-Control: no-cache --hostname github.com repos/acme/project --jq {allow_squash_merge,allow_merge_commit,allow_rebase_merge}",
       `pr merge 8 --auto --match-head-commit ${f.head} --merge --repo github.com/acme/project`,
-      "api --hostname github.com repos/acme/project --jq {allow_squash_merge,allow_merge_commit,allow_rebase_merge}",
+      "api --include -H Cache-Control: no-cache --hostname github.com repos/acme/project --jq {allow_squash_merge,allow_merge_commit,allow_rebase_merge}",
       `pr merge 8 --match-head-commit ${f.head} --merge --repo github.com/acme/project`,
     ])
     expect(f.submissionRow()).toMatchObject({
@@ -1076,11 +1111,10 @@ test("a deferred submission that does not take effect falls through to an immedi
   }
 })
 
-test("a claimed standalone attempt recovers a lost acknowledgement from exact GitHub readback after restart", async () => {
+test("an exact enabled readback cannot recover a lost deferred acknowledgement after restart", async () => {
   const f = standaloneAutoMergeFixture()
   f.install()
   let enabled = false
-  let enabledAt: string | null = null
   const calls: string[][] = []
   const host = {
     observePullRequest: async () =>
@@ -1090,7 +1124,6 @@ test("a claimed standalone attempt recovers a lost acknowledgement from exact Gi
         standaloneReview(f.head, {
           autoMergeAllowed: true,
           autoMergeEnabled: enabled,
-          autoMergeEnabledAt: enabledAt,
         }),
       ),
   }
@@ -1107,7 +1140,6 @@ test("a claimed standalone attempt recovers a lost acknowledgement from exact Gi
         stderr: "",
       }
     enabled = true
-    enabledAt = new Date(Date.now() + 1_000).toISOString()
     throw new Error("lost acknowledgement after GitHub accepted the request")
   }
   await expect(
@@ -1132,9 +1164,9 @@ test("a claimed standalone attempt recovers a lost acknowledgement from exact Gi
       host,
       command,
     }),
-  ).toBe("submitted")
+  ).toBe("manual")
   expect(calls).toHaveLength(callsBeforeRecovery)
-  expect(f.submissionRow()).toMatchObject({ submission_state: "submitted" })
+  expect(f.submissionRow()).toMatchObject({ submission_state: "attempted" })
   expect(
     new PrDeliveryStore(reopened).observe(
       "/project",
@@ -1142,15 +1174,16 @@ test("a claimed standalone attempt recovers a lost acknowledgement from exact Gi
       landedStandaloneRemote(f.head, f.base, "2026-12-08T15:00:00Z"),
     ).state,
   ).toBe("merged")
-  expect(f.completionCount()).toBe(1)
+  expect(f.completionCount()).toBe(0)
   f.cleanup()
 })
 
-test("a lost immediate-merge acknowledgement is confirmed from the exact landed readback after restart", async () => {
+test("a foreign merge after the Date read but before the CLI mutation stays unattributed after restart", async () => {
   const f = standaloneAutoMergeFixture()
   f.install()
   let merged = false
   let mergedAt: string | null = null
+  const githubReadAt = Math.floor(Date.now() / 1_000) * 1_000
   const calls: string[][] = []
   const host = {
     observePullRequest: async () =>
@@ -1165,19 +1198,23 @@ test("a lost immediate-merge acknowledgement is confirmed from the exact landed 
   }
   const command = async (_directory: string, _executable: "git" | "gh", args: string[]) => {
     calls.push(args)
-    if (args[0] === "api")
+    if (args[0] === "api") {
+      mergedAt = new Date(githubReadAt + 10_000).toISOString()
+      merged = true
       return {
         code: 0,
-        stdout: JSON.stringify({
-          allow_squash_merge: false,
-          allow_merge_commit: true,
-          allow_rebase_merge: false,
-        }),
+        stdout:
+          `HTTP/2.0 200 OK\r\nDate: ${new Date(githubReadAt).toUTCString()}\r\n\r\n` +
+          JSON.stringify({
+            allow_squash_merge: false,
+            allow_merge_commit: true,
+            allow_rebase_merge: false,
+          }),
         stderr: "",
       }
-    merged = true
-    mergedAt = new Date(Date.now() + 1_000).toISOString()
-    throw new Error("lost acknowledgement after GitHub merged the pull request")
+    }
+    // The CLI is invoked against the already-landed PR, then loses its reply.
+    throw new Error("lost acknowledgement after a foreign merge")
   }
   await expect(
     autoMergeReviewAction({
@@ -1201,9 +1238,9 @@ test("a lost immediate-merge acknowledgement is confirmed from the exact landed 
       host,
       command,
     }),
-  ).toBe("submitted")
+  ).toBe("manual")
   expect(calls).toHaveLength(callsBeforeRecovery)
-  expect(f.submissionRow()).toMatchObject({ submission_state: "submitted" })
+  expect(f.submissionRow()).toMatchObject({ submission_state: "attempted" })
   expect(
     new PrDeliveryStore(reopened).observe(
       "/project",
@@ -1211,7 +1248,7 @@ test("a lost immediate-merge acknowledgement is confirmed from the exact landed 
       landedStandaloneRemote(f.head, f.base, mergedAt!),
     ).state,
   ).toBe("merged")
-  expect(f.completionCount()).toBe(1)
+  expect(f.completionCount()).toBe(0)
   f.cleanup()
 })
 
@@ -1256,7 +1293,7 @@ test("a delivery readback during a live immediate merge does not lose the acknow
               ),
             ).state,
           ).toBe("standalone")
-          return { code: 0, stdout: "", stderr: "" }
+          return mergeAcknowledgement(args)
         },
       }),
     ).toBe("submitted")
@@ -1279,7 +1316,7 @@ test("a delivery readback during a live immediate merge does not lose the acknow
   }
 })
 
-test("an action re-run after a delivery-first confirmation reports submitted", async () => {
+test("a direct store observation leaves a stale action that defensively reports submitted", async () => {
   const f = standaloneAutoMergeFixture()
   f.install()
   let merged = false
@@ -1308,10 +1345,10 @@ test("an action re-run after a delivery-first confirmation reports submitted", a
       }
     merged = true
     mergedAt = new Date(Date.now() + 1_000).toISOString()
-    throw new Error("lost acknowledgement after GitHub merged the pull request")
+    return mergeAcknowledgement(args)
   }
-  await expect(
-    autoMergeReviewAction({
+  expect(
+    await autoMergeReviewAction({
       repository: f.repository,
       controls: unavailableControls,
       directory: "/project",
@@ -1319,9 +1356,9 @@ test("an action re-run after a delivery-first confirmation reports submitted", a
       host,
       command,
     }),
-  ).rejects.toThrow("lost acknowledgement")
+  ).toBe("submitted")
   const reopened = f.reopen()
-  // The delivery observation lands before the re-run action confirms the attempt.
+  // Direct store use skips the review teardown the production service performs.
   expect(
     new PrDeliveryStore(reopened).observe(
       "/project",
@@ -1343,7 +1380,7 @@ test("an action re-run after a delivery-first confirmation reports submitted", a
   f.cleanup()
 })
 
-test("an action re-run before delivery catches up reports submitted for an acknowledged merge", async () => {
+test("a re-run before delivery has reacted to an acknowledged merge reuses its receipt", async () => {
   const f = standaloneAutoMergeFixture()
   f.install()
   let merged = false
@@ -1370,7 +1407,7 @@ test("an action re-run before delivery catches up reports submitted for an ackno
         stderr: "",
       }
     merged = true
-    return { code: 0, stdout: "", stderr: "" }
+    return mergeAcknowledgement(args)
   }
   const input = {
     repository: f.repository,
@@ -1468,33 +1505,50 @@ function failedImmediateMergeCommand(calls: string[][]) {
   }
 }
 
-test("a cleanly failed immediate merge cancels its record even on an open head", async () => {
-  const f = standaloneAutoMergeFixture()
-  f.install()
-  try {
-    const calls: string[][] = []
-    expect(
-      await autoMergeReviewAction({
-        repository: f.repository,
-        controls: unavailableControls,
-        directory: "/project",
-        action: f.action,
-        host: {
-          observePullRequest: async () =>
-            standaloneRemote(f.head, f.base, standaloneReview(f.head, { autoMergeAllowed: false })),
-        },
-        command: failedImmediateMergeCommand(calls),
-      }),
-    ).toBe("retry")
-    expect(calls.map((args) => args[0])).toEqual(["api", "pr"])
-    expect(f.submissionRow()).toMatchObject({ submission_state: "cancelled" })
-    expect(f.completionCount()).toBe(0)
-  } finally {
-    f.cleanup()
-  }
-})
+test.each(["", "! Pull request acme/project#8 was already merged"])(
+  "an exit zero without the merge mutation status is not a receipt (%j)",
+  async (stderr) => {
+    const f = standaloneAutoMergeFixture()
+    f.install()
+    try {
+      const calls: string[][] = []
+      expect(
+        await autoMergeReviewAction({
+          repository: f.repository,
+          controls: unavailableControls,
+          directory: "/project",
+          action: f.action,
+          host: {
+            observePullRequest: async () =>
+              standaloneRemote(
+                f.head,
+                f.base,
+                standaloneReview(f.head, { autoMergeAllowed: false }),
+              ),
+          },
+          command: async (directory, executable, args) => {
+            const result = await mergeMethodsCommand(calls)(directory, executable, args)
+            return args[0] === "pr" ? { ...result, stderr } : result
+          },
+        }),
+      ).toBe("manual")
+      expect(calls.map((args) => args[0])).toEqual(["api", "pr"])
+      expect(f.submissionRow()).toMatchObject({ submission_state: "attempted" })
+      expect(
+        new PrDeliveryStore(f.repository).observe(
+          "/project",
+          f.targetID,
+          landedStandaloneRemote(f.head, f.base, new Date().toISOString()),
+        ).state,
+      ).toBe("merged")
+      expect(f.completionCount()).toBe(0)
+    } finally {
+      f.cleanup()
+    }
+  },
+)
 
-test("a foreign merge on the same head after a cleanly failed immediate submission is never attributed", async () => {
+test("a foreign merge on the same head after a failed immediate submission is never attributed", async () => {
   const f = standaloneAutoMergeFixture()
   f.install()
   try {
@@ -1511,8 +1565,8 @@ test("a foreign merge on the same head after a cleanly failed immediate submissi
         },
         command: failedImmediateMergeCommand(calls),
       }),
-    ).toBe("retry")
-    expect(f.submissionRow()).toMatchObject({ submission_state: "cancelled" })
+    ).toBe("manual")
+    expect(f.submissionRow()).toMatchObject({ submission_state: "attempted" })
     // The PR later merges on the same head, but nothing LAZERS submitted landed.
     // The merge postdates the failed attempt, so a stale record would confirm.
     expect(
@@ -1523,7 +1577,7 @@ test("a foreign merge on the same head after a cleanly failed immediate submissi
       ).state,
     ).toBe("merged")
     expect(f.submissionRow()).toMatchObject({
-      submission_state: "cancelled",
+      submission_state: "attempted",
       confirmed_at: null,
     })
     expect(f.completionCount()).toBe(0)
@@ -1541,11 +1595,11 @@ test("a foreign merge on the same head after a cleanly failed immediate submissi
   }
 })
 
-test("a cleanly failed immediate merge cancels its record when the reconciliation readback fails", async () => {
+test("a merged delivery during a non-zero CLI exit cannot claim the still-live attempt", async () => {
   const f = standaloneAutoMergeFixture()
   f.install()
   try {
-    let observations = 0
+    const command = failedImmediateMergeCommand([])
     expect(
       await autoMergeReviewAction({
         repository: f.repository,
@@ -1553,32 +1607,35 @@ test("a cleanly failed immediate merge cancels its record when the reconciliatio
         directory: "/project",
         action: f.action,
         host: {
-          observePullRequest: async () => {
-            observations += 1
-            if (observations > 1) throw new Error("the readback is unavailable")
-            return standaloneRemote(
-              f.head,
-              f.base,
-              standaloneReview(f.head, { autoMergeAllowed: false }),
-            )
-          },
+          observePullRequest: async () =>
+            standaloneRemote(f.head, f.base, standaloneReview(f.head, { autoMergeAllowed: false })),
         },
-        command: failedImmediateMergeCommand([]),
+        command: async (directory, executable, args) => {
+          if (args[0] === "pr") {
+            expect(
+              new PrDeliveryStore(f.repository).observe(
+                "/project",
+                f.targetID,
+                landedStandaloneRemote(f.head, f.base, new Date(Date.now() + 1_000).toISOString()),
+              ).state,
+            ).toBe("merged")
+          }
+          return command(directory, executable, args)
+        },
       }),
-    ).toBe("retry")
-    expect(f.submissionRow()).toMatchObject({ submission_state: "cancelled" })
+    ).toBe("manual")
+    expect(f.submissionRow()).toMatchObject({ submission_state: "attempted" })
     expect(f.completionCount()).toBe(0)
   } finally {
     f.cleanup()
   }
 })
 
-test("an aborted reconciliation still cancels the failed submission and propagates the abort", async () => {
+test("a non-zero exit concurrent with an abort stays unattributed", async () => {
   const f = standaloneAutoMergeFixture()
   f.install()
   try {
     const controller = new AbortController()
-    let observations = 0
     await expect(
       autoMergeReviewAction({
         repository: f.repository,
@@ -1587,15 +1644,8 @@ test("an aborted reconciliation still cancels the failed submission and propagat
         action: f.action,
         lease: { signal: controller.signal, assertCurrent: () => {} },
         host: {
-          observePullRequest: async () => {
-            observations += 1
-            if (observations > 1) throw new Error("the readback is unavailable")
-            return standaloneRemote(
-              f.head,
-              f.base,
-              standaloneReview(f.head, { autoMergeAllowed: false }),
-            )
-          },
+          observePullRequest: async () =>
+            standaloneRemote(f.head, f.base, standaloneReview(f.head, { autoMergeAllowed: false })),
         },
         command: async (_directory, _executable, args) => {
           if (args[0] === "api")
@@ -1613,7 +1663,7 @@ test("an aborted reconciliation still cancels the failed submission and propagat
         },
       }),
     ).rejects.toThrow(/aborted/i)
-    expect(f.submissionRow()).toMatchObject({ submission_state: "cancelled" })
+    expect(f.submissionRow()).toMatchObject({ submission_state: "attempted" })
     expect(f.completionCount()).toBe(0)
   } finally {
     f.cleanup()

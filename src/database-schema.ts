@@ -75,8 +75,8 @@ export const schemaModules = {
     ],
   },
   "runner-pr-delivery": {
-    // 9: standalone auto-merge submission attribution and confirmed completions.
-    generation: 9,
+    // 11: require a mutation receipt for attribution; retain deferred timeline baselines.
+    generation: 11,
     source: "src/runner/pr-delivery/store.ts",
     tables: [
       "runner_pr_deliveries",

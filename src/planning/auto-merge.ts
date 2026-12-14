@@ -14,12 +14,10 @@ import { stackHostCommand } from "../runner/stack-watch/host.ts"
 import type { PrDeliveryHost } from "../runner/pr-delivery/host.ts"
 import type { StackHostCommand } from "../runner/stack-watch/host.ts"
 import {
-  acceptAutoMergeFromReadback,
   acceptAutoMergeSubmission,
   cancelAutoMergeSubmissionIn,
   ownsAutoMergeSubmission,
   recordAutoMergeAttempt,
-  type AutoMergeReadback,
   type AutoMergeSubmission,
 } from "../runner/pr-delivery/auto-merge-attention.ts"
 
@@ -77,7 +75,7 @@ function reviewActionIsCurrent(
   )
 }
 
-function mergeMethod(context: AutoMergeContext) {
+function mergeMethod(context: AutoMergeContext, standalone = false) {
   return allowedMergeMethod(
     context.command,
     context.directory,
@@ -86,6 +84,7 @@ function mergeMethod(context: AutoMergeContext) {
       (db) => repositoryReviewIn(db, context.repository.projectDirectory).autoMergeMethod,
     ),
     context.signal,
+    standalone,
   )
 }
 
@@ -113,8 +112,8 @@ export async function autoMergeReviewAction(
   if (!reviewActionIsCurrent(context, current)) return "retry"
   if (current.delivery?.state === "stacked") return mergeStackedReviewAction(context)
   if (current.delivery?.state !== "standalone") {
-    // A delivery-first restart can confirm this head's submission before the
-    // action re-runs; the landed merge already has its record.
+    // Defensive for direct-store callers. The service confirms the ledger
+    // and tears down the action in the same observation transaction.
     if (
       current.delivery?.state === "merged" &&
       ownsAutoMergeSubmission(context.repository, submissionFor(context))
@@ -128,7 +127,7 @@ export async function autoMergeReviewAction(
 async function mergeStackedReviewAction(
   context: AutoMergeContext,
 ): Promise<"submitted" | "manual" | "retry"> {
-  const method = await mergeMethod(context)
+  const { method } = await mergeMethod(context)
   assertLeaseCurrent(context)
   if (!method) return "manual"
   const result = await context.controls.call(
@@ -161,21 +160,6 @@ function submissionFor(context: AutoMergeContext): AutoMergeSubmission {
   }
 }
 
-function recoveryReadback(observed: StandaloneObservation): AutoMergeReadback {
-  return {
-    repository: observed.repository,
-    pullRequestNumber: observed.pullRequestNumber,
-    head: observed.head,
-    state: observed.state,
-    mergedAt: observed.mergedAt,
-    mergeCommit: observed.mergeCommit ?? null,
-    ...(observed.review && {
-      autoMergeEnabled: observed.review.autoMergeEnabled,
-      autoMergeEnabledAt: observed.review.autoMergeEnabledAt,
-    }),
-  }
-}
-
 async function mergeStandaloneReviewAction(
   context: AutoMergeContext,
 ): Promise<"submitted" | "manual" | "retry"> {
@@ -185,67 +169,41 @@ async function mergeStandaloneReviewAction(
   if (!reviewActionIsCurrent(context, beforeObservation)) return "retry"
   assertLeaseCurrent(context)
   const host = context.host ?? githubPrDeliveryHost()
-  const observed = await host.observePullRequest(
-    {
-      directory: context.directory,
-      remote: context.target.remote!,
-      repository: context.target.repository!,
-      pullRequestNumber: pullRequest.number,
-      includeReview: true,
-    },
-    context.signal,
-  )
+  const observed = await observeStandalone(context, host, pullRequest.number)
   assertLeaseCurrent(context)
-  const review = observed.review
-  const submission = submissionFor(context)
-  if (!review || !matchesStandaloneReview(context, beforeObservation, observed, pullRequest.number))
-    // The reviewed head may have landed while its acknowledgement was lost;
-    // only the exact readback of a persisted submission recovers it. A
-    // delivery-first confirmation already holds this head's submission.
-    return recoverLostAcknowledgement(context, submission, observed) ||
-      ownsAutoMergeSubmission(context.repository, submission)
-      ? "submitted"
-      : "retry"
-  if (review.autoMergeEnabled === true) return reconcileLiveAutoMerge(context, submission, observed)
-  if (review.autoMergeEnabled !== false) return "retry"
-  // GitHub reports no deferred auto-merge on this head, so any prior LAZERS
-  // submission for it was declined. Clear the record before submitting again.
-  cancelStandaloneAutoMerge(context)
-  if (review.autoMergeAllowed === true) {
-    const deferred = await submitStandaloneMerge(context, host, pullRequest.number, observed)
+  // Observing an enabled or merged PR does not identify the submitting call.
+  // Keep a live receipt across stale reads, but never recover it from PR state.
+  if (ownsAutoMergeSubmission(context.repository, submissionFor(context))) return "submitted"
+  if (!matchesStandaloneReview(context, beforeObservation, observed, pullRequest.number))
+    return observed.state === "MERGED" ? "manual" : "retry"
+  if (observed.review?.autoMergeEnabled === true) return "manual"
+  if (observed.review?.autoMergeEnabled !== false) return "retry"
+  return submitWithDeferredFallback(context, host, pullRequest.number, observed, beforeObservation)
+}
+
+async function submitWithDeferredFallback(
+  context: AutoMergeContext,
+  host: PrDeliveryHost,
+  number: number,
+  observed: StandaloneObservation,
+  beforeObservation: ReturnType<typeof currentFacts>,
+): Promise<"submitted" | "manual" | "retry"> {
+  let immediateFacts = observed
+  if (observed.review!.autoMergeAllowed === true) {
+    const deferred = await submitStandaloneMerge(context, number, observed, true)
     if (deferred !== "declined") return deferred
-    // GitHub did not take the deferred request, so an otherwise eligible
-    // target still receives an ordinary immediate merge instead of waiting.
+    // Only a definitive refusal permits fall-through, and all merge gates
+    // must be re-read before issuing the immediate command.
+    immediateFacts = await observeStandalone(context, host, number)
+    assertLeaseCurrent(context)
+    if (
+      !matchesStandaloneReview(context, beforeObservation, immediateFacts, number) ||
+      immediateFacts.review?.autoMergeEnabled !== false
+    )
+      return "retry"
   }
-  return submitImmediateMerge(context, host, pullRequest.number, observed)
-}
-
-function recoverLostAcknowledgement(
-  context: AutoMergeContext,
-  submission: AutoMergeSubmission,
-  observed: StandaloneObservation,
-): boolean {
-  return acceptAutoMergeFromReadback(context.repository, submission, recoveryReadback(observed))
-}
-
-function reconcileLiveAutoMerge(
-  context: AutoMergeContext,
-  submission: AutoMergeSubmission,
-  observed: StandaloneObservation,
-): "submitted" | "manual" {
-  if (ownsAutoMergeSubmission(context.repository, submission)) return "submitted"
-  return recoverLostAcknowledgement(context, submission, observed) ? "submitted" : "manual"
-}
-
-function cancelStandaloneAutoMerge(context: AutoMergeContext): void {
-  context.repository.atomic((db) =>
-    cancelAutoMergeSubmissionIn(
-      db,
-      context.repository.projectDirectory,
-      context.target.id,
-      context.action.head,
-    ),
-  )
+  const immediate = await submitStandaloneMerge(context, number, immediateFacts, false)
+  return immediate === "declined" ? "manual" : immediate
 }
 
 function matchesStandaloneReview(
@@ -255,15 +213,22 @@ function matchesStandaloneReview(
   pullRequestNumber: number,
 ) {
   return (
-    observed.state === "OPEN" &&
-    observed.draft === false &&
-    observed.stackStatus === "standalone" &&
+    isOpenStandalone(observed) &&
     observed.repository === context.target.repository &&
     observed.pullRequestNumber === pullRequestNumber &&
     observed.head === context.action.head &&
     observed.base === beforeObservation.watch!.base &&
     (observed.baseRevision ?? null) === beforeObservation.watch!.baseRevision &&
     observed.review?.head === context.action.head
+  )
+}
+
+function isOpenStandalone(observed: StandaloneObservation): boolean {
+  return (
+    observed.authoritative === true &&
+    observed.state === "OPEN" &&
+    observed.draft === false &&
+    observed.stackStatus === "standalone"
   )
 }
 
@@ -284,10 +249,11 @@ type StandaloneMergeGate =
 async function prepareStandaloneMerge(
   context: AutoMergeContext,
   observed: StandaloneObservation,
+  deferred: boolean,
 ): Promise<StandaloneMergeGate> {
   if (!refreshMergeReadyAction(context, observed)) return { status: "retry" }
   assertLeaseCurrent(context)
-  const method = await mergeMethod(context)
+  const { method, githubFenceAt } = await mergeMethod(context, true)
   assertLeaseCurrent(context)
   if (!method) return { status: "manual" }
   if (
@@ -300,43 +266,103 @@ async function prepareStandaloneMerge(
     return { status: "retry" }
   assertLeaseCurrent(context)
   const submission = submissionFor(context)
-  if (!recordAutoMergeAttempt(context.repository, submission)) return { status: "retry" }
+  const baseline = deferred ? deferredBaseline(observed, githubFenceAt) : undefined
+  if (!recordAutoMergeAttempt(context.repository, submission, Date.now(), baseline))
+    return { status: "manual" }
   return { status: "ready", submission, method }
+}
+
+function deferredBaseline(observed: StandaloneObservation, githubFenceAt: number | null) {
+  const timeline = observed.review?.autoMergeTimeline
+  if (!timeline || githubFenceAt === null) return
+  const eventID = timeline.events.at(-1)?.id ?? (timeline.hasPreviousPage ? undefined : "")
+  if (eventID !== undefined) return { githubFenceAt, eventID }
 }
 
 async function submitStandaloneMerge(
   context: AutoMergeContext,
-  host: PrDeliveryHost,
   pullRequestNumber: number,
   observed: StandaloneObservation,
+  deferred: boolean,
 ): Promise<"submitted" | "manual" | "retry" | "declined"> {
-  const gate = await prepareStandaloneMerge(context, observed)
+  const gate = await prepareStandaloneMerge(context, observed, deferred)
   if (gate.status !== "ready") return gate.status
   assertLeaseCurrent(context)
-  const submitted = await context.command(
+  const repository = context.target.repository!
+  const result = await context.command(
     context.directory,
     "gh",
     [
       "pr",
       "merge",
       String(pullRequestNumber),
-      "--auto",
+      ...(deferred ? ["--auto"] : []),
       "--match-head-commit",
       context.action.head,
       `--${gate.method}`,
       "--repo",
-      context.target.repository!,
+      repository,
     ],
     context.signal,
+    // gh's status messages are suppressed unless it considers stdout a TTY.
+    { GH_FORCE_TTY: "80", NO_COLOR: "1", CLICOLOR_FORCE: "0" },
   )
-  assertLeaseCurrent(context)
-  return reconcileStandaloneAutoMerge(
-    context,
-    host,
-    pullRequestNumber,
-    gate.submission,
-    submitted.code === 0,
+  // The lease gates submission, not the receipt: delivery may already have
+  // cleared the action. A bare success (including an already-merged no-op)
+  // or a lost reply cannot be promoted by any subsequent PR-state read.
+  const receipt =
+    result.code === 0
+      ? mergeReceipt(result.stderr, repository, pullRequestNumber, gate.method, deferred)
+      : null
+  if (receipt)
+    return acceptAutoMergeSubmission(context.repository, gate.submission, receipt)
+      ? "submitted"
+      : "retry"
+  context.signal?.throwIfAborted()
+  if (
+    deferred &&
+    result.code === 1 &&
+    result.stderr.trim() === "GraphQL: Pull request is in clean status (enablePullRequestAutoMerge)"
+  ) {
+    context.repository.atomic((db) =>
+      cancelAutoMergeSubmissionIn(
+        db,
+        context.repository.projectDirectory,
+        gate.submission.targetID,
+        gate.submission.head,
+      ),
+    )
+    return "declined"
+  }
+  context.action.brief =
+    "GitHub did not acknowledge the automatic merge. Inspect the PR before merging."
+  return "manual"
+}
+
+function mergeReceipt(
+  stderr: string,
+  repository: string,
+  number: number,
+  method: "merge" | "squash" | "rebase",
+  deferred: boolean,
+) {
+  const pr = `${repositoryPath(repository).path}#${number}`
+  const verb = { merge: "Merged", rebase: "Rebased and merged", squash: "Squashed and merged" }[
+    method
+  ]
+  const via = { merge: "", rebase: " via rebase", squash: " via squash" }[method]
+  // These messages are emitted by gh only after the corresponding mutation.
+  // A deferred acknowledgement does not link any later merge to the request.
+  const lines = stderr.trim().split(/\r?\n/)
+  const status = lines.at(-1)
+  if (status?.startsWith(`✓ ${verb} pull request ${pr} (`) && status.endsWith(")")) return "merge"
+  if (
+    deferred &&
+    status ===
+      `✓ Pull request ${pr} will be automatically merged${via} when all requirements are met`
   )
+    return "deferred"
+  return null
 }
 
 function refreshMergeReadyAction(
@@ -363,20 +389,12 @@ function refreshMergeReadyAction(
   )
 }
 
-/**
- * Reads GitHub back after a deferred submission. A CLI acknowledgement accepts
- * the record directly; a lost acknowledgement recovers only from the exact
- * readback of the submitted head. A declined readback cancels the record so
- * the caller can fall through to an ordinary immediate merge.
- */
-async function reconcileStandaloneAutoMerge(
+async function observeStandalone(
   context: AutoMergeContext,
   host: PrDeliveryHost,
   pullRequestNumber: number,
-  submission: AutoMergeSubmission,
-  acked: boolean,
-): Promise<"submitted" | "manual" | "declined" | "retry"> {
-  const after = await host.observePullRequest(
+) {
+  return host.observePullRequest(
     {
       directory: context.directory,
       remote: context.target.remote!,
@@ -386,110 +404,6 @@ async function reconcileStandaloneAutoMerge(
     },
     context.signal,
   )
-  assertLeaseCurrent(context)
-  if (after.state === "MERGED")
-    return acceptStandaloneReadback(context, submission, after, acked) ? "submitted" : "retry"
-  const current = currentFacts(context)
-  if (
-    current.delivery?.state !== "standalone" ||
-    !reviewActionIsCurrent(context, current) ||
-    !matchesStandaloneReview(context, current, after, pullRequestNumber)
-  )
-    return "retry"
-  if (after.review!.autoMergeEnabled === true)
-    return acceptStandaloneReadback(context, submission, after, acked) ? "submitted" : "manual"
-  if (after.review!.autoMergeEnabled === false) {
-    cancelStandaloneAutoMerge(context)
-    return "declined"
-  }
-  return "retry"
-}
-
-/**
- * A CLI acknowledgement accepts the deferred request directly; a lost
- * acknowledgement recovers only from the exact readback of the submitted head.
- */
-function acceptStandaloneReadback(
-  context: AutoMergeContext,
-  submission: AutoMergeSubmission,
-  observed: StandaloneObservation,
-  acked: boolean,
-): boolean {
-  if (acked)
-    return acceptAutoMergeSubmission(
-      context.repository,
-      submission,
-      observed.review?.autoMergeEnabledAt ?? null,
-    )
-  return recoverLostAcknowledgement(context, submission, observed)
-}
-
-/**
- * Submits an ordinary immediate merge against the exact reviewed head for a
- * target GitHub will not merge on its own. The command failure case never
- * attributes a merge: a non-zero exit means this submission did not land, so
- * the record is cancelled instead of confirmed.
- */
-async function submitImmediateMerge(
-  context: AutoMergeContext,
-  host: PrDeliveryHost,
-  pullRequestNumber: number,
-  observed: StandaloneObservation,
-): Promise<"submitted" | "manual" | "retry"> {
-  const gate = await prepareStandaloneMerge(context, observed)
-  if (gate.status !== "ready") return gate.status
-  assertLeaseCurrent(context)
-  const merged = await context.command(
-    context.directory,
-    "gh",
-    [
-      "pr",
-      "merge",
-      String(pullRequestNumber),
-      "--match-head-commit",
-      context.action.head,
-      `--${gate.method}`,
-      "--repo",
-      context.target.repository!,
-    ],
-    context.signal,
-  )
-  assertLeaseCurrent(context)
-  if (merged.code === 0)
-    return acceptAutoMergeSubmission(context.repository, gate.submission) ? "submitted" : "retry"
-  await reconcileFailedImmediateMerge(context, host, pullRequestNumber)
-  return "retry"
-}
-
-async function reconcileFailedImmediateMerge(
-  context: AutoMergeContext,
-  host: PrDeliveryHost,
-  pullRequestNumber: number,
-): Promise<void> {
-  try {
-    await host.observePullRequest(
-      {
-        directory: context.directory,
-        remote: context.target.remote!,
-        repository: context.target.repository!,
-        pullRequestNumber,
-        includeReview: true,
-      },
-      context.signal,
-    )
-  } catch {
-    // The command exited non-zero: the submission provably did not land, so
-    // its record is cancelled even without a readback. An abort still
-    // propagates after the cancellation.
-    cancelStandaloneAutoMerge(context)
-    context.signal?.throwIfAborted()
-    return
-  }
-  assertLeaseCurrent(context)
-  // A clean non-zero exit is affirmative evidence the merge did not land, so
-  // every readback outcome cancels the record: a merge LAZERS did not submit
-  // is never confirmed, whether it lands later or landed from another actor.
-  cancelStandaloneAutoMerge(context)
 }
 
 function repositoryPath(repository: string): { host: string; path: string } {
@@ -504,6 +418,7 @@ async function allowedMergeMethod(
   repository: string,
   preferred?: "squash" | "merge" | "rebase",
   signal?: AbortSignal,
+  standalone = false,
 ) {
   const { host: githubHost, path } = repositoryPath(repository)
   const repoFacts = await command(
@@ -511,6 +426,7 @@ async function allowedMergeMethod(
     "gh",
     [
       "api",
+      ...(standalone ? ["--include", "-H", "Cache-Control: no-cache"] : []),
       "--hostname",
       githubHost,
       `repos/${path}`,
@@ -521,13 +437,14 @@ async function allowedMergeMethod(
   )
   signal?.throwIfAborted()
   if (repoFacts.code !== 0) throw new Error("GitHub merge methods are unavailable")
+  const { body, githubFenceAt } = githubCapabilityResponse(repoFacts.stdout)
   let methods: {
     allow_squash_merge?: boolean
     allow_merge_commit?: boolean
     allow_rebase_merge?: boolean
   }
   try {
-    methods = JSON.parse(repoFacts.stdout) as typeof methods
+    methods = JSON.parse(body) as typeof methods
   } catch {
     throw new Error("GitHub merge methods are unavailable")
   }
@@ -536,6 +453,24 @@ async function allowedMergeMethod(
     merge: methods.allow_merge_commit,
     rebase: methods.allow_rebase_merge,
   }
-  if (preferred) return supported[preferred] ? preferred : undefined
-  return (["squash", "merge", "rebase"] as const).find((method) => supported[method])
+  return {
+    method: preferred
+      ? supported[preferred]
+        ? preferred
+        : undefined
+      : (["squash", "merge", "rebase"] as const).find((method) => supported[method]),
+    githubFenceAt,
+  }
+}
+
+function githubCapabilityResponse(stdout: string) {
+  const boundary = stdout.startsWith("HTTP/") ? /\r?\n\r?\n/.exec(stdout) : null
+  if (!boundary) return { body: stdout, githubFenceAt: null }
+  const headers = stdout.slice(0, boundary.index)
+  const body = stdout.slice(boundary.index + boundary[0].length)
+  const date = /^date:[ \t]+([^\r\n]+)\r?$/im.exec(headers)?.[1]
+  const githubTime = Date.parse(date ?? "")
+  const githubFenceAt =
+    Number.isFinite(githubTime) && new Date(githubTime).toUTCString() === date ? githubTime : null
+  return { body, githubFenceAt }
 }
