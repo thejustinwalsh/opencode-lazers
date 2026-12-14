@@ -9,7 +9,7 @@ import type { TaskRepository } from "../../storage.ts"
 import { prDeliveryTransition, type PrDeliveryState } from "./machine.ts"
 import { readSelectedStackForTargetIn } from "../stack-watch/store.ts"
 import {
-  cancelAutoMergeSubmissionIn,
+  observeDeferredSubmissionIn,
   confirmPersistedAutoMergeIn,
   installAutoMergeAttentionSchema,
 } from "./auto-merge-attention.ts"
@@ -479,19 +479,31 @@ function verifiedMergeIn(db: Database, row: PrDeliveryRow, observation: PrDelive
   )
 }
 
-function cancelDisabledAutoMergeIn(
+function observeDeferredAutoMergeIn(
   db: Database,
   row: PrDeliveryRow,
   observation: PrDeliveryObservation,
+  now: number,
 ): void {
   if (
     observation.authoritative === true &&
     observation.state === "OPEN" &&
     observation.review?.complete &&
-    observation.review.head === observation.head &&
-    observation.review.autoMergeEnabled === false
+    observation.review.head === observation.head
   )
-    cancelAutoMergeSubmissionIn(db, row.projectDirectory, row.targetID, observation.head)
+    observeDeferredSubmissionIn(
+      db,
+      row.projectDirectory,
+      row.targetID,
+      {
+        repository: observation.repository,
+        pullRequestNumber: observation.pullRequestNumber,
+        head: observation.head,
+        autoMergeEnabled: observation.review.autoMergeEnabled,
+        autoMergeTimeline: observation.review.autoMergeTimeline,
+      },
+      now,
+    )
 }
 
 function unverifiedMergeReason(row: PrDeliveryRow, observation: PrDeliveryObservation) {
@@ -1075,7 +1087,7 @@ export class PrDeliveryStore {
       const headMatchesDelivery = sameReviewedHead || publicationRecovery
       const canSyncBase = stackInfo.validBase && headMatchesDelivery && !identityError
       const verifiedMergedContainment = verifiedMergeIn(db, row, observation)
-      if (!identityError) cancelDisabledAutoMergeIn(db, row, observation)
+      if (!identityError) observeDeferredAutoMergeIn(db, row, observation, now)
       let actionable =
         identityError ??
         observation.rewriteFailure?.reason ??

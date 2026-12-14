@@ -1,5 +1,7 @@
 import type { Database } from "bun:sqlite"
+import { z } from "zod"
 import type { TaskRepository } from "../../storage.ts"
+import type { GithubReviewFacts } from "./github-review.ts"
 import { readReviewWatchIn } from "./review-watch.ts"
 
 export type AutoMergeSubmission = {
@@ -11,17 +13,8 @@ export type AutoMergeSubmission = {
   head: string
 }
 
-/** Exact GitHub readback used to reconcile a persisted submission across restart. */
-export type AutoMergeReadback = {
-  repository: string
-  pullRequestNumber: number
-  head: string
-  state: "OPEN" | "CLOSED" | "MERGED"
-  mergedAt: string | null
-  mergeCommit: string | null
-  autoMergeEnabled?: boolean | null
-  autoMergeEnabledAt?: string | null
-}
+type DeferredBaseline = { githubFenceAt: number; eventID: string }
+type MutationReceipt = "merge" | "deferred"
 
 export function installAutoMergeAttentionSchema(db: Database): void {
   db.exec(`
@@ -34,6 +27,9 @@ export function installAutoMergeAttentionSchema(db: Database): void {
       pull_request_number INTEGER NOT NULL,
       head TEXT NOT NULL,
       submitted_at INTEGER NOT NULL,
+      github_fence_at INTEGER,
+      baseline_event_id TEXT,
+      receipt_kind TEXT,
       submission_state TEXT NOT NULL,
       enabled_at TEXT,
       confirmed_at INTEGER,
@@ -53,6 +49,32 @@ export function installAutoMergeAttentionSchema(db: Database): void {
     CREATE INDEX IF NOT EXISTS runner_pr_auto_merge_completion_page
       ON runner_pr_auto_merge_completions(project_directory,sequence);
   `)
+  // Never infer a receipt from generation-9/10 submitted rows. Already
+  // recorded completions remain readable; unconfirmed rows stay unattributed.
+  const columns = new Set(
+    db
+      .query<{ name: string }, []>(
+        "SELECT name FROM pragma_table_info('runner_pr_auto_merge_submissions')",
+      )
+      .all()
+      .map(({ name }) => name),
+  )
+  for (const [name, type] of [
+    ["github_fence_at", "INTEGER"],
+    ["baseline_event_id", "TEXT"],
+    ["receipt_kind", "TEXT"],
+  ] as const) {
+    if (!columns.has(name))
+      db.exec(`ALTER TABLE runner_pr_auto_merge_submissions ADD COLUMN ${name} ${type}`)
+  }
+}
+
+const githubTimestamp = z.iso.datetime()
+
+function timestamp(value: string | null | undefined): number {
+  return typeof value === "string" && githubTimestamp.safeParse(value).success
+    ? Date.parse(value)
+    : Number.NaN
 }
 
 function targetMatchesSubmissionIn(
@@ -96,32 +118,22 @@ function recordAutoMergeAttemptIn(
   projectDirectory: string,
   submission: AutoMergeSubmission,
   now: number,
+  baseline?: DeferredBaseline,
 ): boolean {
   if (!targetMatchesSubmissionIn(db, projectDirectory, submission)) return false
-  const prior = db
-    .query<
-      { state: string; actionID: string; confirmedAt: number | null },
-      [string, string, string]
-    >(
-      `SELECT submission_state AS state,action_id AS actionID,confirmed_at AS confirmedAt
-       FROM runner_pr_auto_merge_submissions
-       WHERE project_directory=? AND target_id=? AND head=?`,
-    )
-    .get(projectDirectory, submission.targetID, submission.head)
-  if (prior && prior.confirmedAt !== null) return false
-  if (prior?.state === "submitted") return false
-  if (prior?.state === "attempted" && prior.actionID !== submission.actionID) return false
   const inserted = db
     .query(
       `INSERT INTO runner_pr_auto_merge_submissions(
          project_directory,target_id,action_id,task_id,repository,
-         pull_request_number,head,submitted_at,submission_state
-       ) VALUES(?,?,?,?,?,?,?,?, 'attempted')
+         pull_request_number,head,submitted_at,github_fence_at,baseline_event_id,submission_state
+       ) VALUES(?,?,?,?,?,?,?,?,?,?, 'attempted')
        ON CONFLICT(project_directory,target_id,head) DO UPDATE SET
          action_id=excluded.action_id,task_id=excluded.task_id,repository=excluded.repository,
          pull_request_number=excluded.pull_request_number,submitted_at=excluded.submitted_at,
-         submission_state='attempted',enabled_at=NULL
-       WHERE runner_pr_auto_merge_submissions.submission_state IN ('attempted','cancelled')`,
+         github_fence_at=excluded.github_fence_at,baseline_event_id=excluded.baseline_event_id,
+         submission_state='attempted',receipt_kind=NULL
+       WHERE runner_pr_auto_merge_submissions.submission_state='cancelled'
+         AND runner_pr_auto_merge_submissions.confirmed_at IS NULL`,
     )
     .run(
       projectDirectory,
@@ -132,6 +144,8 @@ function recordAutoMergeAttemptIn(
       submission.pullRequestNumber,
       submission.head,
       now,
+      baseline?.githubFenceAt ?? null,
+      baseline?.eventID ?? null,
     )
   return inserted.changes === 1
 }
@@ -140,40 +154,39 @@ export function recordAutoMergeAttempt(
   repository: TaskRepository,
   submission: AutoMergeSubmission,
   now = Date.now(),
+  baseline?: DeferredBaseline,
 ): boolean {
   return repository.atomic((db) =>
-    recordAutoMergeAttemptIn(db, repository.projectDirectory, submission, now),
+    recordAutoMergeAttemptIn(db, repository.projectDirectory, submission, now, baseline),
   )
 }
 
-// Either the CLI acknowledgement or PR Delivery's verified read can arrive first.
-// A live CLI acknowledgement also reopens a record cancelled by a concurrent
-// readback: the ack is direct evidence of this action's submission, while the
-// cancelling read may predate the submission taking effect.
+// The mutation receipt and verified delivery can arrive in either order.
 function acceptAutoMergeSubmissionIn(
   db: Database,
   projectDirectory: string,
   submission: AutoMergeSubmission,
-  enabledAt: string | null = null,
+  receipt: MutationReceipt,
 ): boolean {
   const accepted =
     db
       .query(
         `UPDATE runner_pr_auto_merge_submissions
-         SET submission_state='submitted',enabled_at=coalesce(?,enabled_at)
+         SET submission_state='submitted',receipt_kind=?
          WHERE project_directory=? AND target_id=? AND repository=?
            AND pull_request_number=? AND head=?
            AND action_id=? AND submission_state IN ('attempted','submitted','cancelled')
-           AND confirmed_at IS NULL`,
+           AND confirmed_at IS NULL AND (receipt_kind IS NULL OR receipt_kind=?)`,
       )
       .run(
-        enabledAt,
+        receipt,
         projectDirectory,
         submission.targetID,
         submission.repository,
         submission.pullRequestNumber,
         submission.head,
         submission.actionID,
+        receipt,
       ).changes > 0 ||
     Boolean(
       db
@@ -181,7 +194,7 @@ function acceptAutoMergeSubmissionIn(
           `SELECT 1 FROM runner_pr_auto_merge_submissions
          WHERE project_directory=? AND target_id=? AND repository=?
            AND pull_request_number=? AND head=? AND action_id=?
-           AND submission_state='submitted'`,
+           AND submission_state='submitted' AND receipt_kind=?`,
         )
         .get(
           projectDirectory,
@@ -190,6 +203,7 @@ function acceptAutoMergeSubmissionIn(
           submission.pullRequestNumber,
           submission.head,
           submission.actionID,
+          receipt,
         ),
     )
   if (accepted) confirmPersistedAutoMergeIn(db, projectDirectory, submission.targetID)
@@ -199,52 +213,11 @@ function acceptAutoMergeSubmissionIn(
 export function acceptAutoMergeSubmission(
   repository: TaskRepository,
   submission: AutoMergeSubmission,
-  enabledAt: string | null = null,
+  receipt: MutationReceipt,
 ): boolean {
   return repository.atomic((db) =>
-    acceptAutoMergeSubmissionIn(db, repository.projectDirectory, submission, enabledAt),
+    acceptAutoMergeSubmissionIn(db, repository.projectDirectory, submission, receipt),
   )
-}
-
-/**
- * Recovers a persisted submission whose acknowledgement was lost. Only an exact
- * GitHub readback of the submitted head accepts it: a merge landed at or after
- * the submission, or deferred auto-merge enabled at or after it.
- */
-export function acceptAutoMergeFromReadback(
-  repository: TaskRepository,
-  submission: AutoMergeSubmission,
-  readback: AutoMergeReadback,
-): boolean {
-  if (
-    readback.repository !== submission.repository ||
-    readback.pullRequestNumber !== submission.pullRequestNumber ||
-    readback.head !== submission.head
-  )
-    return false
-  return repository.atomic((db) => {
-    const row = db
-      .query<{ state: string; submittedAt: number; actionID: string }, [string, string, string]>(
-        `SELECT submission_state AS state,submitted_at AS submittedAt,action_id AS actionID
-         FROM runner_pr_auto_merge_submissions
-         WHERE project_directory=? AND target_id=? AND head=?`,
-      )
-      .get(repository.projectDirectory, submission.targetID, submission.head)
-    if (!row || row.state !== "attempted" || row.actionID !== submission.actionID) return false
-    const observedAt =
-      readback.state === "MERGED"
-        ? Date.parse(readback.mergedAt ?? "")
-        : readback.state === "OPEN" && readback.autoMergeEnabled === true
-          ? Date.parse(readback.autoMergeEnabledAt ?? "")
-          : Number.NaN
-    if (!Number.isFinite(observedAt) || observedAt < row.submittedAt) return false
-    return acceptAutoMergeSubmissionIn(
-      db,
-      repository.projectDirectory,
-      submission,
-      readback.state === "OPEN" ? (readback.autoMergeEnabledAt ?? null) : null,
-    )
-  })
 }
 
 export function ownsAutoMergeSubmission(
@@ -283,6 +256,73 @@ export function cancelAutoMergeSubmissionIn(
   ).run(projectDirectory, targetID, head)
 }
 
+export function observeDeferredSubmissionIn(
+  db: Database,
+  project: string,
+  targetID: string,
+  observation: Pick<AutoMergeSubmission, "repository" | "pullRequestNumber" | "head"> &
+    Pick<GithubReviewFacts, "autoMergeEnabled" | "autoMergeTimeline">,
+  now: number,
+): void {
+  if (observation.autoMergeEnabled !== false || !observation.autoMergeTimeline) return
+  const row = db
+    .query<DeferredBaseline, [string, string, string, string, number]>(
+      `SELECT baseline_event_id AS eventID,github_fence_at AS githubFenceAt
+     FROM runner_pr_auto_merge_submissions WHERE project_directory=? AND target_id=? AND head=?
+       AND repository=? AND pull_request_number=? AND receipt_kind='deferred'
+       AND submission_state='submitted' AND baseline_event_id IS NOT NULL AND github_fence_at IS NOT NULL`,
+    )
+    .get(project, targetID, observation.head, observation.repository, observation.pullRequestNumber)
+  if (!row || !hasNewDisable(observation.autoMergeTimeline, row)) return
+  db.query(
+    `UPDATE runner_pr_auto_merge_submissions SET submission_state='disabled'
+      WHERE project_directory=? AND target_id=? AND head=?`,
+  ).run(project, targetID, observation.head)
+  const watch = readReviewWatchIn(db, project, targetID)
+  if (watch?.state !== "mergeReady" || watch.head !== observation.head) return
+  db.query(
+    `UPDATE runner_pr_review_actions
+      SET disposition='manual',due_at=?,lease_owner=NULL,lease_until=NULL,
+          action_json=json_set(action_json,'$.brief','GitHub disabled auto-merge. Inspect the PR before merging.')
+      WHERE project_directory=? AND target_id=? AND id=?
+        AND (disposition IS NULL OR disposition='submitted')`,
+  ).run(now, project, targetID, watch.actionID)
+}
+
+function hasNewDisable(
+  timeline: NonNullable<GithubReviewFacts["autoMergeTimeline"]>,
+  baseline: DeferredBaseline,
+): boolean {
+  const enable = timeline.events.at(-2)
+  const disable = timeline.events.at(-1)
+  // The disable is a reason to hand back control, never proof of who enabled
+  // or merged. Require an explicit new cycle after the captured timeline
+  // tail; absent or same-second evidence does not invalidate an ack.
+  if (
+    enable?.kind !== "enabled" ||
+    disable?.kind !== "disabled" ||
+    !extendsTimelineBaseline(timeline, baseline.eventID)
+  )
+    return false
+  const enabledAt = timestamp(enable.createdAt)
+  return enabledAt > baseline.githubFenceAt && timestamp(disable.createdAt) > enabledAt
+}
+
+function extendsTimelineBaseline(
+  timeline: NonNullable<GithubReviewFacts["autoMergeTimeline"]>,
+  eventID: string,
+): boolean {
+  if (new Set(timeline.events.map(({ id }) => id)).size !== timeline.events.length) return false
+  return eventID
+    ? timeline.events.at(-3)?.id === eventID
+    : !timeline.hasPreviousPage && timeline.events.length === 2
+}
+
+/**
+ * Landing has its own containment verification. Only a receipt for an actual
+ * merge mutation attributes it to LAZERS. PR state, event times and a
+ * deferred-enable receipt lack a causal link to the merge.
+ */
 export function confirmPersistedAutoMergeIn(
   db: Database,
   projectDirectory: string,
@@ -294,14 +334,18 @@ export function confirmPersistedAutoMergeIn(
       `SELECT delivery.project_directory AS projectDirectory,delivery.target_id AS targetID,
             delivery.repository,delivery.pull_request_number AS pullRequestNumber,
             delivery.current_head AS head,delivery.current_merged_at AS mergedAt,
-            delivery.current_merge_commit AS mergeCommit
+            delivery.current_merge_commit AS mergeCommit,submission.task_id AS taskID,
+            submission.action_id AS actionID,
+            coalesce(json_extract(delivery.observation_json,'$.pullRequestURL'),
+                     delivery.pull_request_url) AS pullRequestURL
      FROM runner_pr_deliveries delivery
      JOIN runner_pr_auto_merge_submissions submission
        ON submission.project_directory=delivery.project_directory AND submission.target_id=delivery.target_id
       AND submission.repository=delivery.repository AND submission.pull_request_number=delivery.pull_request_number
       AND submission.head=delivery.current_head
      WHERE delivery.project_directory=? AND delivery.target_id=? AND delivery.state='merged'
-       AND submission.submission_state IN ('submitted','attempted') AND submission.confirmed_at IS NULL`,
+       AND submission.submission_state='submitted' AND submission.receipt_kind='merge'
+       AND submission.confirmed_at IS NULL`,
     )
     .get(projectDirectory, targetID)
   if (readback) confirmAutoMergeIn(db, readback, now)
@@ -315,53 +359,20 @@ type MergedDeliveryReadback = {
   head: string
   mergedAt: string | null
   mergeCommit: string | null
+  taskID: string
+  actionID: string
+  pullRequestURL: string | null
 }
 
 function confirmAutoMergeIn(db: Database, readback: MergedDeliveryReadback, now: number): boolean {
-  if (!readback.mergedAt || !readback.mergeCommit) return false
-  const submission = db
-    .query<
-      {
-        taskID: string
-        actionID: string
-        submittedAt: number
-        state: string
-        pullRequestURL: string | null
-      },
-      [string, string, string, number, string]
-    >(
-      `SELECT submission.task_id AS taskID,submission.action_id AS actionID,
-              submission.submitted_at AS submittedAt,submission.submission_state AS state,
-              coalesce(json_extract(delivery.observation_json,'$.pullRequestURL'),
-                       delivery.pull_request_url) AS pullRequestURL
-       FROM runner_pr_auto_merge_submissions submission
-       JOIN runner_pr_deliveries delivery
-         ON delivery.project_directory=submission.project_directory
-        AND delivery.target_id=submission.target_id
-       WHERE submission.project_directory=? AND submission.target_id=? AND submission.repository=?
-         AND submission.pull_request_number=? AND submission.head=?
-         AND submission.submission_state IN ('submitted','attempted')
-         AND submission.confirmed_at IS NULL`,
-    )
-    .get(
-      readback.projectDirectory,
-      readback.targetID,
-      readback.repository,
-      readback.pullRequestNumber,
-      readback.head,
-    )
-  if (!submission) return false
-  // An acknowledged submission is evidence enough; a bare attempt needs the
-  // verified merge to postdate it so an earlier merge is never attributed.
-  if (submission.state === "attempted" && Date.parse(readback.mergedAt) < submission.submittedAt)
-    return false
+  if (!Number.isFinite(timestamp(readback.mergedAt)) || !readback.mergeCommit) return false
   const attention = {
-    id: `auto-merge-completed:${submission.actionID}:${readback.targetID}:${readback.head}`,
+    id: `auto-merge-completed:${readback.actionID}:${readback.targetID}:${readback.head}`,
     projectDirectory: readback.projectDirectory,
     targetID: readback.targetID,
-    taskID: submission.taskID,
+    taskID: readback.taskID,
     pullRequestNumber: readback.pullRequestNumber,
-    pullRequestURL: submission.pullRequestURL,
+    pullRequestURL: readback.pullRequestURL,
     kind: "autoMergeCompleted",
     brief: `GitHub confirmed the automatic merge of PR #${readback.pullRequestNumber}.`,
   }
@@ -371,7 +382,7 @@ function confirmAutoMergeIn(db: Database, readback: MergedDeliveryReadback, now:
        SET submission_state='submitted',confirmed_at=?,merged_at=?,merge_commit=?,attention_json=?
        WHERE project_directory=? AND target_id=? AND repository=?
          AND pull_request_number=? AND head=?
-         AND submission_state IN ('submitted','attempted') AND confirmed_at IS NULL`,
+         AND submission_state='submitted' AND receipt_kind='merge' AND confirmed_at IS NULL`,
     )
     .run(
       now,

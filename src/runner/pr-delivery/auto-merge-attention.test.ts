@@ -6,9 +6,9 @@ import { TaskRepository } from "../../storage.ts"
 import { installPrDelivery, PrDeliveryStore, type PrDeliveryObservation } from "./store.ts"
 import type { GithubReviewFacts } from "./github-review.ts"
 import {
-  acceptAutoMergeFromReadback,
   acceptAutoMergeSubmission,
   cancelAutoMergeSubmissionIn,
+  installAutoMergeAttentionSchema,
   ownsAutoMergeSubmission,
   recordAutoMergeAttempt,
   type AutoMergeSubmission,
@@ -242,7 +242,7 @@ test("a merge on a head LAZERS did not submit is never confirmed", () => {
   const f = ledgerFixture()
   try {
     expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(true)
-    expect(acceptAutoMergeSubmission(f.repository, f.submission)).toBe(true)
+    expect(acceptAutoMergeSubmission(f.repository, f.submission, "merge")).toBe(true)
     expect(submissionState(f)).toBe("submitted")
     // The branch advanced to a new head that LAZERS never submitted.
     const advanced = "a".repeat(40)
@@ -298,19 +298,15 @@ test("a cancelled submission is never confirmed by a later merge", () => {
   }
 })
 
-test("a merge that predates the submission attempt is never attributed", () => {
+test("an invalid merge timestamp never confirms even a mutation receipt", () => {
   const f = ledgerFixture()
   try {
-    const submittedAt = Date.now()
-    expect(recordAutoMergeAttempt(f.repository, f.submission, submittedAt)).toBe(true)
+    expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(true)
+    expect(acceptAutoMergeSubmission(f.repository, f.submission, "merge")).toBe(true)
     expect(
-      f.delivery.observe(
-        "/project",
-        f.targetID,
-        mergedRemote(f, new Date(submittedAt - 60_000).toISOString()),
-      ).state,
+      f.delivery.observe("/project", f.targetID, mergedRemote(f, "not a timestamp")).state,
     ).toBe("merged")
-    expect(submissionState(f)).toBe("attempted")
+    expect(submissionState(f)).toBe("submitted")
     expect(completionCount(f)).toBe(0)
   } finally {
     f.cleanup()
@@ -321,7 +317,7 @@ test("a LAZERS submission confirmed by GitHub's merged state records the complet
   const f = ledgerFixture()
   try {
     expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(true)
-    expect(acceptAutoMergeSubmission(f.repository, f.submission)).toBe(true)
+    expect(acceptAutoMergeSubmission(f.repository, f.submission, "merge")).toBe(true)
     expect(
       f.delivery.observe("/project", f.targetID, mergedRemote(f, "2026-12-08T15:00:00Z")).state,
     ).toBe("merged")
@@ -354,38 +350,78 @@ test("a LAZERS submission confirmed by GitHub's merged state records the complet
   }
 })
 
-test("an unacknowledged attempt is confirmed when the delivery read verifies the merge", () => {
+test("even an acknowledged deferred request cannot claim an exact-head foreign merge between polls", () => {
   const f = ledgerFixture()
   try {
-    const submittedAt = Date.now()
-    expect(recordAutoMergeAttempt(f.repository, f.submission, submittedAt)).toBe(true)
     expect(
-      f.delivery.observe(
-        "/project",
-        f.targetID,
-        mergedRemote(f, new Date(submittedAt + 1_000).toISOString()),
-      ).state,
+      recordAutoMergeAttempt(f.repository, f.submission, Date.parse("2026-01-01T00:00:00Z")),
+    ).toBe(true)
+    expect(acceptAutoMergeSubmission(f.repository, f.submission, "deferred")).toBe(true)
+    // GitHub enabled, disabled and then another actor merged; no OPEN
+    // observation intervened. The same-head landing doesn't link the actions.
+    expect(
+      f.delivery.observe("/project", f.targetID, mergedRemote(f, "2026-01-01T00:00:01Z")).state,
     ).toBe("merged")
     expect(submissionState(f)).toBe("submitted")
-    expect(completionCount(f)).toBe(1)
+    expect(completionCount(f)).toBe(0)
   } finally {
     f.cleanup()
   }
 })
 
-test("a delivery readback showing declined auto-merge cancels the submission", () => {
+test("a new enable-disable cycle returns control without an intermediate enabled read", () => {
   const f = ledgerFixture()
   try {
-    expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(true)
-    expect(acceptAutoMergeSubmission(f.repository, f.submission)).toBe(true)
+    const now = Date.parse("2026-01-01T00:00:00Z")
+    const enabledAt = "2026-01-01T00:00:01Z"
     expect(
-      f.delivery.observe(
-        "/project",
-        f.targetID,
-        openRemote(f, reviewFacts(f, { autoMergeEnabled: false })),
-      ).state,
-    ).toBe("standalone")
-    expect(submissionState(f)).toBe("cancelled")
+      recordAutoMergeAttempt(f.repository, f.submission, now, {
+        githubFenceAt: now,
+        eventID: "baseline",
+      }),
+    ).toBe(true)
+    expect(acceptAutoMergeSubmission(f.repository, f.submission, "deferred")).toBe(true)
+    f.repository.atomic((db) =>
+      db
+        .query(
+          "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json,disposition) VALUES(?,?,?,?, 'submitted')",
+        )
+        .run(f.submission.actionID, "/project", f.targetID, "{}"),
+    )
+    const observe = (facts: Partial<GithubReviewFacts>) =>
+      f.delivery.observe("/project", f.targetID, openRemote(f, reviewFacts(f, facts)))
+    observe({ autoMergeEnabled: false })
+    expect(submissionState(f)).toBe("submitted")
+    const cycle = (
+      createdAt: string,
+      anchor = "baseline",
+    ): GithubReviewFacts["autoMergeTimeline"] => ({
+      hasPreviousPage: true,
+      events: [
+        { id: anchor, kind: "disabled", createdAt: "2025-12-31T23:59:59Z" },
+        { id: "enabled", kind: "enabled", createdAt: enabledAt },
+        { id: "disabled", kind: "disabled", createdAt },
+      ],
+    })
+    for (const createdAt of ["invalid", enabledAt, "2026-01-01T00:00:00Z"]) {
+      observe({ autoMergeEnabled: false, autoMergeTimeline: cycle(createdAt) })
+      expect(submissionState(f)).toBe("submitted")
+    }
+    observe({ autoMergeEnabled: false, autoMergeTimeline: cycle("2026-01-01T00:00:02Z", "other") })
+    expect(submissionState(f)).toBe("submitted")
+    observe({ autoMergeEnabled: false, autoMergeTimeline: cycle("2026-01-01T00:00:02Z") })
+    expect(submissionState(f)).toBe("disabled")
+    expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(false)
+    expect(
+      f.repository.read((db) =>
+        db
+          .query("SELECT disposition,due_at FROM runner_pr_review_actions WHERE id=?")
+          .get(f.submission.actionID),
+      ),
+    ).toEqual({ disposition: "manual", due_at: expect.any(Number) })
+    expect(
+      f.delivery.observe("/project", f.targetID, mergedRemote(f, "2026-01-01T00:00:03Z")).state,
+    ).toBe("merged")
     expect(completionCount(f)).toBe(0)
   } finally {
     f.cleanup()
@@ -402,8 +438,8 @@ test("the submission ledger refuses duplicate, stale and foreign submissions", (
     // Ownership requires an acknowledged submission, not a bare attempt.
     expect(ownsAutoMergeSubmission(f.repository, f.submission)).toBe(false)
     // A foreign action cannot acknowledge the record.
-    expect(acceptAutoMergeSubmission(f.repository, foreign)).toBe(false)
-    expect(acceptAutoMergeSubmission(f.repository, f.submission)).toBe(true)
+    expect(acceptAutoMergeSubmission(f.repository, foreign, "merge")).toBe(false)
+    expect(acceptAutoMergeSubmission(f.repository, f.submission, "merge")).toBe(true)
     expect(ownsAutoMergeSubmission(f.repository, f.submission)).toBe(true)
     // An acknowledged submission is not re-issued.
     expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(false)
@@ -429,58 +465,38 @@ test("the submission ledger refuses duplicate, stale and foreign submissions", (
   }
 })
 
-test("readback recovery accepts only the exact submitted head and post-submission evidence", () => {
-  const f = ledgerFixture()
-  try {
-    const submittedAt = Date.now()
-    expect(recordAutoMergeAttempt(f.repository, f.submission, submittedAt)).toBe(true)
-    const readback = (overrides: Partial<Parameters<typeof acceptAutoMergeFromReadback>[2]>) => ({
-      repository: repositoryName,
-      pullRequestNumber: 8,
-      head: f.head,
-      state: "OPEN" as const,
-      mergedAt: null,
-      mergeCommit: null,
-      ...overrides,
-    })
-    // A different head is never recovered.
-    expect(
-      acceptAutoMergeFromReadback(f.repository, f.submission, readback({ head: "a".repeat(40) })),
-    ).toBe(false)
-    // A deferred enable that predates the submission is not attributed.
-    expect(
-      acceptAutoMergeFromReadback(
-        f.repository,
-        f.submission,
-        readback({
-          autoMergeEnabled: true,
-          autoMergeEnabledAt: new Date(submittedAt - 60_000).toISOString(),
-        }),
-      ),
-    ).toBe(false)
-    // A missing enable time is not evidence.
-    expect(
-      acceptAutoMergeFromReadback(f.repository, f.submission, readback({ autoMergeEnabled: true })),
-    ).toBe(false)
-    expect(submissionState(f)).toBe("attempted")
-    // The exact head's deferred enable, posted after the submission, recovers it.
-    expect(
-      acceptAutoMergeFromReadback(
-        f.repository,
-        f.submission,
-        readback({
-          autoMergeEnabled: true,
-          autoMergeEnabledAt: new Date(submittedAt + 1_000).toISOString(),
-        }),
-      ),
-    ).toBe(true)
-    expect(submissionState(f)).toBe("submitted")
-    // A second attempt cannot re-open an acknowledged record.
-    expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(false)
-  } finally {
-    f.cleanup()
-  }
-})
+test.each([9, 10])(
+  "generation %i leaves unproved submissions unconfirmed and completion history intact",
+  (generation) => {
+    const f = ledgerFixture()
+    try {
+      expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(true)
+      f.repository.atomic((db) => {
+        db.exec(`ALTER TABLE runner_pr_auto_merge_submissions DROP COLUMN receipt_kind;
+               ALTER TABLE runner_pr_auto_merge_submissions DROP COLUMN baseline_event_id;
+               UPDATE runner_pr_auto_merge_submissions SET submission_state='submitted';`)
+        if (generation === 9)
+          db.exec("ALTER TABLE runner_pr_auto_merge_submissions DROP COLUMN github_fence_at")
+        else
+          db.exec(
+            "ALTER TABLE runner_pr_auto_merge_submissions ADD COLUMN deferred INTEGER NOT NULL DEFAULT 0",
+          )
+        db.query(
+          "INSERT INTO runner_pr_auto_merge_completions(project_directory,action_id,action_json,created_at) VALUES(?,?,?,?)",
+        ).run("/project", "earlier-action", "{}", 1)
+        installAutoMergeAttentionSchema(db)
+        installAutoMergeAttentionSchema(db)
+      })
+      expect(
+        f.delivery.observe("/project", f.targetID, mergedRemote(f, "2026-12-08T15:00:00Z")).state,
+      ).toBe("merged")
+      expect(completionCount(f)).toBe(1)
+      expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(false)
+    } finally {
+      f.cleanup()
+    }
+  },
+)
 
 test("a live acknowledgement reopens a cancelled same-action record", () => {
   const f = ledgerFixture()
@@ -490,10 +506,10 @@ test("a live acknowledgement reopens a cancelled same-action record", () => {
     expect(submissionState(f)).toBe("cancelled")
     // A foreign action's acknowledgement still cannot reopen the record.
     const foreign: AutoMergeSubmission = { ...f.submission, actionID: "foreign-action" }
-    expect(acceptAutoMergeSubmission(f.repository, foreign)).toBe(false)
+    expect(acceptAutoMergeSubmission(f.repository, foreign, "merge")).toBe(false)
     expect(submissionState(f)).toBe("cancelled")
     // The same action's live acknowledgement reopens its own cancelled record.
-    expect(acceptAutoMergeSubmission(f.repository, f.submission)).toBe(true)
+    expect(acceptAutoMergeSubmission(f.repository, f.submission, "merge")).toBe(true)
     expect(submissionState(f)).toBe("submitted")
   } finally {
     f.cleanup()
