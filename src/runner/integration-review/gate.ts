@@ -6,7 +6,7 @@ import type { Database } from "bun:sqlite"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import { isAncestorAsync } from "../integration/git.ts"
 import type { ManagedTargetIntegration } from "../integration/target.ts"
-import type { MergedDeliveryEvidence } from "../integration/merged-delivery.ts"
+import { isOwnerTaskDelivery, type MergedDeliveryEvidence } from "../integration/merged-delivery.ts"
 import type { CommandInput } from "../schema.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import type { IntegrationReviewParticipant, IntegrationReviewRecord } from "./contract.ts"
@@ -216,12 +216,10 @@ export async function prepareMergedCloseoutReview(
     review.finalCommit,
     targetHead,
   ).catch(() => false)
-  const finalCommitInMerge = await isAncestorAsync(
-    directory,
-    review.finalCommit,
-    delivery.mergeCommit,
-  ).catch(() => false)
-  if (!finalCommitOnTarget || !finalCommitInMerge)
+  const finalCommitInLanding =
+    (targetHead === delivery.reviewedCommit && isOwnerTaskDelivery(delivery)) ||
+    (await isAncestorAsync(directory, review.finalCommit, delivery.mergeCommit).catch(() => false))
+  if (!finalCommitOnTarget || !finalCommitInLanding)
     throw new Error("The completed Auditor review is not contained in the verified PR merge")
   return { reviewID: review.id, version: review.version, finalCommit: review.finalCommit }
 }

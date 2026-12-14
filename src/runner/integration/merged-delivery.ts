@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
-import { isAncestorAsync, isObjectID } from "./git.ts"
+import { commitResolves, isAncestorAsync, isObjectID } from "./git.ts"
 import { planIs } from "../identity-read.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import { readPrDeliveryIn } from "../pr-delivery/store.ts"
@@ -94,6 +94,13 @@ export type MergedDeliveryEvidence = {
   destinationBranch: string
   planArtifact?: string
   acceptedArtifacts: AcceptedDeliveryArtifact[]
+}
+
+export function isOwnerTaskDelivery(evidence: MergedDeliveryEvidence): boolean {
+  return (
+    evidence.scope === "task" &&
+    evidence.acceptedArtifacts.some(({ taskID }) => taskID === evidence.taskID)
+  )
 }
 
 type PlanLanding = {
@@ -290,10 +297,8 @@ function verifiedDeliveryIn(
     !isObjectID(delivery.currentMergeCommit)
   )
     return undefined
-  // PR Delivery verified this destination when it settled the observation.
-  // A later stack selection need not yield the same authority.
-  const containment = delivery.observation?.containment
-  if (containment?.status !== "checked" || !containment.destinationBranch) return undefined
+  const destinationBranch = verifiedDestination(delivery, input.scope)
+  if (!destinationBranch) return undefined
 
   return {
     ownerTaskID,
@@ -301,8 +306,24 @@ function verifiedDeliveryIn(
     reviewedHead,
     mergedAt: delivery.currentMergedAt,
     mergeCommit: delivery.currentMergeCommit,
-    destinationBranch: containment.destinationBranch,
+    destinationBranch,
   }
+}
+
+function verifiedDestination(
+  delivery: NonNullable<ReturnType<typeof readPrDeliveryIn>>,
+  scope: MergedLanding["scope"],
+) {
+  // PR Delivery verified this destination when it settled the observation.
+  // A later stack selection need not yield the same authority.
+  const containment = delivery.observation?.containment
+  if (containment?.status !== "checked") return undefined
+  if (
+    scope === "task" &&
+    (!containment.contained || containment.mergeCommit !== delivery.currentMergeCommit)
+  )
+    return undefined
+  return containment.destinationBranch
 }
 
 function matchingMergedDeliveryIn(
@@ -336,15 +357,37 @@ async function verifiedMergedDelivery(
 ): Promise<MergedDeliveryEvidence | undefined> {
   const evidence = store.repository.read((db) => matchingMergedDeliveryIn(db, store, input))
   if (!evidence) return undefined
+  const contains = (commit: string, head: string) =>
+    isAncestorAsync(directory, commit, head).catch(() => false)
+  if (isOwnerTaskDelivery(evidence)) {
+    return (await taskArtifactsContained(directory, evidence, contains)) ? evidence : undefined
+  }
   const commits = new Set([
     ...(evidence.planArtifact ? [evidence.planArtifact] : []),
     evidence.reviewedCommit,
     ...evidence.acceptedArtifacts.map(({ artifact }) => artifact),
   ])
   for (const commit of commits)
-    if (!(await isAncestorAsync(directory, commit, evidence.mergeCommit).catch(() => false)))
-      return undefined
+    if (!(await contains(commit, evidence.mergeCommit))) return undefined
   return evidence
+}
+
+async function taskArtifactsContained(
+  directory: string,
+  evidence: MergedDeliveryEvidence,
+  contains: (commit: string, head: string) => Promise<boolean>,
+) {
+  // The PR owner's closeout is bound to the exact reviewed head and destination.
+  // A squash need not retain that head. Member-only handbacks use the merge itself.
+  if (!(await commitResolves(directory, evidence.mergeCommit).catch(() => false))) return false
+  for (const { artifact } of evidence.acceptedArtifacts) {
+    if (
+      !(await contains(artifact, evidence.reviewedCommit)) &&
+      !(await contains(artifact, evidence.mergeCommit))
+    )
+      return false
+  }
+  return true
 }
 
 export function verifiedMergedPlanDeliveryIn(

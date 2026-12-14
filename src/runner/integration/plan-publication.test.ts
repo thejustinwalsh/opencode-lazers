@@ -28,7 +28,7 @@ import { releaseTaskPhase } from "../task-phase.ts"
 
 useRuntimeFixtureCleanup()
 
-test("independent PRs verify overlapping scopes and settle the plan after both merged closeouts", async () => {
+test("independent PRs verify overlapping scopes and settle the plan after a squash closeout", async () => {
   const f = fixture({
     independent: true,
     delayed: true,
@@ -149,7 +149,7 @@ test("independent PRs verify overlapping scopes and settle the plan after both m
   const planArtifact = f.store.plan(planID)!.artifact!
   const firstMerge = mergeCommit(f.root, f.base, landings[0]!.artifact)
   const reviewedCombined = await combineArtifacts(f.root, planArtifact, [landings[1]!.reviewedHead])
-  const secondMerge = mergeCommit(f.root, firstMerge, landings[1]!.reviewedHead, reviewedCombined)
+  const secondMerge = commitChild(f.root, firstMerge, "Squash second PR", reviewedCombined)
   git(f.root, ["update-ref", "refs/heads/main", secondMerge])
   expect(git(f.root, ["log", "--format=%H", "main"]).split("\n")).not.toContain(planArtifact)
   // Keep the plan's regular checkout behind the remote destination during settlement.
@@ -211,19 +211,32 @@ test("independent PRs verify overlapping scopes and settle the plan after both m
       expect((await runtime.reconcileTaskPR(landing.targetID)).state).toBe("merged")
       await drive(runtime, 2)
       expect(f.store.plan(planID)?.state).toBe("accepted")
-      await runtime.command(
-        {
-          requestID: `land-merged-${index}`,
-          action: "integrated",
-          planID,
-          taskID: landing.taskID,
-          artifact: landing.artifact,
-          targetBranch: landing.branch,
-          expectedTargetHead: landing.reviewedHead,
-          reason: "Record the verified merge of this reviewed task.",
-        },
-        "owner",
-      )
+      const closeout = {
+        requestID: `land-merged-${index}`,
+        action: "integrated" as const,
+        planID,
+        taskID: landing.taskID,
+        artifact: landing.artifact,
+        targetBranch: landing.branch,
+        expectedTargetHead: landing.reviewedHead,
+        reason: "Record the verified merge of this reviewed task.",
+      }
+      if (index === 1) {
+        const branchRef = `refs/heads/${landing.branch}`
+        const advanced = commitChild(f.root, landing.reviewedHead, "Unreviewed head after squash")
+        git(f.root, ["update-ref", branchRef, advanced])
+        await expect(
+          runtime.command(
+            { ...closeout, requestID: "closeout-advanced-head", expectedTargetHead: advanced },
+            "owner",
+          ),
+        ).rejects.toThrow("The integration target head is not contained in the verified PR merge")
+        git(f.root, ["update-ref", branchRef, landing.reviewedHead])
+        expect(planClosedByTaskDeliveries(f.store, f.store.plan(planID)!)).toBe(false)
+      }
+      expect(await runtime.command(closeout, "owner")).toMatchObject({
+        status: "task-integration-recorded",
+      })
     }
     await runtime.stop()
     f.store.releaseLease(runtime.owner)
@@ -253,6 +266,10 @@ test("independent PRs verify overlapping scopes and settle the plan after both m
     expect(
       await runtime["dispatchModule"].integratedPrerequisiteBaseline([planID], firstMerge),
     ).toBeUndefined()
+    // Both reviewed sources are present here, but the concrete squash landing is not.
+    expect(
+      await runtime["dispatchModule"].integratedPrerequisiteBaseline([planID], reviewedCombined),
+    ).toBe(reviewedCombined)
     expect(
       await runtime["dispatchModule"].integratedPrerequisiteBaseline([planID], secondMerge),
     ).toBe(secondMerge)
@@ -276,8 +293,8 @@ function observePublicationState(
   return { done: observed.promise, unsubscribe }
 }
 
-function commitChild(root: string, parent: string, message: string) {
-  const tree = git(root, ["rev-parse", `${parent}^{tree}`])
+function commitChild(root: string, parent: string, message: string, treeSource = parent) {
+  const tree = git(root, ["rev-parse", `${treeSource}^{tree}`])
   return git(root, [
     "-c",
     "user.name=fixture",
