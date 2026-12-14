@@ -139,6 +139,11 @@ export const ReviewAttentionAction = z.strictObject({
  * delivery ledger recorded as LAZERS submissions ever land here, so an empty page is the
  * no-attribution answer: there is nothing to confirm.
  */
+const CompletionSweep = z.strictObject({
+  after: z.int().nonnegative(),
+  through: z.int().nonnegative().nullable(),
+})
+export type CompletionSweep = z.infer<typeof CompletionSweep>
 const AutoMergeCompletionPage = z.strictObject({
   items: z.array(
     z.strictObject({
@@ -147,6 +152,7 @@ const AutoMergeCompletionPage = z.strictObject({
     }),
   ),
   nextCursor: z.int().nonnegative().nullable(),
+  sweep: CompletionSweep.optional(),
 })
 const ReviewAttention = z.union([
   z.strictObject({
@@ -156,6 +162,14 @@ const ReviewAttention = z.union([
   }),
   z.strictObject({ ok: z.literal(false), refusal: Refusal, message: z.string() }),
 ])
+const CompletionAttentionInput = z.strictObject({
+  sessionID: z.string().min(1).max(200),
+  id: z.string().min(1).max(1024),
+  projectDirectory: z.string().min(1).max(4096),
+  taskID: z.string().min(1).max(200),
+  targetID: z.string().min(1).max(200),
+})
+export type CompletionAttentionInput = z.infer<typeof CompletionAttentionInput>
 export type SetupStatusView = z.infer<typeof SetupStatus>
 export type SetupStartedView = z.infer<typeof SetupStarted>
 export type ReviewAttentionView = z.infer<typeof ReviewAttention>
@@ -312,8 +326,21 @@ export const Projects = Rpc.define({
         sessionID: z.string().min(1).max(200),
         /** Durable completion cursor: the read answers only with completions after it. */
         completionCursor: z.int().nonnegative().optional(),
+        completionSweep: CompletionSweep.optional(),
       }),
       output: ReviewAttention,
+    },
+    completionAttentionSession: {
+      input: CompletionAttentionInput,
+      output: z.string().nullable(),
+    },
+    claimCompletionToast: {
+      input: CompletionAttentionInput,
+      output: z.boolean(),
+    },
+    acknowledgeCompletionAttention: {
+      input: CompletionAttentionInput,
+      output: z.boolean(),
     },
     /** `value: null` clears the stored value, so the plugin option or built-in default applies. */
     setSetting: {

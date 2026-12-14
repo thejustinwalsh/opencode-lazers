@@ -8,6 +8,8 @@ import { timedRpc } from "../diagnostics/stall-probe.ts"
 import type { TaskRepository } from "../storage.ts"
 import { Projects, ReviewAttentionAction } from "./contract.ts"
 import type {
+  CompletionAttentionInput,
+  CompletionSweep,
   ProfileOutcomeView,
   ProfileRevisionView,
   ProfileView,
@@ -20,6 +22,12 @@ import type {
   ProjectsListing,
   ProjectsOutcome,
 } from "./contract.ts"
+import {
+  acknowledgeCompletionAttention,
+  claimCompletionToast,
+  completionOwner,
+  pendingAttentionPageIn,
+} from "./review-attention/server.ts"
 import { pauseRecords, setPause } from "./pause.ts"
 import type { PauseScope } from "./pause.ts"
 import { ProjectCodeError, projectForDirectory, projects, setProjectCode } from "./registry.ts"
@@ -338,18 +346,32 @@ export function projectsOperations(
         }
       }
     },
-    async reviewAttention(sessionID: string, completionCursor = 0): Promise<ReviewAttentionView> {
+    async reviewAttention(
+      sessionID: string,
+      completionCursor = 0,
+      completionSweep?: CompletionSweep,
+    ): Promise<ReviewAttentionView> {
       const project = await setupProject(sessionID)
       if ("ok" in project) return project
       const rows = repository.read((db) => {
         registerReviewAttentionFilter(db)
-        const completed = db
-          .query<{ sequence: number; action_json: string }, [string, number]>(
-            `SELECT sequence,action_json FROM runner_pr_auto_merge_completions
+        const window = completionSweep
+          ? pendingAttentionPageIn(
+              db,
+              repository.projectDirectory,
+              completionCursor,
+              completionSweep,
+            )
+          : undefined
+        const completed =
+          window?.completed ??
+          db
+            .query<{ sequence: number; action_json: string }, [string, number]>(
+              `SELECT sequence,action_json FROM runner_pr_auto_merge_completions
              WHERE project_directory=? AND sequence>?
              ORDER BY sequence LIMIT 100`,
-          )
-          .all(repository.projectDirectory, completionCursor)
+            )
+            .all(repository.projectDirectory, completionCursor)
         const current = db
           .query<{ action_json: string }, [string]>(
             `SELECT action_json FROM runner_pr_review_actions
@@ -385,7 +407,7 @@ export function projectsOperations(
              ORDER BY rowid LIMIT 100`,
           )
           .all(repository.projectDirectory)
-        return { completed, current }
+        return { completed, current, sweep: window?.sweep }
       })
       const actions = rows.current.flatMap((row) => {
         const action = CurrentReviewAttentionAction.safeParse(
@@ -395,7 +417,14 @@ export function projectsOperations(
       })
       const completions = rows.completed.flatMap((row) => {
         const action = ReviewAttentionAction.safeParse(parseStoredActionJSON(row.action_json))
-        return action.success ? [{ sequence: row.sequence, action: action.data }] : []
+        if (
+          !action.success ||
+          (completionSweep &&
+            (action.data.kind !== "autoMergeCompleted" ||
+              action.data.projectDirectory !== repository.projectDirectory))
+        )
+          return []
+        return [{ sequence: row.sequence, action: action.data }]
       })
       return {
         ok: true,
@@ -403,8 +432,32 @@ export function projectsOperations(
         autoMergeCompletions: {
           items: completions,
           nextCursor: rows.completed.at(-1)?.sequence ?? null,
+          ...(rows.sweep ? { sweep: rows.sweep } : {}),
         },
       }
+    },
+    async completionAttentionSession(input: CompletionAttentionInput): Promise<string | null> {
+      const project = await setupProject(input.sessionID)
+      if ("ok" in project) return null
+      const owner = completionOwner(repository, input)
+      if (!owner) return null
+      const session = await options.sessionOf?.(owner).catch(() => null)
+      return session?.id === owner &&
+        session.agent === "architect" &&
+        !session.archived &&
+        completionOwner(repository, input) === owner
+        ? owner
+        : null
+    },
+    async claimCompletionToast(input: CompletionAttentionInput): Promise<boolean> {
+      const project = await setupProject(input.sessionID)
+      if ("ok" in project) return false
+      return claimCompletionToast(repository, input)
+    },
+    async acknowledgeCompletionAttention(input: CompletionAttentionInput, signal?: AbortSignal) {
+      const project = await setupProject(input.sessionID)
+      if ("ok" in project) return false
+      return acknowledgeCompletionAttention(repository, input, signal)
     },
     dismissSetup(key: string): ProjectsOutcome {
       if (!projectExists(repository, key))
@@ -637,7 +690,14 @@ export function registerProjects(
     dismissSetup: (input) => Effect.sync(() => operations.dismissSetup(input.key)),
     resumeSetupNotice: (input) => Effect.sync(() => operations.resumeSetupNotice(input.key)),
     reviewAttention: (input) =>
-      Effect.promise(() => operations.reviewAttention(input.sessionID, input.completionCursor)),
+      Effect.promise(() =>
+        operations.reviewAttention(input.sessionID, input.completionCursor, input.completionSweep),
+      ),
+    completionAttentionSession: (input) =>
+      Effect.promise(() => operations.completionAttentionSession(input)),
+    claimCompletionToast: (input) => Effect.promise(() => operations.claimCompletionToast(input)),
+    acknowledgeCompletionAttention: (input) =>
+      Effect.promise((signal) => operations.acknowledgeCompletionAttention(input, signal)),
     saveProfile: (input) =>
       Effect.tryPromise({
         try: () => operations.saveProfile(input),

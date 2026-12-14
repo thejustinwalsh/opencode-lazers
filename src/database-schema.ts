@@ -90,6 +90,11 @@ export const schemaModules = {
       "runner_pr_auto_merge_completions",
     ],
   },
+  "project-completion-toast": {
+    generation: 2,
+    source: "src/projects/review-attention/server.ts",
+    tables: ["project_completion_toast_claims", "project_completion_attention_pending"],
+  },
   runner: {
     // 36: read the accepted report for an exact attempt even after notice coalescing.
     generation: 36,

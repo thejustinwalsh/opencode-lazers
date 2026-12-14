@@ -3,6 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { TaskRepository } from "../../storage.ts"
+import { installExtensions } from "../../storage/installation/contract.ts"
+import { RunnerStore } from "../../runner/store.ts"
+import { validProposal } from "../../../test/proposal.ts"
 import {
   installPrDelivery,
   PrDeliveryStore,
@@ -15,23 +18,21 @@ import {
 } from "../../runner/pr-delivery/auto-merge-attention.ts"
 import { Projects } from "../contract.ts"
 import { projectsOperations } from "../rpc.ts"
-import { notifyReviewAttention, reviewAttentionNotice } from "../review-attention.tsx"
-import type { ReviewAttentionCandidate } from "./candidates.ts"
 import {
-  completionCursorKey,
-  prepareCompletions,
-  queryReviewAttention,
-  type AutoMergeCompletionPage,
-  type CompletionAction,
-  type CompletionCursorRow,
-  type CompletionCursorStore,
-} from "./completions.ts"
+  notifyReviewAttention,
+  reviewAttentionNotice,
+  type ReviewAttentionAction as CompletionAction,
+} from "../review-attention.tsx"
+import type { ReviewAttentionCandidate } from "./candidates.ts"
+import { queryReviewAttention, type CompletionCursorRow } from "./completions.ts"
 import { createReviewAttentionPoller, type ReviewAttentionTimerDriver } from "./poller.ts"
+import { completionToastInstallation } from "./server.ts"
 
 const repositoryName = "github.com/acme/project"
 const pullRequestURL = "https://github.com/acme/project/pull/8"
 const projectDirectory = "/project"
 const actionID = "ledger-action"
+const owner = "closed-owning-architect"
 
 type Ledger = {
   repository: TaskRepository
@@ -49,7 +50,7 @@ type Ledger = {
  * fixture in `src/runner/pr-delivery/auto-merge-attention.test.ts`. The completion row is written
  * by the production confirm-on-observation path, so these tests consume the exact payload shape.
  */
-function ledgerFixture(): Ledger {
+function ledgerFixture(attentionInstalled = true): Ledger {
   const root = mkdtempSync(join(tmpdir(), "lazers-completions-"))
   const repository = new TaskRepository(join(root, "tasks.sqlite"), projectDirectory)
   const targetID = crypto.randomUUID()
@@ -71,6 +72,7 @@ function ledgerFixture(): Ledger {
     )
   })
   installPrDelivery(repository)
+  if (attentionInstalled) installExtensions(repository, [completionToastInstallation])
   repository.atomic((db) => {
     db.exec(`CREATE TABLE IF NOT EXISTS code_review_integration_targets(
         project_directory TEXT NOT NULL,target_id TEXT NOT NULL,project_id TEXT NOT NULL,
@@ -171,6 +173,41 @@ function ledgerFixture(): Ledger {
   }
 }
 
+function placeCompletionTask(f: Pick<Ledger, "repository" | "taskID" | "base">, architect = owner) {
+  const proposal = validProposal()
+  f.repository.insert({
+    schemaVersion: 1,
+    id: f.taskID,
+    revision: 1,
+    status: "submitted",
+    createdAt: new Date().toISOString(),
+    provenance: {
+      projectID: "project",
+      projectDirectory,
+      workspaceDirectory: projectDirectory,
+      sessionID: "original-submitter",
+      startingRevision: { kind: "git", commit: f.base },
+    },
+    proposal,
+  })
+  new RunnerStore(f.repository).submit(
+    {
+      requestID: `completion-plan:${f.taskID}`,
+      title: "Completion owner",
+      objective: "Land the confirmed merge",
+      draft: true,
+      baseCommit: f.base,
+      workspaceMode: "isolated",
+      nodes: [{ taskID: f.taskID, revision: 1 }],
+      dependencies: [],
+      integrationOrder: [f.taskID],
+      verification: proposal.verification,
+      acceptance: proposal.acceptance,
+    },
+    architect,
+  )
+}
+
 function mergedObservation(f: Ledger): PrDeliveryObservation {
   const mergeCommit = "f".repeat(40)
   return {
@@ -233,17 +270,12 @@ type Harness = {
  * with durable seen IDs and completion cursors held in plain arrays that survive a "restart"
  * (a fresh poller over the same arrays), exactly like the plugin's storage store.
  */
-function harness(f: Ledger): Harness {
+function harness(
+  f: Ledger,
+  deliver?: (action: CompletionAction, signal: AbortSignal) => Promise<void>,
+): Harness {
   let raised: string[] = []
   let cursorRows: CompletionCursorRow[] = []
-  const store: CompletionCursorStore = {
-    read: (key) => cursorRows.find((row) => row.key === key)?.sequence ?? 0,
-    write: (key, sequence) => {
-      const current = cursorRows.find((row) => row.key === key)
-      if (current && current.sequence >= sequence) return
-      cursorRows = [...cursorRows.filter((row) => row.key !== key), { key, sequence }]
-    },
-  }
   const operations = projectsOperations(f.repository, {
     sessionOf: async (id) => ({ id, agent: "architect", archived: false }),
     loaded: () => [projectDirectory],
@@ -259,23 +291,40 @@ function harness(f: Ledger): Harness {
     candidate,
     notified,
     createPoller: (timers) =>
-      createReviewAttentionPoller({
+      createReviewAttentionPoller<CompletionAction>({
         signal: new AbortController().signal,
         timers,
         readSeen: () => raised,
         rememberSeen: (ids) => {
           raised = [...ids]
         },
-        query: (cand) =>
+        usesSeen: (action) => action.kind !== "autoMergeCompleted",
+        query: (cand, signal) =>
           queryReviewAttention({
             candidate: cand,
             fetchReviewAttention: (input) =>
-              operations.reviewAttention(input.sessionID, input.completionCursor),
-            store,
-            isSeen: (id) => raised.includes(id),
+              operations.reviewAttention(
+                input.sessionID,
+                input.completionCursor,
+                input.completionSweep,
+              ),
+            readCursor: (key) => cursorRows.find((row) => row.key === key),
+            writeSweep: (key, _previous, sweep) => {
+              cursorRows = [
+                ...cursorRows.filter((row) => row.key !== key),
+                { key, sequence: 0, sweep },
+              ]
+            },
+            signal,
           }),
-        notify: async (action) => {
-          notified.push(action as CompletionAction)
+        notify: async (action, cand, signal) => {
+          if (deliver) await deliver(action, signal)
+          else if (action.kind === "autoMergeCompleted")
+            await operations.acknowledgeCompletionAttention(
+              { ...action, sessionID: cand.sessionID },
+              signal,
+            )
+          notified.push(action)
         },
       }),
     cursors: () => cursorRows,
@@ -332,66 +381,6 @@ function completionAction(id: string): CompletionAction {
   }
 }
 
-test("prepareCompletions advances the cursor only across the delivered prefix", () => {
-  const page = (items: Array<{ sequence: number; id: string }>): AutoMergeCompletionPage => ({
-    items: items.map((item) => ({ sequence: item.sequence, action: completionAction(item.id) })),
-    nextCursor: items.at(-1)?.sequence ?? null,
-  })
-  // Nothing seen: the cursor stays put and every completion is returned for delivery.
-  expect(
-    prepareCompletions(
-      page([
-        { sequence: 1, id: "a" },
-        { sequence: 2, id: "b" },
-      ]),
-      0,
-      () => false,
-    ),
-  ).toEqual({
-    cursor: 0,
-    actions: [completionAction("a"), completionAction("b")],
-  })
-  // A delivered prefix advances the cursor; the first undelivered completion stops it.
-  const seen = new Set(["a"])
-  const mixed = prepareCompletions(
-    page([
-      { sequence: 1, id: "a" },
-      { sequence: 2, id: "b" },
-    ]),
-    0,
-    (id) => seen.has(id),
-  )
-  expect(mixed.cursor).toBe(1)
-  expect(mixed.actions.map((action) => action.id)).toEqual(["b"])
-  // An undelivered first completion never lets the cursor pass it, even after a seen later one.
-  const blocked = prepareCompletions(
-    page([
-      { sequence: 1, id: "a" },
-      { sequence: 2, id: "b" },
-    ]),
-    0,
-    (id) => id === "b",
-  )
-  expect(blocked.cursor).toBe(0)
-  expect(blocked.actions.map((action) => action.id)).toEqual(["a"])
-  // An all-seen page advances the cursor to the page's next cursor.
-  const allSeen = prepareCompletions(page([{ sequence: 3, id: "a" }]), 2, () => true)
-  expect(allSeen.cursor).toBe(3)
-  expect(allSeen.actions).toEqual([])
-  // An all-seen page whose raw window ended in malformed rows skips past them.
-  const trailingMalformed = prepareCompletions(
-    { items: [{ sequence: 1, action: completionAction("a") }], nextCursor: 3 },
-    0,
-    () => true,
-  )
-  expect(trailingMalformed.cursor).toBe(3)
-  expect(trailingMalformed.actions).toEqual([])
-  // A window of only malformed rows never blocks the cursor.
-  const onlyMalformed = prepareCompletions({ items: [], nextCursor: 5 }, 0, () => false)
-  expect(onlyMalformed.cursor).toBe(5)
-  expect(onlyMalformed.actions).toEqual([])
-})
-
 // --- the completion notice --------------------------------------------------------------------
 
 test("a completion notice references the PR and describes the completed merge", () => {
@@ -402,33 +391,156 @@ test("a completion notice references the PR and describes the completed merge", 
   expect(notice.description).toContain("completed merge")
 })
 
-test("a completion is delivered through the persistent toast and attention surfaces", async () => {
-  const toasts: unknown[] = []
-  const notifications: unknown[] = []
-  await notifyReviewAttention(
-    {
-      toast: { show: (value: unknown) => toasts.push(value) } as never,
-      attention: {
-        notify: async (value: unknown) => {
-          notifications.push(value)
-          return { notification: true, sound: true }
-        },
-      } as never,
-    },
-    completionAction("auto-merge-completed:ledger-action:target-1:head"),
-    { server: "sidecar", sessionID: "session-1" },
-  )
-  expect(toasts).toHaveLength(1)
-  expect(notifications).toEqual([
-    {
-      id: "lazers-review-attention:auto-merge-completed:ledger-action:target-1:head",
-      title: "PR #8 merged automatically",
-      message:
-        "GitHub confirmed the automatic merge of PR #8. Open the task to inspect the completed merge.",
-      variant: "default",
-      session: { server: "sidecar", id: "session-1" },
-    },
-  ])
+function completionOperations(repository: TaskRepository) {
+  return projectsOperations(repository, {
+    loaded: () => [projectDirectory],
+    sessionOf: async (id) =>
+      [owner, "poller-a", "poller-b"].includes(id)
+        ? { id, agent: id === owner ? "architect" : "build", archived: false }
+        : null,
+  })
+}
+
+function completionInput(f: Ledger, sessionID: string) {
+  return {
+    id: `auto-merge-completed:${actionID}:${f.targetID}:${f.head}`,
+    projectDirectory,
+    taskID: f.taskID,
+    targetID: f.targetID,
+    sessionID,
+  }
+}
+
+test("two polling sessions notify the closed task owner and share one committed toast", async () => {
+  const f = ledgerFixture()
+  const operations = completionOperations(f.repository)
+  const notifications = new Map<string, unknown>()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let contenders = 0
+  const makeWindow = (sessionID: string) => {
+    const toasts: unknown[] = []
+    const input = completionInput(f, sessionID)
+    return {
+      toasts,
+      notify: () =>
+        notifyReviewAttention(
+          {
+            toast: {
+              show(value) {
+                toasts.push(value)
+                return { dismiss() {} }
+              },
+            },
+            attention: {
+              async notify(value) {
+                expect(value.session).toEqual({ server: "sidecar", id: owner })
+                const id = value.id!
+                if (!notifications.has(id)) notifications.set(id, value)
+                if (++contenders === 2) entered.resolve()
+                await release.promise
+                return { notification: false, sound: false }
+              },
+            },
+          },
+          { ...completionAction(input.id), ...input },
+          { server: "sidecar", sessionID },
+          {
+            resolveSession: () => operations.completionAttentionSession(input),
+            acknowledge: () => operations.acknowledgeCompletionAttention(input),
+            claimToast: () => operations.claimCompletionToast(input),
+          },
+        ),
+    }
+  }
+  try {
+    confirmLazersMerge(f)
+    const a = makeWindow("poller-a")
+    const b = makeWindow("poller-b")
+    const h = harness(f, a.notify)
+    const poller = h.createPoller(fakeTimers().driver)
+    poller.observe([h.candidate])
+    await settle()
+    poller.stop()
+    expect(h.raised()).toEqual([])
+    expect(h.cursors()).toEqual([])
+    expect(notifications.size).toBe(0)
+    placeCompletionTask(f)
+
+    const inFlight = Promise.all([a.notify(), b.notify()])
+    await Promise.race([entered.promise, inFlight])
+    release.resolve()
+    await inFlight
+    expect([...a.toasts, ...b.toasts]).toEqual([
+      expect.objectContaining({ title: "PR #8 merged automatically", persistent: true }),
+    ])
+    expect([...notifications.values()]).toEqual([
+      {
+        id: `lazers-review-attention:${completionInput(f, "poller-a").id}`,
+        title: "PR #8 merged automatically",
+        message:
+          "GitHub confirmed the automatic merge of PR #8. Open the task to inspect the completed merge.",
+        variant: "default",
+        session: { server: "sidecar", id: owner },
+      },
+    ])
+  } finally {
+    release.resolve()
+    f.cleanup()
+  }
+})
+
+test("a failed commit grants no toast; reopen can claim once per real completion", async () => {
+  const f = ledgerFixture()
+  const input = completionInput(f, "poller-a")
+  try {
+    confirmLazersMerge(f)
+    f.repository.atomic((db) =>
+      db.exec(`
+        CREATE TABLE test_parent (id INTEGER PRIMARY KEY);
+        CREATE TABLE test_child (
+          id INTEGER REFERENCES test_parent(id) DEFERRABLE INITIALLY DEFERRED
+        );
+        CREATE TRIGGER fail_toast_commit AFTER INSERT ON project_completion_toast_claims
+        BEGIN INSERT INTO test_child VALUES(1); END;
+      `),
+    )
+    await expect(completionOperations(f.repository).claimCompletionToast(input)).rejects.toThrow(
+      "FOREIGN KEY constraint failed",
+    )
+    f.repository.close()
+    f.repository.atomic((db) => db.exec("DROP TRIGGER fail_toast_commit"))
+    const operations = completionOperations(f.repository)
+    expect(await operations.claimCompletionToast({ ...input, taskID: "other-task" })).toBe(false)
+    expect(await operations.claimCompletionToast({ ...input, projectDirectory: "/other" })).toBe(
+      false,
+    )
+    expect(await operations.claimCompletionToast({ ...input, sessionID: "foreign" })).toBe(false)
+    expect(await operations.claimCompletionToast(input)).toBe(true)
+    f.repository.close()
+    expect(await completionOperations(f.repository).claimCompletionToast(input)).toBe(false)
+
+    const distinct = { ...input, id: "different-completion" }
+    expect(await operations.claimCompletionToast(distinct)).toBe(false)
+    f.repository.atomic((db) =>
+      db
+        .query(
+          "INSERT INTO runner_pr_auto_merge_completions(project_directory,action_id,action_json,created_at) VALUES(?,?,?,1)",
+        )
+        .run(
+          projectDirectory,
+          distinct.id,
+          JSON.stringify({
+            ...completionAction(distinct.id),
+            targetID: distinct.targetID,
+            taskID: distinct.taskID,
+          }),
+        ),
+    )
+    expect(await operations.claimCompletionToast(distinct)).toBe(true)
+  } finally {
+    f.cleanup()
+  }
 })
 
 // --- the acceptance flows, end to end over the real ledger ------------------------------------
@@ -624,33 +736,134 @@ test("restart-durability: a restart between submission and observation still con
     await settle()
     expect(completionsNotified(h)).toHaveLength(1)
     secondRestart.stop()
-    // The durable cursor advanced past the delivered completion.
-    expect(h.cursors()[0]?.key).toBe(completionCursorKey(h.candidate))
-    expect(h.cursors()[0]?.sequence).toBeGreaterThan(0)
+    expect(h.raised()).toEqual([])
   } finally {
     f.cleanup()
   }
 })
 
-test("a durable completion cursor is reused across restarts and never re-confirms a delivered merge", async () => {
-  const f = ledgerFixture()
+test("an archived owner cannot stall later pages; only pending attention recovers after reopen", async () => {
+  const f = ledgerFixture(false)
+  const liveOwner = "live-owning-architect"
+  const live = { ...f, taskID: crypto.randomUUID(), targetID: crypto.randomUUID() }
+  const firstID = completionInput(f, "poller-a").id
+  const attempts: string[] = []
+  const acknowledgements: string[] = []
+  const toasts: string[] = []
+  const ordinary = { ...completionAction("live-review"), kind: "humanReviewReady" as const }
+  let archived = true
+  let fail = true
+  let stopOnRetry: (() => void) | undefined
+  const operations = projectsOperations(f.repository, {
+    loaded: () => [projectDirectory],
+    sessionOf: async (id) => ({ id, agent: "architect", archived: id === owner && archived }),
+  })
+  const deliver = (action: CompletionAction, signal: AbortSignal) => {
+    const input = { ...action, sessionID: "poller-a" }
+    return notifyReviewAttention(
+      {
+        toast: {
+          show() {
+            toasts.push(action.id)
+            return { dismiss() {} }
+          },
+        },
+        attention: {
+          async notify(value) {
+            attempts.push(action.id)
+            if (action.kind === "autoMergeCompleted")
+              expect(value.session?.id).toBe(action.id === firstID ? owner : liveOwner)
+            if (action.id === "completion-2" && fail) {
+              fail = false
+              throw new Error("attention did not settle")
+            }
+            if (action.id === "completion-2") stopOnRetry?.()
+            return { notification: false, sound: false }
+          },
+        },
+      },
+      action,
+      { server: "local", sessionID: input.sessionID },
+      {
+        signal,
+        resolveSession: () => operations.completionAttentionSession(input),
+        acknowledge: () => {
+          acknowledgements.push(action.id)
+          return operations.acknowledgeCompletionAttention(input, signal)
+        },
+        claimToast: () => operations.claimCompletionToast(input),
+      },
+    )
+  }
   try {
     confirmLazersMerge(f)
-    const h = harness(f)
-    // First session delivers the completion.
-    const first = h.createPoller(fakeTimers().driver)
+    // A pre-existing completion must enter the pending projection when the module installs.
+    installExtensions(f.repository, [completionToastInstallation])
+    placeCompletionTask(f)
+    placeCompletionTask(live, liveOwner)
+    f.repository.atomic((db) => {
+      db.query("INSERT INTO code_review_integration_target_tasks VALUES(?,?,?,0)").run(
+        projectDirectory,
+        live.targetID,
+        live.taskID,
+      )
+      db.query(
+        "INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json) VALUES(?,?,?,?)",
+      ).run(ordinary.id, projectDirectory, f.targetID, JSON.stringify(ordinary))
+      const insert = db.query(`INSERT INTO runner_pr_auto_merge_completions(
+        project_directory,action_id,action_json,created_at) VALUES(?,?,?,1)`)
+      for (let row = 2; row <= 101; row++) {
+        const id = `completion-${row}`
+        insert.run(
+          projectDirectory,
+          id,
+          JSON.stringify({
+            ...completionAction(id),
+            taskID: live.taskID,
+            targetID: live.targetID,
+          }),
+        )
+      }
+    })
+    const h = harness(f, deliver)
+    const timers = fakeTimers()
+    const first = h.createPoller(timers.driver)
     first.observe([h.candidate])
     await settle()
-    first.stop()
-    expect(completionsNotified(h)).toHaveLength(1)
-    const deliveredCursor = h.cursors()[0]?.sequence ?? 0
-    // A restart re-polls: the completion is already seen, so the cursor only advances and nothing re-confirms.
-    const restarted = h.createPoller(fakeTimers().driver)
-    restarted.observe([h.candidate])
+    expect(h.cursors()[0]?.sweep).toEqual({ after: 100, through: 101 })
+    expect(acknowledgements).toHaveLength(98)
+    expect(attempts).toContain(ordinary.id)
+    expect(attempts).not.toContain(firstID)
+    expect(attempts).not.toContain("completion-101")
+    await timers.fireNext()
+    expect(attempts.at(-1)).toBe("completion-101")
+    expect(acknowledgements.at(-1)).toBe("completion-101")
+    expect(toasts.at(-1)).toBe("completion-101")
+    stopOnRetry = first.stop
+    await timers.fireNext()
+    expect(attempts.at(-1)).toBe("completion-2")
+    expect(acknowledgements).not.toContain("completion-2")
+    expect(toasts).not.toContain("completion-2")
+
+    f.repository.close()
+    installExtensions(f.repository, [completionToastInstallation])
+    archived = false
+    stopOnRetry = undefined
+    // Use a new renderer store too: only the server knows which notices were acknowledged.
+    const reopened = harness(f, deliver)
+    const reopenedTimers = fakeTimers()
+    const restarted = reopened.createPoller(reopenedTimers.driver)
+    restarted.observe([reopened.candidate])
     await settle()
+    expect(completionsNotified(reopened).map((action) => action.id)).toEqual([
+      firstID,
+      "completion-2",
+    ])
+    expect(acknowledgements.slice(99)).toEqual([firstID, "completion-2"])
+    await reopenedTimers.fireNext()
     restarted.stop()
-    expect(completionsNotified(h)).toHaveLength(1)
-    expect(h.cursors()[0]?.sequence).toBeGreaterThanOrEqual(deliveredCursor)
+    expect(acknowledgements).toHaveLength(101)
+    expect(toasts.filter((id) => id !== ordinary.id)).toEqual(acknowledgements)
   } finally {
     f.cleanup()
   }
