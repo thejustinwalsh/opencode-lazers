@@ -157,7 +157,11 @@ import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts
 import { cleanRestackWorkspace, verifyRestackedChild } from "./pr-delivery/restack.ts"
 import { PrDeliveryService, type PrDeliveryHost } from "./pr-delivery/service.ts"
 import { completePrCheck, PrCheckDecision, remindPrCheck } from "./pr-delivery/check-decision.ts"
-import { deliverReviewAction, taskBinding } from "./pr-delivery/review-action-delivery.ts"
+import {
+  deliverReviewAction,
+  expediteFeedbackFollowUp,
+  taskBinding,
+} from "./pr-delivery/review-action-delivery.ts"
 import type { ReplanTaskPRInput } from "./pr-delivery/replan.ts"
 
 // Recheck external/native facts periodically, but don't repeat full safety
@@ -978,7 +982,8 @@ export class TaskRuntime {
       return (
         (await this.integrationReviews.checkIdleSubmission(sessionID)) ||
         (!this.stopped && this.prDelivery
-          ? await remindPrCheck(this, sessionID, this.prDelivery.signal)
+          ? (await remindPrCheck(this, sessionID, this.prDelivery.signal)) ||
+            (await expediteFeedbackFollowUp(this, sessionID, this.now, this.prDelivery.signal))
           : false)
       )
     if (!JSON.parse(bound.policy).inlineChecks || bound.state !== "running") return

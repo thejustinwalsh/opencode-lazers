@@ -4,7 +4,8 @@ import { readTaskPrDeliveryIn } from "../../code-review/integrations/task-delive
 import { nextDuty } from "../task-handoff-view.ts"
 import { PROJECT_RECONCILIATION_INTERVAL_MS } from "../scheduler-coordinator.ts"
 import { RunnerStore } from "../store.ts"
-import { deliverReviewAction } from "./review-action-delivery.ts"
+import { deliverReviewAction, reviewActionInputPrefix } from "./review-action-delivery.ts"
+import { TaskRuntime } from "../runtime.ts"
 import { feedbackResponses, type FeedbackResponses } from "./feedback-responses.ts"
 import { projectsOperations } from "../../projects/rpc.ts"
 import { registerProject } from "../../project-key.ts"
@@ -578,6 +579,35 @@ test("PR Watch survives restart, revisits unresolved feedback, and closes after 
     remote.review!.threads[0]!.resolved = true
     await tick(now + 90_000)
     expect(delivered.at(-1)?.id).toBe(delivered[2]!.id)
+    const idleAction = delivered[2]!
+    const idleTurn = {
+      state: "completed",
+      inputID: reviewActionInputPrefix + idleAction.id,
+    } as const
+    const ownerSession = f.sessions.get("owner")!
+    const otherSession = f.sessions.get("other-architect")!
+    ownerSession.turn = idleTurn
+    otherSession.turn = idleTurn
+    const idleRuntime = new TaskRuntime(new RunnerStore(repository), f.host, "project", undefined, {
+      prDeliveryHost: host,
+      now: () => now,
+    })
+    try {
+      expect(await idleRuntime.checkIdleSubmission(otherSession.id)).toBe(false)
+      ownerSession.pendingForms = 1
+      expect(await idleRuntime.checkIdleSubmission(ownerSession.id)).toBe(false)
+      ownerSession.pendingForms = 0
+      expect(await idleRuntime.checkIdleSubmission(ownerSession.id)).toBe(true)
+      expect(await idleRuntime.checkIdleSubmission(ownerSession.id)).toBe(false)
+      await tick()
+      expect(followUps).toHaveLength(2)
+      expect(followUps.at(-1)).toMatchObject({ id: idleAction.id, followUp: true })
+      expect(await idleRuntime.checkIdleSubmission(ownerSession.id)).toBe(false)
+    } finally {
+      await idleRuntime.stop()
+    }
+    ownerSession.turn = undefined
+    otherSession.turn = undefined
     acknowledgePrFeedback(
       repository,
       targetID,
