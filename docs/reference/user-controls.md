@@ -4,6 +4,8 @@
 
 Select **Architect** from OpenCode Desktop's agent list. Describe the feature or change you want. Architect plans the work and requests runtime dispatch when the plan has enough detail.
 
+After a task is accepted, its row reads **Accepted** and **Progress** stays at **Review** while the bound Architect reviews the result and decides the next action. The runtime wakes that Architect session with the accepted result; choose **Open Architect** in the task's actions to open the session.
+
 OpenCode permissions still control native tools and file access. Answer any permission prompt that OpenCode shows.
 
 ## Tasks
@@ -53,6 +55,8 @@ To get a fresh Architect on every run, ask in the project chat, “Every weekday
 ## Details pane
 
 Tasks, Trajectory, Agents and Radar show the selected item in a pane at the bottom of the panel: it starts collapsed to one header line with the item and its actions. Choosing an item, the chevron, a double-click on that line, or dragging its top edge opens it at the height you last expanded it to; the header stays pinned while only the body scrolls.
+
+The selected task's details follow it live as its attempts, checks, and worker sessions change. Tasks remembers each session's view for each project and restores it when you return; use **Project tasks** to reach a task from any session, or open a task link to go straight to its details.
 
 ## Loading and connection
 
