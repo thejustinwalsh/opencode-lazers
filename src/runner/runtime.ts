@@ -114,7 +114,7 @@ import {
   planWorkspaceDirectory,
   physicalWorkspaceKey,
 } from "./plan-workspace/binding.ts"
-import { artifactUnchanged, gitAsync } from "./artifacts.ts"
+import { artifactUnchanged, combineArtifacts, gitAsync } from "./artifacts.ts"
 
 import type { PlanRow, PlanSubmitCommit } from "./store.ts"
 import { RunnerStore } from "./store.ts"
@@ -152,12 +152,18 @@ import type { RetainedDependencyInstaller } from "./retained-verification/isolat
 import { RuntimeOperations } from "./runtime-operations.ts"
 import { PublicationService, type PublicationHost } from "./publication/service.ts"
 import { installPublication } from "./publication/store.ts"
+import { settleTaskDeliveredPlan } from "./integration/record.ts"
 import { observePullRequest } from "./stack-watch/host.ts"
 import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts"
 import { cleanRestackWorkspace, verifyRestackedChild } from "./pr-delivery/restack.ts"
 import { PrDeliveryService, type PrDeliveryHost } from "./pr-delivery/service.ts"
+import { wakeReviewActionsAfterForm } from "./pr-delivery/review-watch.ts"
 import { completePrCheck, PrCheckDecision, remindPrCheck } from "./pr-delivery/check-decision.ts"
-import { deliverReviewAction, taskBinding } from "./pr-delivery/review-action-delivery.ts"
+import {
+  deliverReviewAction,
+  expediteFeedbackFollowUp,
+  taskBinding,
+} from "./pr-delivery/review-action-delivery.ts"
 import type { ReplanTaskPRInput } from "./pr-delivery/replan.ts"
 
 // Recheck external/native facts periodically, but don't repeat full safety
@@ -432,6 +438,37 @@ export class TaskRuntime {
         }),
         now: this.now,
         wake: (at) => this.wakeScheduler?.(Math.max(0, at - this.now())),
+        onRefreshRequired: async (row, error) => {
+          const binding = taskBinding(this, row.taskID, row.targetID)
+          if (!binding || binding.cancelled) return
+          const candidate = await combineArtifacts(row.projectDirectory, row.reviewedCommit, [
+            error.baseHead,
+          ]).catch(() => undefined)
+          const current = this.publication?.store.read(row.projectDirectory, row.targetID)
+          const authority = taskBinding(this, row.taskID, row.targetID)
+          if (
+            current?.reviewedCommit !== row.reviewedCommit ||
+            current.reason !== error.message ||
+            !authority ||
+            authority.cancelled ||
+            authority.planID !== binding.planID
+          )
+            return
+          this.journal.outcome(
+            binding.planID,
+            {
+              status: "publication-refresh",
+              taskID: row.taskID,
+              targetBranch: row.headBranch,
+              reviewedCommit: row.reviewedCommit,
+              baseBranch: row.baseBranch,
+              baseHead: error.baseHead,
+              ...(candidate ? { candidate } : {}),
+            },
+            true,
+          )
+          this.wakeScheduler?.()
+        },
         onPublished: async (row, result, context) => {
           await this.stackWatch?.enrollPublished(row, result, context)
         },
@@ -455,6 +492,7 @@ export class TaskRuntime {
       ...this.planWorkspaceCoreDependencies(),
     }
     this.journal = new RuntimeJournal(this.core, {
+      wakeScheduler: this.wakeScheduler,
       workerObservationCurrent: (...args) =>
         this.workerObservation.workerObservationCurrent(...args),
       startupRecoveryAuthorization: (...args) =>
@@ -494,6 +532,8 @@ export class TaskRuntime {
       retainedDependencyInstaller: this.retainedDependencyInstaller,
     })
     this.effectReconciliation = new EffectReconciliation(this.core, {
+      wakeScheduler: this.wakeScheduler,
+      preparationAllowed: (attempt) => this.dispatchModule.preparationAllowed(attempt),
       supersedeEffect: (...args) => this.journal.supersedeEffect(...args),
       uncertain: (...args) => this.journal.uncertain(...args),
       hold: (...args) => this.journal.hold(...args),
@@ -975,7 +1015,8 @@ export class TaskRuntime {
       return (
         (await this.integrationReviews.checkIdleSubmission(sessionID)) ||
         (!this.stopped && this.prDelivery
-          ? await remindPrCheck(this, sessionID, this.prDelivery.signal)
+          ? (await remindPrCheck(this, sessionID, this.prDelivery.signal)) ||
+            (await expediteFeedbackFollowUp(this, sessionID, this.now, this.prDelivery.signal))
           : false)
       )
     if (!JSON.parse(bound.policy).inlineChecks || bound.state !== "running") return
@@ -1852,6 +1893,15 @@ export class TaskRuntime {
   observeArchitectSourceEvent(
     ...args: Parameters<ArchitectSources["observeArchitectSourceEvent"]>
   ) {
+    const [sessionID, type] = args
+    if (
+      !this.stopped &&
+      this.prDelivery &&
+      sessionID &&
+      (type === "form.replied" || type === "form.cancelled") &&
+      wakeReviewActionsAfterForm(this.store.repository, sessionID, this.now())
+    )
+      this.wakeScheduler?.()
     return this.sources.observeArchitectSourceEvent(...args)
   }
 
@@ -2101,6 +2151,13 @@ export class TaskRuntime {
       await sectionAsync("tick:settleStaleAttempts", () =>
         this.attemptAdvance.settleStaleAttempts(fence),
       )
+      // Accepted plans are outside regular execution. Settle separately landed plans
+      // before sending a closeout reminder or stepping any dependent plan.
+      if (this.prDelivery)
+        for (const { id } of this.store.runnablePlans(new Set(), ["accepted"]))
+          await this.reconcilePlan(id, fence, "step", async () => {
+            settleTaskDeliveredPlan(this.store, id, this.owner, fence)
+          })
       for (const planID of section("tick:closeoutReviewPlanIDs", () =>
         this.store.closeoutReviewPlanIDs(),
       )) {

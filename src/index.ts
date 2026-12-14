@@ -585,6 +585,7 @@ export default Plugin.define({
               () => core.wake(),
               core.host.messages,
               (sessionID) => guidanceLedger.clearSession(sessionID),
+              (event) => core.questionAttention.observe(event),
             ),
           ),
         ),

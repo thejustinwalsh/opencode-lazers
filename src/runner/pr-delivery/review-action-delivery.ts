@@ -3,7 +3,9 @@ import type { PrReviewAction, PrReviewActionLease } from "./review-watch.ts"
 import { nativeSessionHasActivity, type RunnerHost, type HostSession } from "../host.ts"
 import type { RunnerStore } from "../store.ts"
 
-export type ReviewActionDeliveryResult = "delivered" | "retry"
+export const reviewActionInputPrefix = "msg_lazers_review_"
+
+export type ReviewActionDeliveryResult = "delivered" | "retry" | { waitingForInput: string }
 
 export type ReviewActionDeliveryRuntime = {
   directory: string
@@ -24,6 +26,65 @@ export function taskBinding(
   return runtime.store.read((db) => landingBindingIn(db, runtime.directory, targetID, taskID))
 }
 
+/** Move the existing follow-up forward when the Architect ends the original feedback turn. */
+export async function expediteFeedbackFollowUp(
+  runtime: Pick<ReviewActionDeliveryRuntime, "directory" | "projectID" | "store" | "host">,
+  sessionID: string,
+  now: () => number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const { directory, store } = runtime
+  if (signal.aborted || store.architectContactPaused()) return false
+  const pending = `project_directory=? AND disposition IS NULL AND due_at>?
+    AND json_extract(action_json,'$.kind')='feedback'
+    AND json_extract(action_json,'$.followUp')=1`
+  if (
+    !store.read((db) =>
+      db
+        .query(`SELECT 1 FROM runner_pr_review_actions WHERE ${pending} LIMIT 1`)
+        .get(directory, now()),
+    )
+  )
+    return false
+  const session = await runtime.host.session(sessionID, { messages: true })
+  const inputID = session?.turn?.inputID
+  if (
+    signal.aborted ||
+    store.architectContactPaused() ||
+    !session ||
+    session.archived ||
+    session.projectID !== runtime.projectID ||
+    session.agent !== "architect" ||
+    session.turn?.state !== "completed" ||
+    nativeSessionHasActivity(session) ||
+    !inputID?.startsWith(reviewActionInputPrefix)
+  )
+    return false
+  const actionID = inputID.slice(reviewActionInputPrefix.length)
+  return store.atomic((db) => {
+    const at = now()
+    const action = db
+      .query<{ target_id: string; task_id: string }, [string, string, number]>(
+        `SELECT target_id,json_extract(action_json,'$.taskID') AS task_id
+       FROM runner_pr_review_actions WHERE id=? AND ${pending}`,
+      )
+      .get(actionID, directory, at)
+    if (!action) return false
+    const binding = landingBindingIn(db, directory, action.target_id, action.task_id)
+    if (
+      !binding ||
+      binding.cancelled ||
+      binding.sessionID !== sessionID ||
+      store.effectiveDispatchPause(binding.planID)
+    )
+      return false
+    return (
+      db.query("UPDATE runner_pr_review_actions SET due_at=? WHERE id=?").run(at, actionID)
+        .changes > 0
+    )
+  })
+}
+
 function notificationText(action: PrReviewAction): string {
   const target = `PR #${action.pullRequestNumber}`
   const prefix =
@@ -41,6 +102,7 @@ function notificationText(action: PrReviewAction): string {
       `LAZERS ${prefix}: ${target} (${action.pullRequestURL}) at ${action.head}`,
       `Action ${action.id}, task ${action.taskID}`,
       action.brief,
+      "Resolve in-scope feedback under the existing delivery authorization. Use OpenCode’s question tool if a material product decision or access is missing.",
       "Check for later replies. Answer each listed item on GitHub, replying inline in its original thread. Record its fix or pass and reply permalink with lz-stack acknowledge-feedback.",
     ].join("\n")
   }
@@ -93,6 +155,7 @@ export async function deliverReviewAction(
   signal.throwIfAborted()
   if (!session || !runtime.validArchitect(session)) return "retry"
   const resume = requiresWake(action)
+  if (resume && session.pendingForms) return { waitingForInput: session.id }
   if (resume && (nativeSessionHasActivity(session) || session.turn?.state === "pending"))
     return "retry"
   if (!canSubmit(runtime, action, binding, resume)) return "retry"
@@ -102,7 +165,7 @@ export async function deliverReviewAction(
     await runtime.host.notify(
       {
         sessionID: session.id,
-        id: `msg_lazers_review_${action.id}`,
+        id: `${reviewActionInputPrefix}${action.id}${action.followUp ? "_followup" : ""}`,
         text: notificationText(action),
         resume,
       },

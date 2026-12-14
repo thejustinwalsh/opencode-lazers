@@ -7,7 +7,7 @@ import { nativeSessionHasActivity } from "../host.ts"
 import type { TaskRuntime } from "../runtime.ts"
 import type { observePullRequest } from "../stack-watch/host.ts"
 import { taskStartPlanInput } from "../task-start.ts"
-import { taskBinding } from "./review-action-delivery.ts"
+import { reviewActionInputPrefix, taskBinding } from "./review-action-delivery.ts"
 import type { PrReviewAction } from "./review-watch.ts"
 import { PrDeliveryStore } from "./store.ts"
 
@@ -224,10 +224,9 @@ export async function remindPrCheck(runtime: Runtime, sessionID: string, signal?
     nativeSessionHasActivity(session)
   )
     return false
-  const prefix = "msg_lazers_review_"
   const inputID = session.turn.inputID
-  if (!inputID?.startsWith(prefix)) return false
-  const actionID = inputID.slice(prefix.length)
+  if (!inputID?.startsWith(reviewActionInputPrefix)) return false
+  const actionID = inputID.slice(reviewActionInputPrefix.length)
   const row = pendingReminder(runtime, sessionID, actionID)
   if (!row) return false
   const a: PrReviewAction = JSON.parse(row.action_json)

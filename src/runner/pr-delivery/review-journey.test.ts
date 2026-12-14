@@ -2,8 +2,10 @@ import { expect, test } from "bun:test"
 import { fixture, useRuntimeFixtureCleanup } from "../runtime.fixture.ts"
 import { readTaskPrDeliveryIn } from "../../code-review/integrations/task-delivery.ts"
 import { nextDuty } from "../task-handoff-view.ts"
+import { PROJECT_RECONCILIATION_INTERVAL_MS } from "../scheduler-coordinator.ts"
 import { RunnerStore } from "../store.ts"
-import { deliverReviewAction } from "./review-action-delivery.ts"
+import { deliverReviewAction, reviewActionInputPrefix } from "./review-action-delivery.ts"
+import { TaskRuntime } from "../runtime.ts"
 import { feedbackResponses, type FeedbackResponses } from "./feedback-responses.ts"
 import { projectsOperations } from "../../projects/rpc.ts"
 import { registerProject } from "../../project-key.ts"
@@ -13,7 +15,12 @@ import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations
 import { enrollPullRequest } from "./review-enrollment.ts"
 import { installPublication, PublicationStore } from "../publication/store.ts"
 import { PrDeliveryService } from "./service.ts"
-import { acknowledgePrFeedback, readReviewWatchIn, type PrReviewAction } from "./review-watch.ts"
+import {
+  acknowledgePrFeedback,
+  readReviewWatchIn,
+  wakeReviewActionsAfterForm,
+  type PrReviewAction,
+} from "./review-watch.ts"
 import { installPrDelivery } from "./store.ts"
 import type { PrDeliveryHost } from "./host.ts"
 import type { CommentBatch, CommentScores } from "./comment-triage.ts"
@@ -22,7 +29,7 @@ import { factsFor, head, observation, review } from "./review.fixture.ts"
 
 useRuntimeFixtureCleanup()
 
-test("PR Watch survives restart, delivers each current action once, and closes after merge", async () => {
+test("PR Watch survives restart, revisits unresolved feedback, and closes after merge", async () => {
   const f = fixture()
   const directory = f.root,
     database = f.repository.path
@@ -51,6 +58,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
   remote.draft = true
   const promotions: string[] = []
   const delivered: PrReviewAction[] = []
+  const followUps: PrReviewAction[] = []
   const wakes: number[] = []
   const retries: string[] = []
   let interruptNextJudgment = false
@@ -157,7 +165,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
           signal,
           lease,
         )
-        if (result === "delivered") delivered.push(action)
+        if (result === "delivered") (action.followUp ? followUps : delivered).push(action)
         return result
       },
     })
@@ -411,6 +419,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     expect(delivered).toHaveLength(1)
     expect(delivered[0]?.kind).toBe("feedback")
     const firstAction = delivered[0]!
+    const followUpAt = now + PROJECT_RECONCILIATION_INTERVAL_MS
     expect(firstAction.brief).toContain("Finding: retry an interrupted judgment.")
     expect(firstAction.brief).toContain(prURL + "#pullrequestreview-1")
     expect(firstAction.brief).toContain(prURL + "#discussion_r10")
@@ -438,7 +447,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     repository = new TaskRepository(database, directory)
     installPrDelivery(repository)
     service = start(repository)
-    await tick(service.store.read(directory, targetID)!.nextWakeAt!)
+    await tick(Math.max(now, service.store.read(directory, targetID)!.nextWakeAt!))
     expect(delivered).toHaveLength(1)
     const refreshed = repository.read((db) =>
       db
@@ -448,6 +457,30 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         .get(firstAction.id),
     )
     expect(refreshed?.brief).toBe(firstAction.brief)
+    expect(now).toBeLessThan(followUpAt)
+    expect(followUps).toEqual([])
+    const attemptCount = () =>
+      repository.read(
+        (db) =>
+          db
+            .query<{ attempts: number }, [string]>(
+              "SELECT attempts FROM runner_pr_review_actions WHERE id=?",
+            )
+            .get(firstAction.id)?.attempts,
+      )
+    const previousAttempts = attemptCount()
+    f.sessions.get("owner")!.pendingForms = 1
+    await tick(followUpAt)
+    await tick(now + 60_000)
+    expect(attemptCount()).toBe(previousAttempts)
+    expect(followUps).toEqual([])
+    expect(wakeReviewActionsAfterForm(repository, "other-architect", now)).toBe(false)
+    f.sessions.get("owner")!.pendingForms = 0
+    expect(wakeReviewActionsAfterForm(repository, "owner", now)).toBe(true)
+    await tick()
+    expect(followUps).toEqual([expect.objectContaining({ id: firstAction.id, followUp: true })])
+    await tick(now + PROJECT_RECONCILIATION_INTERVAL_MS)
+    expect(followUps).toHaveLength(1)
     const answers = [
       reply("review/1", "pass", "The summary describes the existing behavior."),
       reply("comment/90", "fix", "The parser now accepts that input."),
@@ -565,6 +598,35 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     remote.review!.threads[0]!.resolved = true
     await tick(now + 90_000)
     expect(delivered.at(-1)?.id).toBe(delivered[2]!.id)
+    const idleAction = delivered[2]!
+    const idleTurn = {
+      state: "completed",
+      inputID: reviewActionInputPrefix + idleAction.id,
+    } as const
+    const ownerSession = f.sessions.get("owner")!
+    const otherSession = f.sessions.get("other-architect")!
+    ownerSession.turn = idleTurn
+    otherSession.turn = idleTurn
+    const idleRuntime = new TaskRuntime(new RunnerStore(repository), f.host, "project", undefined, {
+      prDeliveryHost: host,
+      now: () => now,
+    })
+    try {
+      expect(await idleRuntime.checkIdleSubmission(otherSession.id)).toBe(false)
+      ownerSession.pendingForms = 1
+      expect(await idleRuntime.checkIdleSubmission(ownerSession.id)).toBe(false)
+      ownerSession.pendingForms = 0
+      expect(await idleRuntime.checkIdleSubmission(ownerSession.id)).toBe(true)
+      expect(await idleRuntime.checkIdleSubmission(ownerSession.id)).toBe(false)
+      await tick()
+      expect(followUps).toHaveLength(2)
+      expect(followUps.at(-1)).toMatchObject({ id: idleAction.id, followUp: true })
+      expect(await idleRuntime.checkIdleSubmission(ownerSession.id)).toBe(false)
+    } finally {
+      await idleRuntime.stop()
+    }
+    ownerSession.turn = undefined
+    otherSession.turn = undefined
     acknowledgePrFeedback(
       repository,
       targetID,
@@ -575,6 +637,11 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       ]),
       now,
     )
+    expect(
+      repository.read((db) =>
+        db.query("SELECT due_at FROM runner_pr_review_actions WHERE id=?").get(delivered[2]!.id),
+      ),
+    ).toEqual({ due_at: null })
 
     remote = observation(
       reviewed,

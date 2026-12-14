@@ -47,10 +47,12 @@ function fakeHost(
     remoteAdvanced?: boolean
     branchAncestor?: boolean
     baseHead?: string
+    missingBase?: boolean
   } = {},
 ) {
   const calls: string[][] = []
   let remoteHead = options.remoteHead
+  let missingBase = options.missingBase
   let list = options.list ?? []
   const command: HostCommand = async (_directory, executable, args) => {
     calls.push([executable, ...args])
@@ -65,7 +67,16 @@ function fakeHost(
           : (options.fetchURL ?? "https://github.com/acme/widget.git"),
         stderr: "",
       }
-    if (executable === "git" && args[0] === "cat-file") return { code: 0, stdout: "", stderr: "" }
+    if (executable === "git" && args[0] === "cat-file")
+      return {
+        code: missingBase && args[2] === `${options.baseHead}^{commit}` ? 1 : 0,
+        stdout: "",
+        stderr: "",
+      }
+    if (executable === "git" && args[0] === "fetch") {
+      missingBase = false
+      return { code: 0, stdout: "", stderr: "" }
+    }
     if (executable === "git" && args[0] === "merge-base") {
       if (args[3] === remoteHead && options.remoteAdvanced === false)
         return { code: 1, stdout: "", stderr: "" }
@@ -261,11 +272,50 @@ test("holds a closed or merged pull request instead of creating another", async 
   ).toBe(false)
 })
 
-test("holds a reviewed commit when the target base is no longer contained", async () => {
-  const fake = fakeHost({ ancestor: false })
-  await expect(publishReviewedCommit(input, fake.command)).rejects.toThrow(
-    "Refresh the target base",
+test("recovers a merged descendant PR after its publication branch was removed", async () => {
+  const merged = "d".repeat(40)
+  const head = "e".repeat(40)
+  const pr = pullRequest({ state: "MERGED", headRefOid: head, mergeCommit: { oid: merged } })
+  const recovered = fakeHost({ list: [pr] })
+  expect(await publishReviewedCommit(input, recovered.command)).toMatchObject({
+    remoteHead: head,
+    pushAcknowledged: false,
+    pullRequest: { number: 12, state: "MERGED" },
+  })
+  expect(recovered.calls).toContainEqual([
+    "git",
+    "merge-base",
+    "--is-ancestor",
+    merged,
+    "c".repeat(40),
+  ])
+  expect(recovered.calls).toContainEqual(["git", "merge-base", "--is-ancestor", commit, head])
+  expect(recovered.calls).toContainEqual(["git", "merge-base", "--is-ancestor", commit, merged])
+  const unrelated = fakeHost({ list: [pr], ancestor: false })
+  await expect(publishReviewedCommit(input, unrelated.command)).rejects.toThrow(
+    "must be dispositioned",
   )
+  for (const host of [recovered, unrelated]) {
+    expect(host.calls.some(([tool, command]) => tool === "git" && command === "push")).toBe(false)
+    expect(host.calls.some(([, , action]) => action === "create")).toBe(false)
+  }
+})
+
+test("holds a reviewed commit when the target base is no longer contained", async () => {
+  const baseHead = "c".repeat(40)
+  const fake = fakeHost({ ancestor: false, missingBase: true, baseHead })
+  await expect(publishReviewedCommit(input, fake.command)).rejects.toThrow(
+    `Current main: ${baseHead}`,
+  )
+  expect(fake.calls).toContainEqual([
+    "git",
+    "fetch",
+    "--no-tags",
+    "--no-write-fetch-head",
+    "--",
+    "git@github.com:acme/widget.git",
+    "refs/heads/main",
+  ])
   expect(fake.calls.some((call) => call[0] === "git" && call[1] === "push")).toBe(false)
 })
 

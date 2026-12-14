@@ -26,6 +26,7 @@ import {
 } from "../integration-review/gate.ts"
 import {
   sameMergedDeliveryEvidence,
+  taskDeliveryLandingsIn,
   verifiedMergedPlanDeliveryIn,
   verifiedMergedTaskDeliveryIn,
   type MergedDeliveryEvidence,
@@ -673,6 +674,34 @@ function recordMergedPlanCloseout(input: IntegrationInput) {
   return { status: "cleanup-requested", version: store.plan(plan.id)!.version }
 }
 
+/** Settle a plan using the Architect's recorded task closeouts. */
+export function settleTaskDeliveredPlan(
+  store: RunnerStore,
+  planID: string,
+  owner: string,
+  fence: number,
+) {
+  const project = store.repository.projectDirectory
+  const readLandings = (db: Database) => taskDeliveryLandingsIn(db, project, planID)
+  if (!store.read(readLandings)) return
+  store.fencedAtomic(owner, fence, (db) => {
+    const taskDeliveries = readLandings(db)
+    if (!taskDeliveries) return
+    const updated = db
+      .query<{ artifact: string }, [string, string]>(
+        `UPDATE runner_plans SET state=lz_runner_transition('plan',state,'cleaning'),reason=NULL,version=version+1
+       WHERE id=? AND project_directory=? AND state='accepted' AND artifact IS NOT NULL RETURNING artifact`,
+      )
+      .get(planID, project)
+    if (!updated) return
+    store.record(planID, null, "INTEGRATION_RECORDED", {
+      artifact: updated.artifact,
+      reason: "All task landings were recorded against their verified merged PRs.",
+      taskDeliveries,
+    })
+  })
+}
+
 function recordPlanIntegration(input: IntegrationInput) {
   if (input.mergedDelivery) return recordMergedPlanCloseout(input)
   const { store, db, plan, command } = input
@@ -685,6 +714,15 @@ function recordPlanIntegration(input: IntegrationInput) {
       if (!review.auditorFinalCommit)
         throw new Error("Cannot publish an integration without its completed Auditor review")
       enqueueTargetPublication(input, target, review.auditorFinalCommit)
+      // Publication has its own lifecycle. The verified remote landing authorizes plan cleanup.
+      db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(plan.id)
+      store.record(plan.id, null, "PLAN_PUBLICATION_REQUESTED", {
+        artifact: plan.artifact,
+        targetID: target.id,
+        branch: target.branch,
+        reviewedCommit: review.auditorFinalCommit,
+      })
+      return { status: "publication-requested", version: store.plan(plan.id)!.version }
     }
   }
   store.record(plan.id, null, "INTEGRATION_RECORDED", {

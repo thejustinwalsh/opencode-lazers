@@ -9,7 +9,7 @@ import type { HostSession } from "./host.ts"
 import { PlanInput } from "./schema.ts"
 import type { NodeRow } from "./store.ts"
 import { matchesReviewInputAlias, parseReviewInputAlias } from "./review-input.ts"
-import { startupFailureSettlementFromReceipt } from "./startup-recovery.ts"
+import { startupFailureSettlementFromReceipt, worktreeRetryOf } from "./startup-recovery.ts"
 import { verificationActivitiesForDatabase } from "./verification-activities.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { ContinuationPreparation } from "./continuation-preparation.ts"
@@ -648,6 +648,8 @@ export class CommandsRecovery {
         reason: "Uncertain effects require conclusive host/artifact evidence",
         version: plan.version,
       }
+    if (!reviewInput && this.requestDiskStartupReconcile(db, plan, unresolved, caller))
+      return { status: "reconciling", version: plan.version }
     // The Architect's request begins each uncertain effect again: the next step observes the host,
     // settles what it finds, runs what is absent, and holds again on anything it cannot decide.
     for (const effect of unresolved) {
@@ -712,5 +714,34 @@ export class CommandsRecovery {
           }
         : {}),
     }
+  }
+
+  private requestDiskStartupReconcile(
+    db: Database,
+    plan: PlanRow,
+    unresolved: readonly EffectRow[],
+    caller: string,
+  ) {
+    if (plan.state !== "blocked") return false
+    const effect = unresolved.find(
+      (effect) =>
+        effect.kind === "worktree" &&
+        effect.state === "uncertain" &&
+        plan.reason?.startsWith(`Recovery uncertain for worktree ${effect.id}: `),
+    )
+    if (!effect) return false
+    const retry = worktreeRetryOf(effect.receipt)
+    if (!retry) return false
+    // Keep disk recovery uncertain: only the scheduler can adjudicate the current
+    // checkout and writer state. A reserved slot is already due, not exhausted.
+    if (!retry.reserved)
+      db.query(
+        "UPDATE runner_effects SET receipt=json_set(receipt,'$.startupRetry',json(?)) WHERE id=?",
+      ).run(
+        JSON.stringify({ count: retry.dueAt === null ? 0 : retry.count, dueAt: this.core.now() }),
+        effect.id,
+      )
+    this.store.record(plan.id, null, "RECONCILE_REQUESTED", { caller, effectID: effect.id })
+    return true
   }
 }

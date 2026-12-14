@@ -34,6 +34,7 @@ import { attemptAgentProjection } from "../../trajectory/attempt-agent-projectio
 import { installRoleCompletions } from "../../runner/role-completion.ts"
 import { installPublication } from "../../runner/publication/store.ts"
 import { installStackWatchSchema } from "../../runner/stack-watch/store.ts"
+import { installQuestionAttentionSchema } from "../../runner/question-attention.ts"
 import { installPrDeliverySchema } from "../../runner/pr-delivery/store.ts"
 import {
   installExtensions,
@@ -213,6 +214,11 @@ export function requiredDatabaseSteps(info: InstallationInfo): readonly Installa
       name: "runner-pr-delivery",
       ...schemaModules["runner-pr-delivery"],
       install: installPrDeliverySchema,
+    },
+    {
+      name: "runner-question-attention",
+      ...schemaModules["runner-question-attention"],
+      install: installQuestionAttentionSchema,
     },
     completionToastInstallation,
     integrationReviewInstallationExtension,

@@ -1,3 +1,4 @@
+import { planClosedByTaskDeliveries } from "./integration/merged-delivery.ts"
 import { legacyConcernWorkerActive, phaseOwnsNextAction } from "./task-phase.ts"
 import { existsSync } from "node:fs"
 import { z } from "zod"
@@ -769,6 +770,7 @@ export class RecoveryBundles {
         stale &&
         planKind &&
         !phaseOwnsNextAction(store, plan) &&
+        !planClosedByTaskDeliveries(store, plan) &&
         family !== "native-input" &&
         !(await this.live(attempts))
       ) {
@@ -903,6 +905,7 @@ export class RecoveryBundles {
       const plan = store.plan(item.planID)
       if (
         !plan ||
+        (item.kind === "accepted-unintegrated" && planClosedByTaskDeliveries(store, plan)) ||
         (item.kind === "worker-concern"
           ? !legacyConcernWorkerActive(store, plan, item.taskID, item.attemptID)
           : phaseOwnsNextAction(store, plan, item.taskID ?? undefined))
@@ -1026,6 +1029,8 @@ export class RecoveryBundles {
             return (
               !current ||
               current.owner !== recipient ||
+              (item.kind === "accepted-unintegrated" &&
+                planClosedByTaskDeliveries(store, current)) ||
               (item.kind === "worker-concern"
                 ? !legacyConcernWorkerActive(store, current, item.taskID, item.attemptID)
                 : phaseOwnsNextAction(store, current, item.taskID ?? undefined))

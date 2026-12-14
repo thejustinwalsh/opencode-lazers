@@ -78,11 +78,16 @@ export function outcomeText(serialized: string, project?: string, guidance?: Not
       break
     case "accepted":
       action =
-        "Review and merge the accepted combined artifact before starting new work. If it is already in the target branch, record integration against that branch now. Verify native cleanup and continue the queue."
+        "Review the accepted result and follow the plan's landing targets. Record each verified task landing for separate PRs, or record plan integration for a combined target."
+      break
+    case "publication-refresh":
+      action = payload.candidate
+        ? "The runtime prepared a clean merge with the current remote base. Review the candidate, advance the target without rewriting the published branch, then record the reviewed landing to resume publication."
+        : "The remote base advanced and the runtime could not prepare a clean candidate. Inspect and repair the merge in the bound task; request an agent to resolve conflicts and re-review the resulting head."
       break
     case "pr-merged":
       action =
-        "GitHub confirmed the PR merge. Inspect the landing task with lz-get-task and record the verified integration. When the plan's remaining landings are complete, finish its closeout review and verify native cleanup."
+        "GitHub confirmed the PR merge. Inspect the landing task with lz-get-task and record the verified integration. For separate task PRs, record each task landing. Once all are recorded, runtime closes a multi-target plan and starts native cleanup. Record plan integration for a combined landing."
       break
     case "dispatch-resumed":
     case "dependency-resolved":
@@ -112,7 +117,7 @@ export function outcomeText(serialized: string, project?: string, guidance?: Not
       break
     case "cleanup-blocked":
       action =
-        "Cleanup retries on its own when the observed facts change (a running shell ends, the worker goes idle, the worktree becomes clean or its commits are contained in the checkout). To act now: commit or discard uncommitted work in the held worktree, merge its unmerged commits, then re-record integration with integrated. Use the native question tool when a decision requires human input."
+        "Cleanup retries on its own when the observed facts change (a running shell ends, the worker goes idle, the worktree becomes clean or its commits are contained in the checkout). Resolve the reported worktree blocker and let runtime retry cleanup. Use the native question tool when a decision requires human input."
       break
     case "cancelled":
       action =

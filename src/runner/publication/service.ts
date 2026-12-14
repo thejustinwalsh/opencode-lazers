@@ -1,3 +1,4 @@
+import { PublicationBaseChanged } from "./host.ts"
 import { randomUUID } from "node:crypto"
 import { sameObservedPullRequest } from "../../code-review/integrations/pr-identity.ts"
 import type { TaskRepository } from "../../storage.ts"
@@ -18,6 +19,7 @@ export type PublicationHost = {
   publish(
     input: PublicationInput & {
       directory: string
+      assertNotCancelled?: () => void
       expectedRemoteHead?: string | null
       boundPullRequest?: { id: string; number: number; url: string }
     },
@@ -40,6 +42,7 @@ export type PublicationServiceOptions = {
   owner?: string
   wake?: (at: number) => void
   reconcileTaskPR?: (targetID: string) => Promise<void> | void
+  onRefreshRequired?: (row: PublicationRow, error: PublicationBaseChanged) => Promise<void>
   onPublished?: (
     row: PublicationRow,
     result: PublicationResult,
@@ -116,10 +119,13 @@ export class PublicationService {
   private async runTick(): Promise<number> {
     if (this.stopped) return 0
     const rows = this.store.claimDue(this.owner, this.now(), this.leaseMs, this.batchSize)
-    await Promise.all(rows.map((row) => this.publish(row)))
-    if (!this.stopped) {
-      const next = this.store.nextWakeAt()
-      if (next !== undefined) this.options.wake?.(next)
+    try {
+      await Promise.all(rows.map((row) => this.publish(row)))
+    } finally {
+      if (!this.stopped) {
+        const next = this.store.nextWakeAt()
+        if (next !== undefined) this.options.wake?.(next)
+      }
     }
     return rows.length
   }
@@ -153,7 +159,12 @@ export class PublicationService {
   }
 
   private async publishWithLease(row: PublicationRow, controller: AbortController): Promise<void> {
+    const assertNotCancelled = () => {
+      if (this.store.retireCancelled(row.leaseOwner!, row.id))
+        throw new Error("Publication cancelled before submitting to GitHub")
+    }
     try {
+      assertNotCancelled()
       const initialBoundPullRequest = this.boundPullRequest(row, true)
       if (initialBoundPullRequest) await this.options.reconcileTaskPR?.(row.targetID)
       const current = this.store.renewForPublish(
@@ -167,16 +178,19 @@ export class PublicationService {
       const boundPullRequest = this.boundPullRequest(current)
       if (!sameBoundPullRequest(initialBoundPullRequest, boundPullRequest, current.repository))
         throw new Error("The bound pull request changed during publication reconciliation")
+      assertNotCancelled()
       const result = await this.options.host.publish(
         {
           ...current,
           directory: current.projectDirectory,
+          assertNotCancelled,
           expectedRemoteHead: current.publishedCommit,
           boundPullRequest,
         },
         controller.signal,
       )
       this.bindPublishedPullRequest(current, result)
+      assertNotCancelled()
       await this.options.onPublished?.(current, result, {
         hadBoundPullRequest: Boolean(boundPullRequest),
         initialLinkPending: current.publishedCommit === null,
@@ -185,7 +199,18 @@ export class PublicationService {
       if (!this.store.markPublished(current.leaseOwner!, current.id, result, this.now()))
         throw new Error("Publication lease was lost before recording success")
     } catch (error) {
-      this.store.markRetry(row.leaseOwner!, row.id, error, this.now())
+      if (this.store.retireCancelled(row.leaseOwner!, row.id)) return
+      const retry = this.store.markRetry(
+        row.leaseOwner!,
+        row.id,
+        error,
+        this.now(),
+        error instanceof PublicationBaseChanged ? 3_600_000 : undefined,
+      )
+      // The outcome journal deduplicates. Revisit the notice after a restart between
+      // recording the publication retry and enqueueing the architect outcome.
+      if (retry && error instanceof PublicationBaseChanged)
+        await this.options.onRefreshRequired?.(row, error)
     }
   }
 

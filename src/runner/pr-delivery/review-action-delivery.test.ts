@@ -132,9 +132,15 @@ test("delivers actionable feedback to the exact Architect with a stable native I
     feedback.head,
     feedback.brief,
     "acknowledge-feedback",
+    "question tool",
   ])
     expect(packet).toContain(value)
   expect(packet).not.toContain("gh api --hostname")
+  const followUp = { ...feedback, followUp: true }
+  expect(await deliverReviewAction(fixture.value, followUp, new AbortController().signal)).toBe(
+    "delivered",
+  )
+  expect(fixture.notices.at(-1)?.id).toBe("msg_lazers_review_action-1_followup")
 })
 
 test("human readiness is visible without creating a model turn", async () => {

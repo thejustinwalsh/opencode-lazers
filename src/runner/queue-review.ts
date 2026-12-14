@@ -1,3 +1,4 @@
+import { planClosedByTaskDeliveries } from "./integration/merged-delivery.ts"
 import { queueWaitHasPhaseOwner, phaseOwnsNextAction } from "./task-phase.ts"
 import type { OutboxRow } from "./store.ts"
 import { PROJECT_RECONCILIATION_INTERVAL_MS } from "./scheduler-coordinator.ts"
@@ -107,7 +108,11 @@ export class QueueReview {
         "accepted",
         "cleanup-blocked",
       ])) {
-        if (!this.store.effectiveDispatchPause(plan.id) && !phaseOwnsNextAction(this.store, plan))
+        if (
+          !this.store.effectiveDispatchPause(plan.id) &&
+          !phaseOwnsNextAction(this.store, plan) &&
+          !planClosedByTaskDeliveries(this.store, plan)
+        )
           waiting.set(plan.id, {
             wait: { planID: plan.id, state: plan.state },
             owner: plan.owner,

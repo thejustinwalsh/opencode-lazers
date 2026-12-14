@@ -1,8 +1,84 @@
 import type { Database } from "bun:sqlite"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
-import { isAncestorAsync, isObjectID } from "./git.ts"
-import type { RunnerStore } from "../store.ts"
+import { commitResolves, isAncestorAsync, isObjectID } from "./git.ts"
+import { planIs } from "../identity-read.ts"
+import type { PlanRow, RunnerStore } from "../store.ts"
 import { readPrDeliveryIn } from "../pr-delivery/store.ts"
+
+export type TaskDeliveryLanding = {
+  taskID: string
+  targetID: string
+  branch: string
+  mergeCommit: string
+  reviewedCommit: string
+}
+
+/** Match recorded task decisions to current verified deliveries by artifact, target and PR. */
+export function taskDeliveryLandingsIn(
+  db: Database,
+  project: string,
+  planID: string,
+): TaskDeliveryLanding[] | undefined {
+  const installed = db
+    .query(
+      "SELECT 1 WHERE EXISTS(SELECT 1 FROM sqlite_schema WHERE name='code_review_integration_target_tasks') AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='runner_pr_deliveries')",
+    )
+    .get()
+  if (!installed) return undefined
+  const planKey = planIs(db, "runner_transitions", "event", "node.plan_id")
+  const taskLandings = db.query<
+    TaskDeliveryLanding & { ordinal: number; recorded: number },
+    [string, string, number]
+  >(
+    `SELECT node.ordinal,node.task_id AS taskID,target.target_id AS targetID,
+       json_extract(delivery.observation_json,'$.containment.destinationBranch') AS branch,
+       delivery.current_merge_commit AS mergeCommit,delivery.reviewed_head AS reviewedCommit,
+       (node.state='accepted' AND delivery.state='merged' AND EXISTS (
+         SELECT 1 FROM runner_transitions event WHERE ${planKey}
+           AND event.task_id=node.task_id AND event.event='TASK_INTEGRATION_RECORDED'
+           AND json_extract(event.payload,'$.artifact')=node.artifact
+           AND json_extract(event.payload,'$.targetID')=delivery.target_id
+           AND json_extract(event.payload,'$.mergedDelivery.scope')='task'
+           AND json_extract(event.payload,'$.mergedDelivery.pullRequestID')=delivery.pull_request_id
+       )) AS recorded
+     FROM runner_nodes node
+     JOIN runner_plans plan ON plan.id=node.plan_id
+     LEFT JOIN code_review_integration_target_tasks target ON target.project_directory=plan.project_directory
+       AND target.task_id=node.task_id
+     LEFT JOIN runner_pr_deliveries delivery ON delivery.project_directory=target.project_directory
+       AND delivery.target_id=target.target_id
+     WHERE plan.project_directory=? AND plan.id=? AND plan.state='accepted'
+       AND plan.artifact IS NOT NULL AND node.ordinal>?
+     ORDER BY node.ordinal LIMIT 100`,
+  )
+  const result: TaskDeliveryLanding[] = []
+  let after = -1
+  for (;;) {
+    const page = taskLandings.all(project, planID, after)
+    for (const { ordinal, recorded, ...landing } of page) {
+      if (
+        !recorded ||
+        !landing.branch ||
+        !isObjectID(landing.mergeCommit) ||
+        !isObjectID(landing.reviewedCommit)
+      )
+        return undefined
+      result.push(landing)
+      after = ordinal
+    }
+    if (page.length < 100) return result.length ? result : undefined
+  }
+}
+
+export function planClosedByTaskDeliveries(
+  store: RunnerStore,
+  plan: Pick<PlanRow, "id" | "state">,
+): boolean {
+  return (
+    plan.state === "accepted" &&
+    store.read((db) => !!taskDeliveryLandingsIn(db, store.repository.projectDirectory, plan.id))
+  )
+}
 
 export type AcceptedDeliveryArtifact = {
   planID: string
@@ -22,6 +98,13 @@ export type MergedDeliveryEvidence = {
   destinationBranch: string
   planArtifact?: string
   acceptedArtifacts: AcceptedDeliveryArtifact[]
+}
+
+export function isOwnerTaskDelivery(evidence: MergedDeliveryEvidence): boolean {
+  return (
+    evidence.scope === "task" &&
+    evidence.acceptedArtifacts.some(({ taskID }) => taskID === evidence.taskID)
+  )
 }
 
 type PlanLanding = {
@@ -218,10 +301,8 @@ function verifiedDeliveryIn(
     !isObjectID(delivery.currentMergeCommit)
   )
     return undefined
-  // PR Delivery verified this destination when it settled the observation.
-  // A later stack selection need not yield the same authority.
-  const containment = delivery.observation?.containment
-  if (containment?.status !== "checked" || !containment.destinationBranch) return undefined
+  const destinationBranch = verifiedDestination(delivery, input.scope)
+  if (!destinationBranch) return undefined
 
   return {
     ownerTaskID,
@@ -229,8 +310,24 @@ function verifiedDeliveryIn(
     reviewedHead,
     mergedAt: delivery.currentMergedAt,
     mergeCommit: delivery.currentMergeCommit,
-    destinationBranch: containment.destinationBranch,
+    destinationBranch,
   }
+}
+
+function verifiedDestination(
+  delivery: NonNullable<ReturnType<typeof readPrDeliveryIn>>,
+  scope: MergedLanding["scope"],
+) {
+  // PR Delivery verified this destination when it settled the observation.
+  // A later stack selection need not yield the same authority.
+  const containment = delivery.observation?.containment
+  if (containment?.status !== "checked") return undefined
+  if (
+    scope === "task" &&
+    (!containment.contained || containment.mergeCommit !== delivery.currentMergeCommit)
+  )
+    return undefined
+  return containment.destinationBranch
 }
 
 function matchingMergedDeliveryIn(
@@ -264,15 +361,37 @@ async function verifiedMergedDelivery(
 ): Promise<MergedDeliveryEvidence | undefined> {
   const evidence = store.repository.read((db) => matchingMergedDeliveryIn(db, store, input))
   if (!evidence) return undefined
+  const contains = (commit: string, head: string) =>
+    isAncestorAsync(directory, commit, head).catch(() => false)
+  if (isOwnerTaskDelivery(evidence)) {
+    return (await taskArtifactsContained(directory, evidence, contains)) ? evidence : undefined
+  }
   const commits = new Set([
     ...(evidence.planArtifact ? [evidence.planArtifact] : []),
     evidence.reviewedCommit,
     ...evidence.acceptedArtifacts.map(({ artifact }) => artifact),
   ])
   for (const commit of commits)
-    if (!(await isAncestorAsync(directory, commit, evidence.mergeCommit).catch(() => false)))
-      return undefined
+    if (!(await contains(commit, evidence.mergeCommit))) return undefined
   return evidence
+}
+
+async function taskArtifactsContained(
+  directory: string,
+  evidence: MergedDeliveryEvidence,
+  contains: (commit: string, head: string) => Promise<boolean>,
+) {
+  // The PR owner's closeout is bound to the exact reviewed head and destination.
+  // A squash need not retain that head. Member-only handbacks use the merge itself.
+  if (!(await commitResolves(directory, evidence.mergeCommit).catch(() => false))) return false
+  for (const { artifact } of evidence.acceptedArtifacts) {
+    if (
+      !(await contains(artifact, evidence.reviewedCommit)) &&
+      !(await contains(artifact, evidence.mergeCommit))
+    )
+      return false
+  }
+  return true
 }
 
 export function verifiedMergedPlanDeliveryIn(

@@ -298,7 +298,7 @@ type HubMember = {
   recorder: ProgressRecorder
   reconstruction: { changed(sessionID: string): void }
   /** Cheap per-copy reactions: source invalidation, scheduler wake, ownership cache. */
-  memberEvent(sessionID: string | undefined, type: string | undefined): void
+  memberEvent(sessionID: string | undefined, type: string | undefined, event: unknown): void
   owns(sessionID: string): Promise<boolean>
   streamLost(reason: "failed" | "ended"): void
   /**
@@ -376,7 +376,7 @@ async function dispatchNativeEvent(
   const sessionID = hostSessionHint(event)?.sessionID
   for (const member of [...hub.members.values()]) {
     try {
-      member.memberEvent(sessionID, type)
+      member.memberEvent(sessionID, type, event)
     } catch {
       // One copy's reaction cannot stop the others or the recording.
     }
@@ -411,6 +411,7 @@ export function registerProgress(
   workerIdle: (() => void) | undefined,
   messages: HostMessageClient,
   contextReplaced?: (sessionID: string) => void,
+  observeEvent?: (event: unknown) => void,
 ) {
   return Effect.gen(function* () {
     const listenerID = crypto.randomUUID()
@@ -631,7 +632,8 @@ export function registerProgress(
         ctx.location?.directory,
       ),
       owns: (sessionID) => toolScope.owns(sessionID),
-      memberEvent: (sessionID, type) => {
+      memberEvent: (sessionID, type, event) => {
+        if (observing && type?.startsWith("form.")) observeEvent?.(event)
         if (sessionID && observing) {
           sourceStreamGap = false
           try {

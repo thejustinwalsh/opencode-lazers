@@ -33,7 +33,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-function fixture() {
+function fixture(now?: () => number, wakeScheduler?: (delay?: number) => void) {
   const temporary = realpathSync(mkdtempSync(join(tmpdir(), "lazers-startup-recovery-")))
   roots.push(temporary)
   const root = join(temporary, "project")
@@ -151,6 +151,8 @@ function fixture() {
   }
   const runtime = new TaskRuntime(withFallowConfig(store), host, "project", undefined, {
     autoResumeInterrupted: false,
+    ...(now && { now }),
+    wakeScheduler,
   })
   runtimes.push(runtime)
   return {
@@ -168,6 +170,180 @@ function fixture() {
     runtime,
   }
 }
+
+test("disk exhaustion retries the same startup after space returns", async () => {
+  let now = Date.now()
+  const wakes: Array<number | undefined> = []
+  const wake = (delay?: number) => wakes.push(delay)
+  const f = fixture(() => now, wake)
+  const create = f.host.worktree
+  f.host.worktree = async () => {
+    f.calls.worktree++
+    throw new Error("fatal: cannot create directory: No space left on device")
+  }
+  await f.runtime.command({ requestID: "run-disk-full", planID: f.planID, action: "run" }, "owner")
+  await f.runtime.tick()
+  const original = f.store.attempts(f.planID)[0]!
+  expect(f.store.plan(f.planID)?.state).toBe("blocked")
+  expect(f.calls.worktree).toBe(1)
+  expect(wakes).toContain(15_000)
+  now += 14_999
+  await f.runtime.tick()
+  expect(f.calls.worktree).toBe(1)
+  now++
+  await f.runtime.tick()
+  expect(f.calls.worktree).toBe(2)
+  expect(f.calls.create).toBe(0)
+  expect(wakes).toContain(60_000)
+  await reopenFixture(f, () => now, wake)
+  now += 59_999
+  await f.runtime.tick()
+  expect(f.calls.worktree).toBe(2)
+  // Cut at the real native call boundary: the reservation committed, but creation didn't start
+  // and the interrupted scheduler can no longer record a failure.
+  let interrupted = false
+  f.host.worktree = async () => {
+    interrupted = true
+    f.store.atomic((db) => db.query("UPDATE runner_leases SET fence=fence+1,expires_at=0").run())
+    throw new Error("scheduler interrupted before native creation")
+  }
+  now++
+  await expect(f.runtime.tick()).rejects.toThrow("Stale scheduler fence")
+  expect(interrupted).toBe(true)
+  const effect = f.store.effects(f.planID).find((effect) => effect.kind === "worktree")!
+  const slot = { count: 2, dueAt: null, reserved: true }
+  expect(JSON.parse(effect.receipt!).startupRetry).toEqual(slot)
+  expect(f.calls).toEqual({ worktree: 2, create: 0, prompt: 0 })
+  let resumedReceipt: string | null | undefined
+  f.host.worktree = async (input) => {
+    resumedReceipt = f.store.effects(f.planID).find((row) => row.id === effect.id)?.receipt
+    return create(input)
+  }
+  const list = f.host.worktrees
+  let observations = 0
+  f.host.worktrees = async () => {
+    // Add unrelated receipt data after the scheduler reads the effect but before it consumes
+    // the reserved slot. Reconciliation must match the slot, not the old serialized receipt.
+    f.store.atomic((db) =>
+      db
+        .query(
+          "UPDATE runner_effects SET receipt=json_set(receipt,'$.observation',?) WHERE id=? AND state='uncertain'",
+        )
+        .run(++observations, effect.id),
+    )
+    return list()
+  }
+  await reopenFixture(f, () => now, wake)
+  await f.runtime.tick()
+  expect(resumedReceipt).toBeDefined()
+  f.host.worktrees = list
+  await f.runtime.tick()
+  expect(f.store.attempts(f.planID)).toEqual([
+    expect.objectContaining({
+      id: original.id,
+      session_id: original.session_id,
+      message_id: original.message_id,
+      workspace: original.workspace,
+    }),
+  ])
+  expect(f.store.plan(f.planID)?.state).toBe("running")
+  expect(f.calls).toEqual({ worktree: 3, create: 1, prompt: 1 })
+  expect(JSON.parse(resumedReceipt!)).toMatchObject({
+    startupRetry: slot,
+    observation: expect.any(Number),
+  })
+})
+
+test("exhausted disk retries wait for explicit reconciliation and preserve any leftover checkout", async () => {
+  let now = Date.now()
+  const f = fixture(() => now)
+  const create = f.host.worktree
+  const notices: string[] = []
+  f.host.notify = async ({ text }) => {
+    notices.push(text)
+  }
+  f.host.worktree = async () => {
+    f.calls.worktree++
+    throw new Error("ENOSPC")
+  }
+  await f.runtime.command({ requestID: "run-exhausted", planID: f.planID, action: "run" }, "owner")
+  for (const advance of [15_000, 60_000, 180_000]) {
+    now += advance
+    await f.runtime.tick()
+  }
+  expect(f.calls.worktree).toBe(3)
+  expect(f.store.plan(f.planID)?.state).toBe("blocked")
+  const original = f.store.attempts(f.planID)[0]!
+  mkdirSync(original.workspace, { recursive: true })
+  writeFileSync(join(original.workspace, "leftover"), "preserve")
+  f.host.worktree = create
+  await f.runtime.command(
+    { requestID: "check-leftover", planID: f.planID, action: "reconcile" },
+    "owner",
+  )
+  await f.runtime.tick()
+  expect(f.calls).toEqual({ worktree: 3, create: 0, prompt: 0 })
+  const held = f.store.plan(f.planID)!
+  expect(held.state).toBe("blocked")
+  expect(held.reason).toContain(original.workspace)
+  expect(held.reason).toContain("preserved")
+  const holdTransition = f.store.latestTransitionEntry(f.planID, null, "BLOCKED")
+  const pathNotices = () => notices.filter((text) => text.includes(original.workspace))
+  expect(pathNotices()).toHaveLength(1)
+  for (let poll = 0; poll < 3; poll++) await f.runtime.tick()
+  expect(f.store.latestTransitionEntry(f.planID, null, "BLOCKED")).toEqual(holdTransition)
+  expect(f.store.plan(f.planID)).toMatchObject({
+    state: held.state,
+    version: held.version,
+    reason: held.reason,
+  })
+  expect(pathNotices()).toHaveLength(1)
+  expect(f.store.attempts(f.planID)).toEqual([original])
+  expect(f.calls).toEqual({ worktree: 3, create: 0, prompt: 0 })
+  expect(await Bun.file(join(original.workspace, "leftover")).text()).toBe("preserve")
+  rmSync(original.workspace, { recursive: true })
+  const list = f.host.worktrees
+  f.host.worktrees = async () => {
+    throw new Error("native worktree inventory unavailable")
+  }
+  await f.runtime.tick()
+  expect(f.calls.worktree).toBe(3)
+  f.host.worktrees = list
+  await f.runtime.tick()
+  await f.runtime.tick()
+  expect(f.store.attempts(f.planID).map((attempt) => attempt.id)).toEqual([original.id])
+  expect(f.calls).toEqual({ worktree: 4, create: 1, prompt: 1 })
+})
+
+test.each([true, false])(
+  "a lost worktree response re-observes without duplicate creation (checkout exists: %s)",
+  async (created) => {
+    const f = fixture()
+    const create = f.host.worktree
+    const list = f.host.worktrees
+    let online = false
+    f.host.worktree = async (input) => {
+      if (created) await create(input)
+      else f.calls.worktree++
+      throw new Error("ECONNRESET while awaiting native worktree")
+    }
+    f.host.worktrees = async () => {
+      if (!online) throw new Error("The host is offline")
+      return list()
+    }
+    await f.runtime.command({ requestID: "run-offline", planID: f.planID, action: "run" }, "owner")
+    await f.runtime.tick()
+    const original = f.store.attempts(f.planID)[0]!
+    expect(f.store.plan(f.planID)?.state).toBe("blocked")
+    expect(f.calls.worktree).toBe(1)
+    online = true
+    await f.runtime.tick()
+    await f.runtime.tick()
+    expect(f.store.attempts(f.planID).map((attempt) => attempt.id)).toEqual([original.id])
+    expect(f.calls).toEqual({ worktree: 1, create: Number(created), prompt: Number(created) })
+    expect(f.store.plan(f.planID)?.state).toBe(created ? "running" : "blocked")
+  },
+)
 
 async function createTerminalFailure(
   f: ReturnType<typeof fixture>,
@@ -290,7 +466,11 @@ function insertProgressFact(
   )
 }
 
-async function reopenFixture(f: ReturnType<typeof fixture>) {
+async function reopenFixture(
+  f: ReturnType<typeof fixture>,
+  now?: () => number,
+  wakeScheduler?: (delay?: number) => void,
+) {
   const databasePath = f.repository.path
   await f.runtime.stop()
   f.store.atomic((db) => db.query("UPDATE runner_leases SET expires_at=0").run())
@@ -300,6 +480,8 @@ async function reopenFixture(f: ReturnType<typeof fixture>) {
   const store = new RunnerStore(repository)
   const runtime = new TaskRuntime(withFallowConfig(store), f.host, "project", undefined, {
     autoResumeInterrupted: false,
+    ...(now && { now }),
+    wakeScheduler,
   })
   runtimes.push(runtime)
   f.repository = repository

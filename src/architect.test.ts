@@ -42,7 +42,7 @@ test("the packaged definition registers a missing primary agent and isolates tra
   expect(first.permissions).toContainEqual({ action: "*", resource: "*", effect: "allow" })
   expect(first.permissions.some((rule) => rule.effect === "deny")).toBe(false)
   expect(first.system).toContain("normal OpenCode tools")
-  expect(first.system).toContain("Ask a focused question")
+  expect(first.system).toContain("Use OpenCode’s `question` tool")
   expect(first.system).toMatch(/repository\s+map/)
   expect(first.system).not.toContain("lz-project-refresh")
   expect(first.system).not.toContain("lz-project-index")

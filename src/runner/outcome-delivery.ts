@@ -1,3 +1,4 @@
+import { planClosedByTaskDeliveries } from "./integration/merged-delivery.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
 import type { IntegrationReviewRecord } from "./integration-review/contract.ts"
 import { reviewTurnUnsettled } from "./integration-review/execution.ts"
@@ -250,6 +251,7 @@ export class OutcomeDelivery {
         return (
           !current ||
           current.owner !== recipient ||
+          (item.kind === "accepted-unintegrated" && planClosedByTaskDeliveries(store, current)) ||
           (item.kind === "worker-concern"
             ? !legacyConcernWorkerActive(store, current, item.taskID, item.attemptID)
             : phaseOwnsNextAction(store, current, item.taskID ?? undefined))
@@ -270,7 +272,8 @@ export class OutcomeDelivery {
         return (
           current &&
           (queueWaitHasPhaseOwner(store, wait) ||
-            (wait.state !== "running" && phaseOwnsNextAction(store, current)))
+            (wait.state !== "running" &&
+              (phaseOwnsNextAction(store, current) || planClosedByTaskDeliveries(store, current))))
         )
       })
     if (payload.status === "blocked" && plan.state === "blocked" && plan.wait_context)

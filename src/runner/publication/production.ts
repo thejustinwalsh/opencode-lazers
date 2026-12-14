@@ -28,6 +28,7 @@ export function githubPublicationHost(
         },
         command,
         signal,
+        input.assertNotCancelled,
       )
       return {
         remoteHead,

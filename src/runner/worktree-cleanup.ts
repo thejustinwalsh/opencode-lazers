@@ -1,3 +1,5 @@
+import { commitResolves, isAncestorAsync } from "./integration/git.ts"
+import type { TaskDeliveryLanding } from "./integration/merged-delivery.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
 import type { Database } from "bun:sqlite"
 import { existsSync, lstatSync } from "node:fs"
@@ -83,6 +85,8 @@ type WorktreeCleanupRun = {
 }
 
 type RecordedTargetPayload = { targetID: string; branch: string; head: string }
+type RecordedTaskDeliveries = { artifact: string; taskDeliveries: TaskDeliveryLanding[] }
+type CleanupTarget = { branch: string; head: string; reviewedCommit?: string }
 type RetiredLocationResult = WorktreeLocationRetirement | "unsupported" | "not-loaded" | "evicted"
 type ReviewMaintenance = ReturnType<typeof supersededReviewMaintenance>
 
@@ -93,7 +97,7 @@ function maintenanceField(maintenance: ReviewMaintenance) {
 function integrationTargetPayload(
   store: TaskRuntime["store"],
   planID: string,
-): RecordedTargetPayload | undefined {
+): RecordedTargetPayload | RecordedTaskDeliveries | undefined {
   const row = store.read((db) =>
     db
       .query<{ payload: string }, [string]>(
@@ -110,6 +114,21 @@ function integrationTargetPayload(
   } catch {
     throw new Error("Integration target receipt is malformed; preserve the worktree")
   }
+  if (isRecord(payload) && Array.isArray(payload.taskDeliveries)) {
+    if (
+      !isCommitID(payload.artifact) ||
+      !payload.taskDeliveries.length ||
+      payload.taskDeliveries.some(
+        (landing) =>
+          !isRecord(landing) ||
+          typeof landing.taskID !== "string" ||
+          typeof landing.branch !== "string" ||
+          !isCommitID(landing.mergeCommit),
+      )
+    )
+      throw new Error("Recorded task landings are incomplete; preserve the worktree")
+    return { artifact: payload.artifact, taskDeliveries: payload.taskDeliveries }
+  }
   if (!isRecord(payload) || payload.targetID === undefined) return undefined
   if (
     typeof payload.targetID !== "string" ||
@@ -118,6 +137,15 @@ function integrationTargetPayload(
   )
     throw new Error("Integration target receipt is incomplete; preserve the worktree")
   return { targetID: payload.targetID, branch: payload.branch, head: payload.head }
+}
+
+/** Only a recorded task delivery supplies reviewed ancestry for a rewritten landing. */
+async function inReviewedLanding(directory: string, commit: string, target?: CleanupTarget) {
+  return (
+    isCommitID(target?.reviewedCommit) &&
+    (await commitResolves(directory, target.head)) &&
+    (await isAncestorAsync(directory, commit, target.reviewedCommit).catch(() => false))
+  )
 }
 
 function resolveRecordedTarget(
@@ -260,9 +288,12 @@ export class WorktreeCleanup {
             `Approved task workspace drift could not be observed; preserve it: ${errorText(error)}`,
           )
         }
-        // A retry after the path-only CAS below legitimately has HEAD at the approved artifact;
-        // that is not a source advance. Any other changed head or dirty path remains a blocker.
-        if (drift.paths.length || (drift.headChanged && drift.head !== attempt.artifact))
+        // The approved artifact may have landed from a separate verification checkout.
+        // Any clean head already contained in the recorded landing can be retired.
+        if (
+          (drift.paths.length || (drift.headChanged && drift.head !== attempt.artifact)) &&
+          (allowCancelled || !(await this.approvedCheckoutLanded(attempt, workspace)))
+        )
           throw new LiveActivityBlockedError(
             `Approved task workspace has unaccounted edits or advanced source; preserve it: ${drift.paths.join(", ")}`,
           )
@@ -299,6 +330,17 @@ export class WorktreeCleanup {
           `Owned worktree worker is not idle; preserve it: ${blockers.join("; ")}`,
         )
     }
+  }
+
+  private async approvedCheckoutLanded(attempt: AttemptRow, workspace: string) {
+    const landing = this.recordedIntegrationTarget(attempt.plan_id, attempt.task_id)
+    if (!landing) return false
+    const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
+    if ((await worktreeDirtyPaths(workspace, head)).length) return false
+    return (
+      (await inReviewedLanding(workspace, head, landing)) ||
+      (await isAncestorAsync(workspace, head, landing.head))
+    )
   }
 
   private async assertSpecialWorktreeQuiescent(
@@ -432,7 +474,7 @@ export class WorktreeCleanup {
   /** Prove accepted changes in the recorded target, falling back to legacy HEAD receipts. */
   private async assertArtifactIntegrated(attempt: AttemptRow) {
     if (!attempt.artifact) return
-    const target = this.recordedIntegrationTarget(attempt.plan_id)
+    const target = this.recordedIntegrationTarget(attempt.plan_id, attempt.task_id)
     try {
       const proof = await proofForArtifact(
         (run) => this.runtime.store.repository.read(run),
@@ -462,16 +504,41 @@ export class WorktreeCleanup {
     }
   }
 
-  /** Resolve only the plan's pinned target receipt; old receipts continue using HEAD. */
-  private recordedIntegrationTarget(planID: string): { branch: string; head: string } | undefined {
-    const payload = integrationTargetPayload(this.runtime.store, planID)
-    return payload
-      ? resolveRecordedTarget(this.runtime.store.repository, this.runtime.projectID, payload)
-      : undefined
+  private recordedIntegrationTarget(
+    planID: string,
+    taskID?: string | null,
+    payload = integrationTargetPayload(this.runtime.store, planID),
+  ): CleanupTarget | undefined {
+    if (!payload) return undefined
+    if ("taskDeliveries" in payload) {
+      const landing = payload.taskDeliveries.find((entry) => entry.taskID === taskID)
+      return (
+        landing && {
+          branch: landing.branch,
+          head: landing.mergeCommit,
+          reviewedCommit: landing.reviewedCommit,
+        }
+      )
+    }
+    return resolveRecordedTarget(this.runtime.store.repository, this.runtime.projectID, payload)
   }
 
   /** A worktree is removable only if its head is contained in the selected or legacy target. */
-  private async assertHeadMerged(planID: string, workspace: string, head: string) {
+  private async assertHeadMerged(
+    planID: string,
+    workspace: string,
+    head: string,
+    source?: EffectRow,
+  ) {
+    const payload = integrationTargetPayload(this.runtime.store, planID)
+    // The exact combined check commit is a local composition of the landed sources.
+    if (
+      payload &&
+      "taskDeliveries" in payload &&
+      source?.kind === "graph-worktree" &&
+      head === payload.artifact
+    )
+      return
     const base = this.runtime.store.repository.read(
       (db) =>
         db
@@ -480,7 +547,7 @@ export class WorktreeCleanup {
           )
           .get(workspace)?.base_commit,
     )
-    const target = this.recordedIntegrationTarget(planID)
+    const target = this.recordedIntegrationTarget(planID, source?.task_id, payload)
     const directory = this.runtime.store.planGitDirectory(planID)
     const result = await headContained(directory, head, target?.head ?? "HEAD", base)
     if (result.status === "contained") return
@@ -513,7 +580,7 @@ export class WorktreeCleanup {
         })
       )
         await assertHeldAdoptionHeadContained(this.runtime, run.plan.id, run.workspace, head)
-      else await this.assertHeadMerged(run.plan.id, run.workspace, head)
+      else await this.assertHeadMerged(run.plan.id, run.workspace, head, source)
     } catch (unmerged) {
       if (source.kind !== "integration-review-worktree") throw unmerged
       const { reviewID } = JSON.parse(source.payload) as { reviewID: string }

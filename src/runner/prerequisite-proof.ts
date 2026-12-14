@@ -47,6 +47,7 @@ export type ArtifactEvidenceLookup = (
 ) => (ChangeEvidence & { baseTree?: string | null }) | undefined
 
 type Git = (directory: string, args: string[]) => Promise<string>
+type PlanSourceProof = { planID: string; artifact: string; mergeCommit?: string }
 
 const isCommitID = (value: unknown): value is string =>
   typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value)
@@ -109,7 +110,7 @@ function planProofRow(
   prerequisites: readonly string[],
   projectDirectory: string,
   row: PrerequisiteIntegrationRow,
-) {
+): PlanSourceProof[] | undefined {
   if (!planProofRowMatches(prerequisites, projectDirectory, row)) return undefined
   let accepted: unknown
   let integration: unknown
@@ -124,15 +125,37 @@ function planProofRow(
   if (
     accepted.artifact !== row.artifact ||
     integration.artifact !== row.artifact ||
+    typeof integration.reason !== "string" ||
+    !integration.reason.trim()
+  )
+    return undefined
+  if (Array.isArray(integration.taskDeliveries))
+    return taskDeliveryProof(row.plan_id, integration.taskDeliveries)
+  if (
     !artifact ||
     typeof integration.branch !== "string" ||
     !integration.branch.trim() ||
-    typeof integration.reason !== "string" ||
-    !integration.reason.trim() ||
     !isCommitID(integration.head)
   )
     return undefined
-  return { planID: row.plan_id, artifact }
+  return [{ planID: row.plan_id, artifact }]
+}
+
+function taskDeliveryProof(
+  planID: string,
+  landings: readonly unknown[],
+): PlanSourceProof[] | undefined {
+  if (!landings.length) return undefined
+  const proof: PlanSourceProof[] = []
+  for (const landing of landings) {
+    if (!isRecord(landing) || !isCommitID(landing.reviewedCommit)) return undefined
+    proof.push({
+      planID,
+      artifact: landing.reviewedCommit,
+      mergeCommit: isCommitID(landing.mergeCommit) ? landing.mergeCommit : undefined,
+    })
+  }
+  return proof
 }
 
 function taskProofRow(
@@ -171,11 +194,16 @@ function taskProofRow(
   return { artifact }
 }
 
-/**
- * Is the change an artifact recorded still in the baseline? Exact ancestry is
- * the cheap first check; otherwise the change identity decides (note, patch-id,
- * tree). The recorded integration head is an observation and not re-validated.
- */
+async function commitIsAncestor(directory: string, git: Git, commit: string, baseline: string) {
+  try {
+    await git(directory, ["merge-base", "--is-ancestor", commit, baseline])
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** For ordinary artifacts, exact ancestry wins; otherwise the change identity decides. */
 async function artifactIntegrated(
   directory: string,
   git: Git,
@@ -183,12 +211,8 @@ async function artifactIntegrated(
   baseline: string,
   lookup: ArtifactEvidenceLookup | undefined,
 ) {
-  try {
-    await git(directory, ["merge-base", "--is-ancestor", artifact, baseline])
+  if (await commitIsAncestor(directory, git, artifact, baseline))
     return { status: "contained" as const, via: "ancestor" as const }
-  } catch {
-    // Ancestry failed or the commit vanished: decide by change identity.
-  }
   return evidenceContained(directory, { ...lookup?.(artifact), commit: artifact }, baseline)
 }
 
@@ -216,11 +240,11 @@ export async function evaluatePrerequisiteIntegration(
     rows.length !== prerequisites.length
   )
     return undefined
-  const proof: Array<{ planID: string; artifact: string }> = []
+  const proof: PlanSourceProof[] = []
   for (const row of rows) {
     const candidate = planProofRow(prerequisites, projectDirectory, row)
     if (!candidate) return undefined
-    proof.push(candidate)
+    proof.push(...candidate)
   }
   let baseline: string | undefined
   try {
@@ -231,6 +255,10 @@ export async function evaluatePrerequisiteIntegration(
   if (!baseline) return undefined
 
   for (const row of proof) {
+    // Use the verified merge only as an exact ancestor. If it is missing or
+    // outside the checkout history, the original reviewed-source proof still applies.
+    if (row.mergeCommit && (await commitIsAncestor(directory, git, row.mergeCommit, baseline)))
+      continue
     const result = await artifactIntegrated(directory, git, row.artifact, baseline, lookup)
     if (result.status !== "contained") {
       onUnproven?.(
