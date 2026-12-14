@@ -4,6 +4,7 @@ import { commitResolves, isAncestorAsync, isObjectID } from "./git.ts"
 import { planIs } from "../identity-read.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import { readPrDeliveryIn } from "../pr-delivery/store.ts"
+import { headContained } from "../integration-proof.ts"
 
 export type TaskDeliveryLanding = {
   taskID: string
@@ -92,6 +93,11 @@ export type MergedDeliveryEvidence = {
   taskID: string
   pullRequestID: string
   pullRequestNumber: number
+  pullRequestURL: string
+  remote: string
+  repository: string
+  baseBranch: string
+  baseRevision: string
   reviewedCommit: string
   mergedAt: string
   mergeCommit: string
@@ -100,7 +106,7 @@ export type MergedDeliveryEvidence = {
   acceptedArtifacts: AcceptedDeliveryArtifact[]
 }
 
-export function isOwnerTaskDelivery(evidence: MergedDeliveryEvidence): boolean {
+function isOwnerTaskDelivery(evidence: MergedDeliveryEvidence): boolean {
   return (
     evidence.scope === "task" &&
     evidence.acceptedArtifacts.some(({ taskID }) => taskID === evidence.taskID)
@@ -135,6 +141,8 @@ type MergedLandingContext = {
   remote: string
   repository: string
   branch: string
+  baseBranch: string
+  baseRevision: string
   ownerTaskID: string
   pullRequest: { id: string; number: number; url: string }
   reviewedHead: string
@@ -221,6 +229,8 @@ function currentTargetBindingIn(
     remote: identity.remote,
     repository: identity.repository,
     branch: identity.branch,
+    baseBranch: identity.baseBranch,
+    baseRevision: identity.baseRevision,
     ownerTaskID: identity.landingTaskID,
     taskIDs: identity.taskIDs,
     pullRequest: { id: pullRequest.id, number: pullRequest.number, url: pullRequest.url },
@@ -267,6 +277,8 @@ function matchingLandingIn(
     remote: binding.remote,
     repository: binding.repository,
     branch: binding.branch,
+    baseBranch: binding.baseBranch,
+    baseRevision: binding.baseRevision,
     ownerTaskID: binding.ownerTaskID,
     pullRequest: binding.pullRequest,
     reviewedHead: binding.reviewedHead,
@@ -292,6 +304,8 @@ function verifiedDeliveryIn(
     delivery.remote !== landing.remote ||
     delivery.repository !== landing.repository ||
     delivery.branch !== landing.branch ||
+    delivery.expectedBaseBranch !== landing.baseBranch ||
+    delivery.expectedBaseRevision !== landing.baseRevision ||
     delivery.reviewedHead !== reviewedHead ||
     delivery.pullRequestID !== pullRequest.id ||
     delivery.pullRequestNumber !== pullRequest.number ||
@@ -301,7 +315,7 @@ function verifiedDeliveryIn(
     !isObjectID(delivery.currentMergeCommit)
   )
     return undefined
-  const destinationBranch = verifiedDestination(delivery, input.scope)
+  const destinationBranch = verifiedDestination(delivery)
   if (!destinationBranch) return undefined
 
   return {
@@ -314,17 +328,14 @@ function verifiedDeliveryIn(
   }
 }
 
-function verifiedDestination(
-  delivery: NonNullable<ReturnType<typeof readPrDeliveryIn>>,
-  scope: MergedLanding["scope"],
-) {
+function verifiedDestination(delivery: NonNullable<ReturnType<typeof readPrDeliveryIn>>) {
   // PR Delivery verified this destination when it settled the observation.
   // A later stack selection need not yield the same authority.
   const containment = delivery.observation?.containment
-  if (containment?.status !== "checked") return undefined
   if (
-    scope === "task" &&
-    (!containment.contained || containment.mergeCommit !== delivery.currentMergeCommit)
+    containment?.status !== "checked" ||
+    !containment.contained ||
+    containment.mergeCommit !== delivery.currentMergeCommit
   )
     return undefined
   return containment.destinationBranch
@@ -345,6 +356,11 @@ function matchingMergedDeliveryIn(
     taskID: verified.ownerTaskID,
     pullRequestID: verified.pullRequest.id,
     pullRequestNumber: verified.pullRequest.number,
+    pullRequestURL: verified.pullRequest.url,
+    remote: landing.remote,
+    repository: landing.repository,
+    baseBranch: landing.baseBranch,
+    baseRevision: landing.baseRevision,
     reviewedCommit: verified.reviewedHead,
     mergedAt: verified.mergedAt,
     mergeCommit: verified.mergeCommit,
@@ -363,35 +379,38 @@ async function verifiedMergedDelivery(
   if (!evidence) return undefined
   const contains = (commit: string, head: string) =>
     isAncestorAsync(directory, commit, head).catch(() => false)
-  if (isOwnerTaskDelivery(evidence)) {
-    return (await taskArtifactsContained(directory, evidence, contains)) ? evidence : undefined
-  }
-  const commits = new Set([
+  if (!(await commitResolves(directory, evidence.mergeCommit).catch(() => false))) return undefined
+  if (!isOwnerTaskDelivery(evidence) && !(await reviewedHeadInMerge(directory, evidence, contains)))
+    return undefined
+  const artifacts = new Set([
     ...(evidence.planArtifact ? [evidence.planArtifact] : []),
-    evidence.reviewedCommit,
     ...evidence.acceptedArtifacts.map(({ artifact }) => artifact),
   ])
-  for (const commit of commits)
-    if (!(await contains(commit, evidence.mergeCommit))) return undefined
-  return evidence
-}
-
-async function taskArtifactsContained(
-  directory: string,
-  evidence: MergedDeliveryEvidence,
-  contains: (commit: string, head: string) => Promise<boolean>,
-) {
-  // The PR owner's closeout is bound to the exact reviewed head and destination.
-  // A squash need not retain that head. Member-only handbacks use the merge itself.
-  if (!(await commitResolves(directory, evidence.mergeCommit).catch(() => false))) return false
-  for (const { artifact } of evidence.acceptedArtifacts) {
+  for (const artifact of artifacts)
     if (
       !(await contains(artifact, evidence.reviewedCommit)) &&
       !(await contains(artifact, evidence.mergeCommit))
     )
-      return false
-  }
-  return true
+      return undefined
+  return evidence
+}
+
+async function reviewedHeadInMerge(
+  directory: string,
+  evidence: MergedDeliveryEvidence,
+  contains: (commit: string, head: string) => Promise<boolean>,
+) {
+  if (await contains(evidence.reviewedCommit, evidence.mergeCommit)) return true
+  // GitHub supplied the PR identity. Corroborate the reviewed content in that
+  // exact merge, not in an earlier tree, note or patch on the destination.
+  const result = await headContained(
+    directory,
+    evidence.reviewedCommit,
+    evidence.mergeCommit,
+    evidence.baseRevision,
+    { treeOnly: true },
+  ).catch(() => undefined)
+  return result?.status === "contained" && result.commit === evidence.mergeCommit
 }
 
 export function verifiedMergedPlanDeliveryIn(
@@ -445,6 +464,11 @@ export function sameMergedDeliveryEvidence(
     left.taskID === right.taskID &&
     left.pullRequestID === right.pullRequestID &&
     left.pullRequestNumber === right.pullRequestNumber &&
+    left.pullRequestURL === right.pullRequestURL &&
+    left.remote === right.remote &&
+    left.repository === right.repository &&
+    left.baseBranch === right.baseBranch &&
+    left.baseRevision === right.baseRevision &&
     left.reviewedCommit === right.reviewedCommit &&
     left.mergedAt === right.mergedAt &&
     left.mergeCommit === right.mergeCommit &&
