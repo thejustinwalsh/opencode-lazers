@@ -265,13 +265,13 @@ function observePublicationState(
   repository: ReturnType<typeof fixture>["repository"],
   projectDirectory: string,
   targetID: string,
-  state: "queued" | "published",
+  state: "queued" | "published" | "settled",
 ) {
   const observed = Promise.withResolvers<void>()
   const unsubscribe = databaseChanges.subscribeTables(repository.path, (tables) => {
     if (!tables.has("runner_publications")) return
     const row = new PublicationStore(repository).read(projectDirectory, targetID)
-    if (row?.state === state) observed.resolve()
+    if (state === "settled" ? row?.state !== "publishing" : row?.state === state) observed.resolve()
   })
   return { done: observed.promise, unsubscribe }
 }
@@ -314,6 +314,7 @@ async function runPublicationScenario(
   taskScoped: boolean,
   settleMergedPlan = false,
   memberOnlyCloseout = false,
+  cancelDuringInspection = false,
 ) {
   let now = Date.now()
   let baseRevision = ""
@@ -324,6 +325,8 @@ async function runPublicationScenario(
   let pushCount = 0
   let createSeen = false
   let lostPullRequestRead = true
+  const inspectionStarted = Promise.withResolvers<void>()
+  const releaseInspection = Promise.withResolvers<void>()
   const createStarted = Promise.withResolvers<void>()
   const releaseCreate = Promise.withResolvers<void>()
   const command: HostCommand = async (_directory, executable, args) => {
@@ -352,6 +355,10 @@ async function runPublicationScenario(
       return { code: 0, stdout: "", stderr: "" }
     }
     if (executable === "gh" && args[0] === "pr" && args[1] === "list") {
+      if (cancelDuringInspection) {
+        inspectionStarted.resolve()
+        await releaseInspection.promise
+      }
       if (!createSeen) return { code: 0, stdout: "[]", stderr: "" }
       if (lostPullRequestRead) {
         lostPullRequestRead = false
@@ -800,6 +807,38 @@ async function runPublicationScenario(
 
   now = Date.now()
   await f.runtime.stop()
+  if (cancelDuringInspection) {
+    const started = reopenRuntime(f)
+    const settled = observePublicationState(
+      started.store.repository,
+      f.root,
+      target.target.id,
+      "settled",
+    )
+    releaseCreate.resolve()
+    try {
+      await started.runtime.tick()
+      await inspectionStarted.promise
+      expect(
+        await started.runtime.command(
+          { requestID: "cancel-pending-publication", action: "cancel", planID },
+          "owner",
+        ),
+      ).toMatchObject({ status: "cancelling" })
+      releaseInspection.resolve()
+      await settled.done
+      expect(pushCount).toBe(0)
+      expect(createCount).toBe(0)
+      expect(
+        new PublicationStore(started.store.repository).read(f.root, target.target.id),
+      ).toBeUndefined()
+    } finally {
+      releaseInspection.resolve()
+      settled.unsubscribe()
+      await started.runtime.stop()
+    }
+    return
+  }
   const publicationAttempts = taskScoped ? 3 : 1
   if (taskScoped) {
     advancedBase = commitChild(f.root, baseRevision, "Advance the target base before publication")
@@ -956,4 +995,8 @@ test("settles a reviewed plan after its exact verified PR merge without republis
 
 test("settles only a reviewed merged-PR member whose artifact is contained", async () => {
   await runPublicationScenario(false, false, true)
+})
+
+test("cancelling an accepted plan during GitHub readback retires publication before any write", async () => {
+  await runPublicationScenario(false, false, false, true)
 })

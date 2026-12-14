@@ -19,6 +19,7 @@ export type PublicationHost = {
   publish(
     input: PublicationInput & {
       directory: string
+      assertNotCancelled?: () => void
       expectedRemoteHead?: string | null
       boundPullRequest?: { id: string; number: number; url: string }
     },
@@ -158,7 +159,12 @@ export class PublicationService {
   }
 
   private async publishWithLease(row: PublicationRow, controller: AbortController): Promise<void> {
+    const assertNotCancelled = () => {
+      if (this.store.retireCancelled(row.leaseOwner!, row.id))
+        throw new Error("Publication cancelled before submitting to GitHub")
+    }
     try {
+      assertNotCancelled()
       const initialBoundPullRequest = this.boundPullRequest(row, true)
       if (initialBoundPullRequest) await this.options.reconcileTaskPR?.(row.targetID)
       const current = this.store.renewForPublish(
@@ -172,16 +178,19 @@ export class PublicationService {
       const boundPullRequest = this.boundPullRequest(current)
       if (!sameBoundPullRequest(initialBoundPullRequest, boundPullRequest, current.repository))
         throw new Error("The bound pull request changed during publication reconciliation")
+      assertNotCancelled()
       const result = await this.options.host.publish(
         {
           ...current,
           directory: current.projectDirectory,
+          assertNotCancelled,
           expectedRemoteHead: current.publishedCommit,
           boundPullRequest,
         },
         controller.signal,
       )
       this.bindPublishedPullRequest(current, result)
+      assertNotCancelled()
       await this.options.onPublished?.(current, result, {
         hadBoundPullRequest: Boolean(boundPullRequest),
         initialLinkPending: current.publishedCommit === null,
@@ -190,6 +199,7 @@ export class PublicationService {
       if (!this.store.markPublished(current.leaseOwner!, current.id, result, this.now()))
         throw new Error("Publication lease was lost before recording success")
     } catch (error) {
+      if (this.store.retireCancelled(row.leaseOwner!, row.id)) return
       const retry = this.store.markRetry(
         row.leaseOwner!,
         row.id,

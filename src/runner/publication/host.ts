@@ -484,10 +484,16 @@ export async function publishReviewedCommit(
   input: PublicationInput,
   command: HostCommand = defaultCommand,
   signal?: AbortSignal,
+  assertNotCancelled?: () => void,
 ): Promise<PublicationResult> {
   const providedCommand = command
   const run: HostCommand = (directory, executable, args) => {
     if (signal?.aborted) throw new Error("Publication aborted")
+    if (
+      (executable === "git" && args[0] === "push") ||
+      (executable === "gh" && args[0] === "pr" && args[1] === "create")
+    )
+      assertNotCancelled?.()
     return providedCommand(directory, executable, args, signal)
   }
   command = run
