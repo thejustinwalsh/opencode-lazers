@@ -18,7 +18,7 @@ On a collapsed row with an attached GitHub PR, its icon appears beside the task-
 
 Select a task to review its objective, done-when checklist, dependencies, worker activity, checks, and result below the divider. Changing the filter keeps the selection. The panel offers **Start** only when a plan can start under the runtime's rules.
 
-The runtime schedules **Queued** work: it checks plan eligibility, dependencies, and capacity before assigning a worker. If a row says **Waiting**, **Blocked**, or **Paused**, select it to see the hold reason; **Waiting on** lists task or plan blockers.
+The runtime schedules **Queued** work: it checks plan eligibility, dependencies, and capacity before assigning a worker. On a **Waiting**, **Blocked**, or **Paused** row, hover the state glyph to read its state and recorded reason. Select the task to see its hold-reason callout and **Waiting on** task and plan blockers; see **Delegated-agent capacity** below for capacity-only waits.
 
 **Accepted** means the worker is done, not that the task is integrated. The bound Architect reviews the result and checks, then requests changes or stages and starts an integration review with `lz-integration-review`. Once started, the runtime dispatches an Auditor to review the candidate and report findings. The Architect makes the integration decision.
 
