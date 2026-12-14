@@ -674,7 +674,7 @@ function recordMergedPlanCloseout(input: IntegrationInput) {
   return { status: "cleanup-requested", version: store.plan(plan.id)!.version }
 }
 
-/** Settle a plan delivered through separate targets using the Architect's recorded task decisions. */
+/** Settle a plan using the Architect's recorded task closeouts. */
 export function settleTaskDeliveredPlan(
   store: RunnerStore,
   planID: string,
@@ -682,13 +682,10 @@ export function settleTaskDeliveredPlan(
   fence: number,
 ) {
   const project = store.repository.projectDirectory
-  const separateTargets = (db: Database) => {
-    const landings = taskDeliveryLandingsIn(db, project, planID)
-    if (landings && new Set(landings.map(({ targetID }) => targetID)).size > 1) return landings
-  }
-  if (!store.read(separateTargets)) return
+  const readLandings = (db: Database) => taskDeliveryLandingsIn(db, project, planID)
+  if (!store.read(readLandings)) return
   store.fencedAtomic(owner, fence, (db) => {
-    const taskDeliveries = separateTargets(db)
+    const taskDeliveries = readLandings(db)
     if (!taskDeliveries) return
     const updated = db
       .query<{ artifact: string }, [string, string]>(

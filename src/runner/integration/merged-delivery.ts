@@ -13,7 +13,7 @@ export type TaskDeliveryLanding = {
   reviewedCommit: string
 }
 
-/** Read current task closeouts. A publication receipt or an observed merge alone is insufficient. */
+/** Match recorded task decisions to current verified deliveries by artifact, target and PR. */
 export function taskDeliveryLandingsIn(
   db: Database,
   project: string,
@@ -38,13 +38,17 @@ export function taskDeliveryLandingsIn(
            AND event.task_id=node.task_id AND event.event='TASK_INTEGRATION_RECORDED'
            AND json_extract(event.payload,'$.artifact')=node.artifact
            AND json_extract(event.payload,'$.targetID')=delivery.target_id
+           AND json_extract(event.payload,'$.mergedDelivery.scope')='task'
            AND json_extract(event.payload,'$.mergedDelivery.pullRequestID')=delivery.pull_request_id
        )) AS recorded
      FROM runner_nodes node
-     LEFT JOIN code_review_integration_target_tasks target ON target.project_directory=?
+     JOIN runner_plans plan ON plan.id=node.plan_id
+     LEFT JOIN code_review_integration_target_tasks target ON target.project_directory=plan.project_directory
        AND target.task_id=node.task_id
-     LEFT JOIN runner_pr_deliveries delivery USING(project_directory,target_id)
-     WHERE node.plan_id=? AND node.ordinal>?
+     LEFT JOIN runner_pr_deliveries delivery ON delivery.project_directory=target.project_directory
+       AND delivery.target_id=target.target_id
+     WHERE plan.project_directory=? AND plan.id=? AND plan.state='accepted'
+       AND plan.artifact IS NOT NULL AND node.ordinal>?
      ORDER BY node.ordinal LIMIT 100`,
   )
   const result: TaskDeliveryLanding[] = []
