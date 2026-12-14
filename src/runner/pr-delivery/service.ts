@@ -790,7 +790,7 @@ export class PrDeliveryService {
             })
           }
         }
-        await this.enroll(observed, observation, policy, requestSignal)
+        await this.enroll(observed, observation, policy, ticket, requestSignal)
         return observed
       })
       .catch((error) => {
@@ -820,6 +820,7 @@ export class PrDeliveryService {
     row: PrDeliveryRow,
     observation: PrDeliveryObservation,
     policy: ReviewPolicy,
+    ticket: string,
     signal: AbortSignal,
   ): Promise<void> {
     const target = this.targets.target(row.targetID)?.target
@@ -888,12 +889,20 @@ export class PrDeliveryService {
           expectedBaseRevision: observation.baseRevision,
           canPromoteDraft,
           canMentionApp: (login) =>
-            this.options.repository.read(
-              (db) =>
-                readPrDeliveryIn(db, row.projectDirectory, row.targetID)?.version === row.version &&
+            this.options.repository.read((db) => {
+              const current = readPrDeliveryIn(db, row.projectDirectory, row.targetID)
+              const target = this.targets.targetIn(db, row.targetID)
+              return (
+                current?.version === row.version &&
+                current.leaseOwner === ticket &&
+                (current.leaseExpiresAt ?? 0) > this.now() &&
+                target?.observedHead === row.reviewedHead &&
+                target.target.baseBranch === row.expectedBaseBranch &&
+                target.target.baseRevision === row.expectedBaseRevision &&
                 repositoryReviewIn(db, row.projectDirectory).reviewMentionApps?.includes(login) ===
-                  true,
-            ),
+                  true
+              )
+            }),
           policy: {
             promoteDraft: policy.promoteDraft === true && canPromoteDraft(),
             draftChecks,
@@ -904,7 +913,7 @@ export class PrDeliveryService {
             previousReviewers: previous.map((review) => review.author!),
           },
         },
-        signal,
+        AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]),
       )
       signal.throwIfAborted()
       requested = result.requestedReviewers

@@ -26,6 +26,13 @@ const FIRST_WINDOW = 16
 
 const scopeKey = (scope: ProjectScope) => (scope.kind === "global" ? "global" : scope.key)
 
+type PlanWorkspaceMode = ProjectView["settings"]["planWorkspaceMode"]
+/** The plan workspace modes in the per-project select, default first: isolated is the PR-based workflow. */
+const WORKSPACE_MODE_CHOICES: readonly { value: PlanWorkspaceMode; label: string }[] = [
+  { value: "isolated", label: "Isolated" },
+  { value: "shared", label: "Shared" },
+]
+
 /** A number field that saves as the owner types: a valid number stores it, an empty field clears it. */
 function parseField(text: string, whole: boolean): { value: number | null } | { error: string } {
   const trimmed = text.trim()
@@ -34,6 +41,20 @@ function parseField(text: string, whole: boolean): { value: number | null } | { 
   if (!Number.isFinite(value) || value <= 0 || (whole && !Number.isInteger(value)))
     return { error: whole ? "Enter a whole number of 1 or more." : "Enter a number above 0." }
   return { value }
+}
+
+/**
+ * The minimum-approvals draft as the text to save. Unlike `parseField`, an empty field is not a
+ * clear: `Number("")` is 0, which would silently relax the review rules, so a cleared draft answers
+ * with an error and the saved count stands until a value is entered. A typed 0 is intentional.
+ */
+function approvalsField(
+  draft: string | undefined,
+  saved: number,
+): { value: string } | { error: string } {
+  if (draft === undefined) return { value: String(saved) }
+  if (!draft.trim()) return { error: "Enter a whole number of 0 to 50." }
+  return { value: draft }
 }
 
 /**
@@ -308,7 +329,9 @@ export function setupProjects(ctx: Ctx) {
       const [mentionApps, setMentionApps] = createSignal<string>()
       const savedMentionApps = () => settings().reviewMentionApps?.join(", ") ?? ""
       const save = async () => {
-        const approvals = count() ?? String(settings().requiredHumanApprovals)
+        const approvalsDraft = approvalsField(count(), settings().requiredHumanApprovals)
+        if ("error" in approvalsDraft) return refuse(props.project.key, approvalsDraft.error)
+        const approvals = approvalsDraft.value
         const names = jobs() ?? settings().retryTestJobs.join(", ")
         const draftNames = draftJobs() ?? settings().draftChecks?.join(", ") ?? ""
         const confidence = (cutoff() ?? savedCutoff()).trim()
@@ -353,68 +376,89 @@ export function setupProjects(ctx: Ctx) {
       return (
         <Ui.SettingsRow
           title={`PR rules for ${props.project.name}`}
-          description="Set the minimum human approvals and the GitHub Actions test jobs to retry once before waking the Architect."
+          description={
+            <span class="lazers-projects-detail">
+              <span>
+                Set the minimum human approvals and the GitHub Actions test jobs to retry once
+                before waking the Architect.
+              </span>
+              <span class="lazers-projects-fields">
+                <label class="lazers-projects-field">
+                  <span>Human approvals</span>
+                  <span class="lazers-projects-number">
+                    <Ui.TextInput
+                      label="Minimum human approvals"
+                      class="lazers-settings-number"
+                      value={count() ?? String(settings().requiredHumanApprovals)}
+                      onInput={setCount}
+                      onSubmit={save}
+                    />
+                  </span>
+                </label>
+                <label class="lazers-projects-field">
+                  <span>Required draft checks</span>
+                  <span class="lazers-projects-names">
+                    <Ui.TextInput
+                      label="Required draft check names, separated by commas"
+                      value={draftJobs() ?? settings().draftChecks?.join(", ") ?? ""}
+                      onInput={setDraftJobs}
+                      onSubmit={save}
+                    />
+                  </span>
+                </label>
+                <label class="lazers-projects-field">
+                  <span>Test jobs</span>
+                  <span class="lazers-projects-names">
+                    <Ui.TextInput
+                      label="Test jobs to retry, separated by commas"
+                      value={jobs() ?? settings().retryTestJobs.join(", ")}
+                      onInput={setJobs}
+                      onSubmit={save}
+                    />
+                  </span>
+                </label>
+                <label class="lazers-projects-field">
+                  <span>Mention review apps</span>
+                  <span class="lazers-projects-names">
+                    <Ui.TextInput
+                      label="Review app GitHub logins to mention, separated by commas"
+                      placeholder="@pullfrog"
+                      value={mentionApps() ?? savedMentionApps()}
+                      onInput={setMentionApps}
+                      onSubmit={save}
+                    />
+                  </span>
+                </label>
+                <label class="lazers-projects-field">
+                  <span>Comment skip confidence</span>
+                  <span class="lazers-projects-number">
+                    <Ui.TextInput
+                      label="Comment skip confidence (0.5–1, blank to disable)"
+                      value={cutoff() ?? savedCutoff()}
+                      onInput={setCutoff}
+                      onSubmit={save}
+                    />
+                  </span>
+                </label>
+              </span>
+            </span>
+          }
         >
-          <label>
-            Human approvals{" "}
-            <Ui.TextInput
-              label="Minimum human approvals"
-              class="lazers-settings-number"
-              value={count() ?? String(settings().requiredHumanApprovals)}
-              onInput={setCount}
-              onSubmit={save}
-            />
-          </label>
-          <label>
-            Required draft checks{" "}
-            <Ui.TextInput
-              label="Required draft check names, separated by commas"
-              value={draftJobs() ?? settings().draftChecks?.join(", ") ?? ""}
-              onInput={setDraftJobs}
-              onSubmit={save}
-            />
-          </label>
-          <label>
-            Test jobs{" "}
-            <Ui.TextInput
-              label="Test jobs to retry, separated by commas"
-              value={jobs() ?? settings().retryTestJobs.join(", ")}
-              onInput={setJobs}
-              onSubmit={save}
-            />
-          </label>
-          <label>
-            Mention review apps{" "}
-            <Ui.TextInput
-              label="Review app GitHub logins to mention, separated by commas"
-              placeholder="@pullfrog"
-              value={mentionApps() ?? savedMentionApps()}
-              onInput={setMentionApps}
-              onSubmit={save}
-            />
-          </label>
-          <label>
-            Comment skip confidence{" "}
-            <Ui.TextInput
-              label="Comment skip confidence (0.5–1, blank to disable)"
-              value={cutoff() ?? savedCutoff()}
-              onInput={setCutoff}
-              onSubmit={save}
-            />
-          </label>
-          <Ui.Button
-            size="small"
-            disabled={
-              count() === undefined &&
-              jobs() === undefined &&
-              draftJobs() === undefined &&
-              mentionApps() === undefined &&
-              cutoff() === undefined
-            }
-            onClick={save}
-          >
-            Save PR rules
-          </Ui.Button>
+          <div class="lazers-projects-controls">
+            <Ui.Button
+              size="small"
+              disabled={
+                count() === undefined &&
+                jobs() === undefined &&
+                draftJobs() === undefined &&
+                mentionApps() === undefined &&
+                cutoff() === undefined
+              }
+              onClick={save}
+            >
+              Save PR rules
+            </Ui.Button>
+          </div>
         </Ui.SettingsRow>
       )
     }
@@ -630,6 +674,54 @@ export function setupProjects(ctx: Ctx) {
       </Ui.SettingsRow>
     )
 
+    const PlanWorkspaceModeRow = (props: { project: ProjectView }) => {
+      const id = () => `${props.project.key}:planWorkspaceMode`
+      return (
+        <Ui.SettingsRow
+          title={
+            <SettingLabel child name="Plan workspace mode" hint={`in ${props.project.name}`} />
+          }
+          description={
+            <span class="lazers-projects-detail">
+              <span>
+                Where a new plan’s tasks work: isolated gives each task its own worktree, shared
+                keeps the plan’s writers serialized in one checkout. A plan that names its own mode
+                still wins.
+              </span>
+              <Show when={refusals()[id()]}>
+                {(message) => (
+                  <span class="lazers-projects-refusal" role="alert">
+                    {message()}
+                  </span>
+                )}
+              </Show>
+            </span>
+          }
+        >
+          <Ui.Select
+            label={`Plan workspace mode for ${props.project.name}`}
+            value={
+              props.project.settings.planWorkspaceMode ??
+              projectSettingDefs.planWorkspaceMode.builtIn
+            }
+            options={WORKSPACE_MODE_CHOICES}
+            onChange={(value) =>
+              void write(id(), () =>
+                ctx.client.rpc(Projects).setSetting(
+                  {
+                    scope: { kind: "project", key: props.project.key },
+                    name: "planWorkspaceMode",
+                    value,
+                  },
+                  { signal: signal() },
+                ),
+              )
+            }
+          />
+        </Ui.SettingsRow>
+      )
+    }
+
     return (
       <>
         <Ui.SettingsSection
@@ -683,6 +775,7 @@ export function setupProjects(ctx: Ctx) {
                 <VerificationGroup ctx={ctx} project={project} transport={transport} />
                 <PlanningSwitch project={project} />
                 <WorktreeCopyOnWriteSwitch project={project} />
+                <PlanWorkspaceModeRow project={project} />
               </>
             )}
           </For>
@@ -706,6 +799,8 @@ const projectsStyles = `
 .lazers-projects-fields { display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; margin-top:4px; }
 .lazers-projects-number { display:inline-flex; width:96px; min-width:0; }
 .lazers-projects-number > * { width:100%; min-width:0; }
+.lazers-projects-names { display:inline-flex; width:200px; max-width:100%; min-width:0; }
+.lazers-projects-names > * { width:100%; min-width:0; }
 .lazers-projects-path { color:var(--text-weak); font-family:var(--font-family-mono, ui-monospace, monospace); font-size:12px; overflow-wrap:anywhere; }
 .lazers-projects-note { color:var(--text-weak); font-size:12px; }
 .lazers-projects-refusal { color:var(--text-critical-base, var(--icon-critical-base)); font-size:12px; }

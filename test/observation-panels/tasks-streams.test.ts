@@ -686,7 +686,9 @@ test("a collapsed task opens its own PR in the system browser and follows GitHub
         pullRequest: { id: "PR52", number: 52, url, title: null },
       }),
     )
-    const waitFor = (state: string) => until(() => link()?.dataset.status === state)
+    // The anchor's accessible name carries the observed status; the wait follows it.
+    const waitFor = (state: string) =>
+      until(() => Boolean(link()?.getAttribute("aria-label")?.endsWith(`· ${state}`)))
     await waitFor("Attached")
     expect(link()!.nextElementSibling?.closest(".lazers-tasks-row-signals")).toBeTruthy()
     expect(link()!.getAttribute("aria-label")).toContain("PR #52")
