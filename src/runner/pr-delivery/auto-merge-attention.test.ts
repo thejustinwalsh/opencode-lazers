@@ -369,7 +369,7 @@ test("even an acknowledged deferred request cannot claim an exact-head foreign m
   }
 })
 
-test("a new enable-disable cycle returns control without an intermediate enabled read", () => {
+test("two new enable-disable cycles return control while the saved anchor is still visible", () => {
   const f = ledgerFixture()
   try {
     const now = Date.parse("2026-01-01T00:00:00Z")
@@ -392,24 +392,35 @@ test("a new enable-disable cycle returns control without an intermediate enabled
       f.delivery.observe("/project", f.targetID, openRemote(f, reviewFacts(f, facts)))
     observe({ autoMergeEnabled: false })
     expect(submissionState(f)).toBe("submitted")
-    const cycle = (
+    const cycles = (
       createdAt: string,
       anchor = "baseline",
-    ): GithubReviewFacts["autoMergeTimeline"] => ({
+      secondEnable = "enabled-again",
+    ): NonNullable<GithubReviewFacts["autoMergeTimeline"]> => ({
       hasPreviousPage: true,
       events: [
         { id: anchor, kind: "disabled", createdAt: "2025-12-31T23:59:59Z" },
         { id: "enabled", kind: "enabled", createdAt: enabledAt },
         { id: "disabled", kind: "disabled", createdAt },
+        { id: secondEnable, kind: "enabled", createdAt: "2026-01-01T00:00:03Z" },
+        { id: "disabled-again", kind: "disabled", createdAt: "2026-01-01T00:00:04Z" },
       ],
     })
-    for (const createdAt of ["invalid", enabledAt, "2026-01-01T00:00:00Z"]) {
-      observe({ autoMergeEnabled: false, autoMergeTimeline: cycle(createdAt) })
+    for (const timeline of [
+      cycles("invalid"),
+      cycles(enabledAt),
+      cycles("2026-01-01T00:00:01.500Z"),
+      cycles("2026-01-01T00:00:00Z"),
+      cycles("2026-01-01T00:00:02Z", "other"),
+      cycles("2026-01-01T00:00:02Z", "baseline", "enabled"),
+    ]) {
+      observe({ autoMergeEnabled: false, autoMergeTimeline: timeline })
       expect(submissionState(f)).toBe("submitted")
     }
-    observe({ autoMergeEnabled: false, autoMergeTimeline: cycle("2026-01-01T00:00:02Z", "other") })
+    const timeline = cycles("2026-01-01T00:00:02Z")
+    observe({ autoMergeEnabled: true, autoMergeTimeline: timeline })
     expect(submissionState(f)).toBe("submitted")
-    observe({ autoMergeEnabled: false, autoMergeTimeline: cycle("2026-01-01T00:00:02Z") })
+    observe({ autoMergeEnabled: false, autoMergeTimeline: timeline })
     expect(submissionState(f)).toBe("disabled")
     expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(false)
     expect(
@@ -420,7 +431,7 @@ test("a new enable-disable cycle returns control without an intermediate enabled
       ),
     ).toEqual({ disposition: "manual", due_at: expect.any(Number) })
     expect(
-      f.delivery.observe("/project", f.targetID, mergedRemote(f, "2026-01-01T00:00:03Z")).state,
+      f.delivery.observe("/project", f.targetID, mergedRemote(f, "2026-01-01T00:00:05Z")).state,
     ).toBe("merged")
     expect(completionCount(f)).toBe(0)
   } finally {

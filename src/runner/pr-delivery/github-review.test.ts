@@ -187,6 +187,20 @@ test("collects current-head reviews, requested reviewers, threads, conversation 
   await expect(observeGithubReview({ ...input, command: staleGraph })).rejects.toThrow(
     "GitHub pull request head changed during GraphQL review observation",
   )
+  const unverifiedTimeline: StackHostCommand = async (directory, executable, args, signal) => {
+    const result = await command(directory, executable, args, signal)
+    if (!args.includes("graphql")) return result
+    expect(args.join(" ")).toContain(
+      "timelineItems(last:5,itemTypes:[AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT])",
+    )
+    return {
+      ...result,
+      stdout: result.stdout.replace("AutoMergeDisabledEvent", "AutoRebaseEnabledEvent"),
+    }
+  }
+  expect(
+    (await observeGithubReview({ ...input, command: unverifiedTimeline })).autoMergeTimeline,
+  ).toBeUndefined()
 })
 
 test("fails closed when GitHub repeats a review page cursor", async () => {

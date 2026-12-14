@@ -1,3 +1,5 @@
+import { ghApiRead, type GhApiReadCommand } from "../stack-watch/gh-api-read.ts"
+
 export type GithubReviewComment = {
   id: number
   author: string | null
@@ -64,14 +66,9 @@ export type GithubReviewFacts = {
 
 type AutoMergeEvent = { id: string; kind: "enabled" | "disabled"; createdAt: string }
 
-type ReviewCommand = (
-  directory: string,
-  executable: "gh",
-  args: string[],
-  signal?: AbortSignal,
-) => Promise<{ code: number; stdout: string; stderr: string }>
-
-const autoMergeTimeline = `headRefOid state timelineItems(last:3,itemTypes:[AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){pageInfo{hasPreviousPage} nodes{__typename ... on AutoMergeEnabledEvent{id createdAt} ... on AutoMergeDisabledEvent{id createdAt}}}`
+// One saved anchor plus up to two complete enable/disable cycles.
+const autoMergeTimelineLimit = 5
+const autoMergeTimeline = `headRefOid state timelineItems(last:${autoMergeTimelineLimit},itemTypes:[AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){pageInfo{hasPreviousPage} nodes{__typename ... on AutoMergeEnabledEvent{id createdAt} ... on AutoMergeDisabledEvent{id createdAt}}}`
 const reviewQuery = `query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){pullRequest(number:$number){reviewDecision mergeable mergeStateStatus autoMergeRequest{enabledAt} viewerCanEnableAutoMerge ${autoMergeTimeline} author{login} reviewRequests(first:100){pageInfo{hasNextPage endCursor}nodes{requestedReviewer{__typename ... on User{login} ... on Bot{login} ... on Team{slug name}}}} comments(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt updatedAt url author{__typename login}}} reviews(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId author{__typename login} state body submittedAt updatedAt commit{oid}}} reviewThreads(first:100){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated comments(first:100){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt updatedAt url path line author{__typename login} commit{oid}}}}}}}}`
 
 const pageQueries = {
@@ -84,12 +81,12 @@ const pageQueries = {
 const threadPageQuery = `query($id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{comments(first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{databaseId body createdAt updatedAt url path line author{__typename login} commit{oid}}}}}}`
 
 async function json(
-  command: ReviewCommand,
+  command: GhApiReadCommand,
   directory: string,
   args: string[],
   signal?: AbortSignal,
 ) {
-  const result = await command(directory, "gh", args, signal)
+  const result = await ghApiRead(command, directory, args, signal)
   if (result.code !== 0) throw new Error(result.stderr || "GitHub review read failed")
   try {
     return JSON.parse(result.stdout) as unknown
@@ -293,7 +290,12 @@ function parseAutoMergeTimeline(value: unknown): GithubReviewFacts["autoMergeTim
   if (!value) return
   const { nodes, pageInfo } = object(value, "auto-merge timeline")
   const { hasPreviousPage } = object(pageInfo, "auto-merge timeline page")
-  if (!Array.isArray(nodes) || typeof hasPreviousPage !== "boolean") return
+  if (
+    !Array.isArray(nodes) ||
+    nodes.length > autoMergeTimelineLimit ||
+    typeof hasPreviousPage !== "boolean"
+  )
+    return
   const events: AutoMergeEvent[] = []
   for (const node of nodes) {
     const event = parseAutoMergeEvent(node)
@@ -360,7 +362,7 @@ function connection(
 
 async function paginateConnection(
   input: {
-    command: ReviewCommand
+    command: GhApiReadCommand
     directory: string
     host: string
     owner: string
@@ -383,7 +385,6 @@ async function paginateConnection(
       input.command,
       input.directory,
       [
-        "api",
         "--hostname",
         input.host,
         "graphql",
@@ -408,7 +409,7 @@ async function paginateConnection(
 }
 
 async function paginateThreadComments(
-  input: { command: ReviewCommand; directory: string; host: string; signal?: AbortSignal },
+  input: { command: GhApiReadCommand; directory: string; host: string; signal?: AbortSignal },
   thread: Record<string, unknown>,
 ): Promise<unknown[]> {
   const first = connection(
@@ -426,7 +427,6 @@ async function paginateThreadComments(
       input.command,
       input.directory,
       [
-        "api",
         "--hostname",
         input.host,
         "graphql",
@@ -453,7 +453,7 @@ async function paginateThreadComments(
 }
 
 type ReviewLocation = {
-  command: ReviewCommand
+  command: GhApiReadCommand
   directory: string
   host: string
   owner: string
@@ -467,7 +467,6 @@ export async function readReviewConversation(input: ReviewLocation, expected?: R
     input.command,
     input.directory,
     [
-      "api",
       "--hostname",
       input.host,
       "graphql",
@@ -538,7 +537,6 @@ export async function observeGithubReview(
     input.command,
     input.directory,
     [
-      "api",
       "--hostname",
       input.host,
       "--paginate",
@@ -565,7 +563,6 @@ export async function observeGithubReview(
     input.command,
     input.directory,
     [
-      "api",
       "--hostname",
       input.host,
       "--paginate",
@@ -605,7 +602,6 @@ export async function observeGithubReview(
       input.command,
       input.directory,
       [
-        "api",
         "--hostname",
         input.host,
         `repos/${input.owner}/${input.name}/pulls/${input.pullRequestNumber}`,

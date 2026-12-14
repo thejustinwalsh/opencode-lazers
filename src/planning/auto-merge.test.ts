@@ -385,13 +385,13 @@ test("auto merge submits a standalone PR with its current reviewed head and conf
   expect(
     repository.read((db) =>
       db
-        .query<{ submission_state: string }, [string, string]>(
-          `SELECT submission_state FROM runner_pr_auto_merge_submissions
+        .query<{ submission_state: string; receipt_kind: string }, [string, string]>(
+          `SELECT submission_state,receipt_kind FROM runner_pr_auto_merge_submissions
            WHERE project_directory=? AND target_id=?`,
         )
         .get("/project", targetID),
     ),
-  ).toEqual({ submission_state: "submitted" })
+  ).toEqual({ submission_state: "submitted", receipt_kind: "deferred" })
   delivery.observe("/project", targetID, {
     ...stale,
     review: {
@@ -782,10 +782,24 @@ function mergeAcknowledgement(args: string[], number = 8) {
   return {
     code: 0,
     stdout: "",
-    stderr: args.includes("--auto")
-      ? `✓ Pull request acme/project#${number} will be automatically merged when all requirements are met`
-      : `✓ Merged pull request acme/project#${number} (Reviewed PR)`,
+    stderr: withGhDiagnostics(
+      args.includes("--auto")
+        ? `✓ Pull request acme/project#${number} will be automatically merged when all requirements are met`
+        : `✓ Merged pull request acme/project#${number} (Reviewed PR)`,
+    ),
   }
+}
+
+function withGhDiagnostics(status: string) {
+  return [
+    ...(status ? [status, ""] : []),
+    "A new release of gh is available: 2.102.0 → 2.103.0",
+    "To upgrade, run: brew upgrade gh",
+    "https://github.com/cli/cli/releases/tag/v2.103.0",
+    "",
+    "! Could not refresh the token of account octocat on github.com: network timeout. The token has expired or is about to expire, so requests may fail until a refresh succeeds.",
+    "Telemetry payload: none",
+  ].join("\n")
 }
 
 type StandaloneFixture = {
@@ -1002,7 +1016,22 @@ test("GitHub not offering deferred auto-merge submits an ordinary immediate merg
           observePullRequest: async () =>
             standaloneRemote(f.head, f.base, standaloneReview(f.head, { autoMergeAllowed: false })),
         },
-        command: mergeMethodsCommand(calls),
+        command: async (directory, executable, args, _signal, env) => {
+          expect(env).toMatchObject({
+            GH_FORCE_TTY: args[0] === "api" ? "" : "80",
+            NO_COLOR: "1",
+            CLICOLOR_FORCE: "0",
+            GH_NO_UPDATE_NOTIFIER: "1",
+          })
+          const result = await mergeMethodsCommand(calls)(directory, executable, args)
+          return {
+            ...result,
+            stderr: result.stderr.replace(
+              "Telemetry payload: none",
+              'Telemetry payload:\n{\n  "events": [{ "event_name": "command.execute" }]\n}',
+            ),
+          }
+        },
       }),
     ).toBe("submitted")
     expect(calls).toEqual([
@@ -1071,8 +1100,10 @@ test("GitHub not offering deferred auto-merge submits an ordinary immediate merg
 test.each([
   "Pull request is in clean status",
   "Pull request Pull request is in clean status",
+  "Protected branch rules not configured for this branch",
   "Pull request Protected branch rules not configured for this branch",
   "Auto merge is not allowed for this repository",
+  "Pull request Auto merge is not allowed for this repository",
 ])(
   "GitHub refusing the deferred mutation (%s) falls through to an immediate merge",
   async (message) => {
@@ -1101,7 +1132,7 @@ test.each([
               ? {
                   code: 1,
                   stdout: "",
-                  stderr: `GraphQL: ${message} (enablePullRequestAutoMerge)`,
+                  stderr: withGhDiagnostics(`GraphQL: ${message} (enablePullRequestAutoMerge)`),
                 }
               : result
           },
@@ -1517,15 +1548,37 @@ function failedImmediateMergeCommand(calls: string[][]) {
   }
 }
 
-test.each(["", "! Pull request acme/project#8 was already merged"])(
-  "an exit zero without the merge mutation status is not a receipt (%j)",
-  async (stderr) => {
+const explicitRefusal = "GraphQL: Pull request is in clean status (enablePullRequestAutoMerge)"
+const mergeStatus = "✓ Merged pull request acme/project#8 (Reviewed PR)"
+const deferredStatus =
+  "✓ Pull request acme/project#8 will be automatically merged when all requirements are met"
+
+test.each([
+  [0, ""],
+  [1, ""],
+  [0, "! Pull request acme/project#8 was already merged"],
+  [0, "✓ Pull request acme/project#8 will be added to the merge queue for main when ready"],
+  [0, "✓ Squashed and merged pull request acme/project#8 (Reviewed PR)"],
+  [0, mergeStatus.replace("acme/project", "acme/other")],
+  [0, deferredStatus.replace("#8", "#9")],
+  [0, `warning: ${mergeStatus}`],
+  [0, `${mergeStatus}\n${deferredStatus}`],
+  [0, `${deferredStatus}\n${explicitRefusal}`],
+  [1, `${explicitRefusal}\nGraphQL: unexpected error (enablePullRequestAutoMerge)`],
+  [1, `warning: ${explicitRefusal}`],
+  [1, `! The merge strategy for main is set by the merge queue\n${explicitRefusal}`],
+  [1, explicitRefusal.replace("enablePullRequestAutoMerge", "mergePullRequest")],
+  [0, explicitRefusal],
+  [1, mergeStatus],
+])(
+  "an uncertain mutation result does not mint a receipt or fall through (exit %i, %j)",
+  async (code, status) => {
     const f = standaloneAutoMergeFixture()
     f.install()
     try {
       const calls: string[][] = []
-      expect(
-        await autoMergeReviewAction({
+      const attempt = () =>
+        autoMergeReviewAction({
           repository: f.repository,
           controls: unavailableControls,
           directory: "/project",
@@ -1535,16 +1588,21 @@ test.each(["", "! Pull request acme/project#8 was already merged"])(
               standaloneRemote(
                 f.head,
                 f.base,
-                standaloneReview(f.head, { autoMergeAllowed: false }),
+                standaloneReview(f.head, { autoMergeAllowed: true }),
               ),
           },
           command: async (directory, executable, args) => {
             const result = await mergeMethodsCommand(calls)(directory, executable, args)
-            return args[0] === "pr" ? { ...result, stderr } : result
+            return args[0] === "pr"
+              ? { ...result, code, stderr: withGhDiagnostics(status) }
+              : result
           },
-        }),
-      ).toBe("manual")
+        })
+      expect(await attempt()).toBe("manual")
       expect(calls.map((args) => args[0])).toEqual(["api", "pr"])
+      expect(calls[1]).toContain("--auto")
+      expect(await attempt()).toBe("manual")
+      expect(calls.filter((args) => args[0] === "pr")).toHaveLength(1)
       expect(f.submissionRow()).toMatchObject({ submission_state: "attempted" })
       expect(
         new PrDeliveryStore(f.repository).observe(
