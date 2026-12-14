@@ -298,29 +298,28 @@ function hasNewDisable(
   timeline: NonNullable<GithubReviewFacts["autoMergeTimeline"]>,
   baseline: DeferredBaseline,
 ): boolean {
-  const enable = timeline.events.at(-2)
-  const disable = timeline.events.at(-1)
   // The disable is a reason to hand back control, never proof of who enabled
-  // or merged. Require an explicit new cycle after the captured timeline
-  // tail; absent or same-second evidence does not invalidate an ack.
-  if (
-    enable?.kind !== "enabled" ||
-    disable?.kind !== "disabled" ||
-    !extendsTimelineBaseline(timeline, baseline.eventID)
-  )
-    return false
-  const enabledAt = timestamp(enable.createdAt)
-  return enabledAt > baseline.githubFenceAt && timestamp(disable.createdAt) > enabledAt
+  // or merged. Require an uninterrupted suffix of complete cycles after
+  // the captured tail, or a complete history if the baseline was empty.
+  const { events, hasPreviousPage } = timeline
+  if (new Set(events.map(({ id }) => id)).size !== events.length) return false
+  const anchor = baseline.eventID ? events.findIndex(({ id }) => id === baseline.eventID) : -1
+  if (anchor === -1 && (baseline.eventID || hasPreviousPage)) return false
+  const suffix = events.slice(anchor + 1)
+  if (!suffix.length || suffix.length % 2 !== 0) return false
+  const fenceSecond = Math.floor(baseline.githubFenceAt / 1000)
+  const anchorSecond = anchor < 0 ? fenceSecond : eventSecond(events[anchor]!.createdAt)
+  let previous = Math.max(fenceSecond, anchorSecond)
+  return suffix.every(({ kind, createdAt }, index) => {
+    const second = eventSecond(createdAt)
+    if (kind !== (index % 2 === 0 ? "enabled" : "disabled") || !(second > previous)) return false
+    previous = second
+    return true
+  })
 }
 
-function extendsTimelineBaseline(
-  timeline: NonNullable<GithubReviewFacts["autoMergeTimeline"]>,
-  eventID: string,
-): boolean {
-  if (new Set(timeline.events.map(({ id }) => id)).size !== timeline.events.length) return false
-  return eventID
-    ? timeline.events.at(-3)?.id === eventID
-    : !timeline.hasPreviousPage && timeline.events.length === 2
+function eventSecond(createdAt: string): number {
+  return Math.floor(timestamp(createdAt) / 1000)
 }
 
 /**
