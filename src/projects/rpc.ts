@@ -366,8 +366,8 @@ export function projectsOperations(
         const completed =
           window?.completed ??
           db
-            .query<{ sequence: number; action_json: string }, [string, number]>(
-              `SELECT sequence,action_json FROM runner_pr_auto_merge_completions
+            .query<{ sequence: number; action_id: string; action_json: string }, [string, number]>(
+              `SELECT sequence,action_id,action_json FROM runner_pr_auto_merge_completions
              WHERE project_directory=? AND sequence>?
              ORDER BY sequence LIMIT 100`,
             )
@@ -419,9 +419,9 @@ export function projectsOperations(
         const action = ReviewAttentionAction.safeParse(parseStoredActionJSON(row.action_json))
         if (
           !action.success ||
-          (completionSweep &&
-            (action.data.kind !== "autoMergeCompleted" ||
-              action.data.projectDirectory !== repository.projectDirectory))
+          action.data.kind !== "autoMergeCompleted" ||
+          action.data.projectDirectory !== repository.projectDirectory ||
+          action.data.id !== row.action_id
         )
           return []
         return [{ sequence: row.sequence, action: action.data }]

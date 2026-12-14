@@ -73,8 +73,8 @@ export function pendingAttentionPageIn(
       .get(project, floor)?.sequence
   if (through === undefined) return { completed: [], sweep: start }
   const completed = db
-    .query<CompletionRow, [string, number, number]>(
-      `SELECT pending.sequence, completion.action_json
+    .query<CompletionRow & { action_id: string }, [string, number, number]>(
+      `SELECT pending.sequence, completion.action_id, completion.action_json
        FROM project_completion_attention_pending pending
        JOIN runner_pr_auto_merge_completions completion ON completion.sequence=pending.sequence
        WHERE pending.project_directory=? AND pending.sequence>? AND pending.sequence<=?

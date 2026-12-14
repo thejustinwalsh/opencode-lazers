@@ -645,6 +645,17 @@ test("review attention skips a full page of corrupt live actions and advances th
         3,
       )
       insertCompletion.get(projectDirectory, "invalid-json", "{not json", 4)
+      insertCompletion.get(
+        projectDirectory,
+        "mismatched-id",
+        JSON.stringify({
+          ...ordinary,
+          id: `auto-merge-completed:${actionID}:${f.targetID}:${f.head}`,
+          kind: "autoMergeCompleted",
+          pullRequestNumber: 999,
+        }),
+        5,
+      )
       return insertCompletion.get(projectDirectory, "null-json", "null", 5)!.sequence
     })
     const operations = projectsOperations(f.repository, {
@@ -664,6 +675,10 @@ test("review attention skips a full page of corrupt live actions and advances th
       },
     ])
     expect(view.autoMergeCompletions.nextCursor).toBe(lastSequence)
+    const swept = output.parse(
+      await operations.reviewAttention("session-1", 0, { after: 0, through: null }),
+    )
+    expect(swept.ok && swept.autoMergeCompletions.items).toEqual(view.autoMergeCompletions.items)
     expect(output.parse(await operations.reviewAttention("session-1", lastSequence))).toEqual({
       ok: true,
       actions: [ordinary],
