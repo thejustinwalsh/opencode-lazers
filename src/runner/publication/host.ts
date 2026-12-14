@@ -38,6 +38,7 @@ export type PublishedPullRequest = {
   baseRefName: string
   headRefName: string
   headRefOid: string
+  mergeCommit?: { oid: string } | null
 }
 
 export type PublicationResult = {
@@ -369,6 +370,7 @@ const pullSchema = z.object({
   baseRefName: z.string(),
   headRefName: z.string(),
   headRefOid: z.string().refine(isObjectID),
+  mergeCommit: z.object({ oid: z.string().refine(isObjectID) }).nullish(),
   headRepository: z.object({ nameWithOwner: z.string() }).nullish(),
   isCrossRepository: z.boolean().optional(),
 })
@@ -376,7 +378,7 @@ const pullSchema = z.object({
 function parsePullRequest(
   value: unknown,
   input: PublicationInput,
-  options: { requireHead?: boolean; allowBaseMismatch?: boolean } = {},
+  options: { requireHead?: boolean; allowBaseMismatch?: boolean; allowMerged?: boolean } = {},
 ): PublishedPullRequest {
   const parsed = pullSchema.safeParse(value)
   if (!parsed.success) throw new Error("GitHub returned an invalid pull request identity")
@@ -393,7 +395,7 @@ function parsePullRequest(
     pull.headRefName !== input.branch
   )
     throw new Error("GitHub pull request branches differ from the recorded target")
-  if (pull.state !== "OPEN")
+  if (pull.state !== "OPEN" && !(options.allowMerged && pull.state === "MERGED"))
     throw new Error("A closed or merged GitHub pull request must be dispositioned")
   if (options.requireHead !== false && pull.headRefOid !== input.reviewedCommit)
     throw new Error("GitHub pull request head differs from the reviewed commit")
@@ -401,13 +403,13 @@ function parsePullRequest(
 }
 
 const pullFields =
-  "id,number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,headRepository,isCrossRepository"
+  "id,number,url,title,state,isDraft,baseRefName,headRefName,headRefOid,headRepository,isCrossRepository,mergeCommit"
 
 async function inspectPullRequest(
   command: HostCommand,
   input: PublicationInput,
   urlOrNumber: string,
-  options: { requireHead?: boolean } = {},
+  options: { requireHead?: boolean; allowMerged?: boolean } = {},
 ) {
   const result = await command(input.directory, "gh", [
     "pr",
@@ -459,13 +461,17 @@ async function findPullRequest(
     parsePullRequest(item, input, {
       requireHead: false,
       allowBaseMismatch: true,
+      allowMerged: true,
     }),
   )
   const wrongBase = candidates.find((item) => item.baseRefName !== input.baseBranch)
   if (wrongBase)
     throw new Error("A GitHub pull request exists for this branch with a different base")
   const matching = candidates.filter(
-    (item) => item.headRefOid === input.reviewedCommit || item.headRefOid === existingHead,
+    (item) =>
+      item.state === "MERGED" ||
+      item.headRefOid === input.reviewedCommit ||
+      item.headRefOid === existingHead,
   )
   if (matching.length > 1) throw new Error("Multiple GitHub pull requests match the target")
   if (matching[0]) return matching[0]
@@ -508,12 +514,30 @@ export async function publishReviewedCommit(
   await fetchObservedCommit(command, input, pushURL, input.baseBranch, baseBefore)
   const existing = await remoteHead(command, input.directory, pushURL, input.branch)
   const pullRequest = input.boundPullRequest
-    ? await inspectPullRequest(command, input, input.boundPullRequest.url, { requireHead: false })
+    ? await inspectPullRequest(command, input, input.boundPullRequest.url, {
+        requireHead: false,
+        allowMerged: true,
+      })
     : await findPullRequest(command, input, existing)
   if (input.boundPullRequest) {
     if (!pullRequest) throw new Error("The bound GitHub pull request was not found")
     if (!sameObservedPullRequest(input.boundPullRequest, pullRequest, input.repository))
       throw new Error("The bound GitHub pull request identity does not match")
+  }
+  if (pullRequest?.state === "MERGED") {
+    const merged = pullRequest.mergeCommit?.oid
+    if (
+      !merged ||
+      !(await isAncestor(command, input, merged, baseBefore)) ||
+      !(await isAncestor(command, input, input.reviewedCommit, pullRequest.headRefOid)) ||
+      !(await isAncestor(command, input, input.reviewedCommit, merged))
+    )
+      throw new Error("A closed or merged GitHub pull request must be dispositioned")
+    return {
+      remoteHead: pullRequest.headRefOid,
+      pushAcknowledged: false,
+      pullRequest,
+    }
   }
   const { remoteHead: publishedHead, pushAcknowledged } = await publishBranch(
     command,

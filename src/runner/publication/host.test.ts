@@ -272,6 +272,35 @@ test("holds a closed or merged pull request instead of creating another", async 
   ).toBe(false)
 })
 
+test("recovers a merged descendant PR after its publication branch was removed", async () => {
+  const merged = "d".repeat(40)
+  const head = "e".repeat(40)
+  const pr = pullRequest({ state: "MERGED", headRefOid: head, mergeCommit: { oid: merged } })
+  const recovered = fakeHost({ list: [pr] })
+  expect(await publishReviewedCommit(input, recovered.command)).toMatchObject({
+    remoteHead: head,
+    pushAcknowledged: false,
+    pullRequest: { number: 12, state: "MERGED" },
+  })
+  expect(recovered.calls).toContainEqual([
+    "git",
+    "merge-base",
+    "--is-ancestor",
+    merged,
+    "c".repeat(40),
+  ])
+  expect(recovered.calls).toContainEqual(["git", "merge-base", "--is-ancestor", commit, head])
+  expect(recovered.calls).toContainEqual(["git", "merge-base", "--is-ancestor", commit, merged])
+  const unrelated = fakeHost({ list: [pr], ancestor: false })
+  await expect(publishReviewedCommit(input, unrelated.command)).rejects.toThrow(
+    "must be dispositioned",
+  )
+  for (const host of [recovered, unrelated]) {
+    expect(host.calls.some(([tool, command]) => tool === "git" && command === "push")).toBe(false)
+    expect(host.calls.some(([, , action]) => action === "create")).toBe(false)
+  }
+})
+
 test("holds a reviewed commit when the target base is no longer contained", async () => {
   const baseHead = "c".repeat(40)
   const fake = fakeHost({ ancestor: false, missingBase: true, baseHead })
