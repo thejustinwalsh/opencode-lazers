@@ -157,6 +157,7 @@ import { observePullRequest } from "./stack-watch/host.ts"
 import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts"
 import { cleanRestackWorkspace, verifyRestackedChild } from "./pr-delivery/restack.ts"
 import { PrDeliveryService, type PrDeliveryHost } from "./pr-delivery/service.ts"
+import { wakeReviewActionsAfterForm } from "./pr-delivery/review-watch.ts"
 import { completePrCheck, PrCheckDecision, remindPrCheck } from "./pr-delivery/check-decision.ts"
 import {
   deliverReviewAction,
@@ -1861,6 +1862,15 @@ export class TaskRuntime {
   observeArchitectSourceEvent(
     ...args: Parameters<ArchitectSources["observeArchitectSourceEvent"]>
   ) {
+    const [sessionID, type] = args
+    if (
+      !this.stopped &&
+      this.prDelivery &&
+      sessionID &&
+      (type === "form.replied" || type === "form.cancelled") &&
+      wakeReviewActionsAfterForm(this.store.repository, sessionID, this.now())
+    )
+      this.wakeScheduler?.()
     return this.sources.observeArchitectSourceEvent(...args)
   }
 

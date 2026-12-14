@@ -1,3 +1,4 @@
+import type { ReviewActionDeliveryResult } from "./review-action-delivery.ts"
 import {
   claimTestRetryIn,
   settleTestRetryIn,
@@ -60,7 +61,7 @@ export type PrDeliveryServiceOptions = {
     action: PrReviewAction,
     signal: AbortSignal,
     lease: PrReviewActionLease,
-  ) => Promise<"delivered" | "retry">
+  ) => Promise<ReviewActionDeliveryResult>
   onReviewAction?: (
     action: PrReviewAction,
     lease: PrReviewActionLease,

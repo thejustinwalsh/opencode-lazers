@@ -1,3 +1,5 @@
+import * as Session from "@opencode/schema/session"
+import { QuestionAttention } from "../runner/question-attention.ts"
 import { prepareSkillHandoff } from "../gambits/skills/handoff.ts"
 import { configuredSkillJudge } from "../gambits/skills/selection.ts"
 import { configuredDecisions } from "../planning/decision/configured.ts"
@@ -87,6 +89,7 @@ export type LazersCore = {
   readonly runnerStore: RunnerStore
   readonly progress: ProgressRecorder
   readonly runtime: TaskRuntime
+  readonly questionAttention: QuestionAttention
   readonly host: ReturnType<typeof nativeHost>
   readonly managedUsageStore: ManagedUsageStore
   readonly gambits: GambitService
@@ -269,6 +272,28 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   built("progress")
   const workerAgentSetup = new WorkerAgentWorktreeSetup()
   const nativeRunnerHost = nativeHost(host, repository, undefined, workerAgentSetup)
+  const questionContext = () => hub.contextAt(info.projectDirectory)
+  const questionAttention = new QuestionAttention(repository, {
+    pending: async (sessionID, formID) => {
+      const session = await nativeRunnerHost.session(sessionID)
+      if (!session || session.archived || session.projectID !== projectID) return false
+      const forms = await Effect.runPromise(
+        questionContext().session.form.list({ sessionID: Session.ID.make(sessionID) }),
+      )
+      return forms.some((form) => form.id === formID)
+    },
+    send: (sessionID, id) =>
+      Effect.runPromise(
+        questionContext().experimental.push.send({
+          id,
+          sessionID: Session.ID.make(sessionID),
+          title: "LAZERS is waiting for you",
+          body: "An OpenCode question has been waiting for an hour.",
+          attention: true,
+        }),
+      ),
+    clear: (id) => Effect.runPromise(questionContext().experimental.push.clear([id])),
+  })
   let scheduler: ReturnType<typeof sharedScheduler.register> | undefined
   setFallowThreads(parseFallowThreads(info.options.fallowThreads))
   const gambitStore = new GambitStore(repository)
@@ -463,6 +488,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
       intervalMs: PROJECT_RECONCILIATION_INTERVAL_MS,
       run: async () => {
         await runtime.tick()
+        await questionAttention.tick()
         void gambits.tick().catch((error) =>
           Effect.runPromise(
             Effect.logWarning("LAZERS Gambit Builder coordinator failed", {
@@ -508,6 +534,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     runnerStore,
     progress,
     runtime,
+    questionAttention,
     host: nativeRunnerHost,
     managedUsageStore,
     gambits,

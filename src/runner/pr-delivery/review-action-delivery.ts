@@ -5,7 +5,7 @@ import type { RunnerStore } from "../store.ts"
 
 export const reviewActionInputPrefix = "msg_lazers_review_"
 
-export type ReviewActionDeliveryResult = "delivered" | "retry"
+export type ReviewActionDeliveryResult = "delivered" | "retry" | { waitingForInput: string }
 
 export type ReviewActionDeliveryRuntime = {
   directory: string
@@ -155,6 +155,7 @@ export async function deliverReviewAction(
   signal.throwIfAborted()
   if (!session || !runtime.validArchitect(session)) return "retry"
   const resume = requiresWake(action)
+  if (resume && session.pendingForms) return { waitingForInput: session.id }
   if (resume && (nativeSessionHasActivity(session) || session.turn?.state === "pending"))
     return "retry"
   if (!canSubmit(runtime, action, binding, resume)) return "retry"

@@ -1,5 +1,5 @@
 import type { Plugin, ServerRef } from "@opencode/plugin/gui"
-import type { SessionInfo } from "@opencode/client/promise"
+import type { FormInfo, SessionInfo } from "@opencode/client/promise"
 import { createEffect, onCleanup, untrack } from "solid-js"
 import { SessionBindings } from "./session-bindings.ts"
 import { SessionTabs } from "./session-tabs-ipc.ts"
@@ -70,6 +70,25 @@ export function setupSessionTabs(ctx: Context) {
       const session = data.session.get(id) ?? (await lookup(id))
       if (!session.time.archived && (bound || managed(session))) await show(id)
     }
+    const questions = new Set<string>()
+    async function considerForm(form: FormInfo) {
+      const { id, sessionID } = form
+      await consider(sessionID)
+      if (signal.aborted || form.metadata?.kind !== "question" || questions.has(id)) return
+      const session = data.session.get(sessionID) ?? (await lookup(sessionID))
+      if (session.time.archived || !managed(session) || questions.has(id) || signal.aborted) return
+      questions.add(id)
+      const title = "LAZERS is waiting for you"
+      const description = `${session.title} has a question to answer.`
+      ctx.toast.show({ title, description, persistent: true })
+      await ctx.attention.notify({
+        id: `lazers-question:${id}`,
+        title,
+        message: description,
+        variant: "default",
+        session: { server: server.id, id: sessionID },
+      })
+    }
     function report(error: unknown) {
       if (!signal.aborted)
         console.debug("Could not reconcile LAZERS session tabs", {
@@ -88,8 +107,10 @@ export function setupSessionTabs(ctx: Context) {
         void consider(event.sessionID).catch(report)
       }),
       data.on("form.created", ({ data: event }) => {
-        void consider(event.form.sessionID).catch(report)
+        void considerForm(event.form).catch(report)
       }),
+      data.on("form.replied", ({ data: event }) => questions.delete(event.id)),
+      data.on("form.cancelled", ({ data: event }) => questions.delete(event.id)),
     ]
     type Location = Awaited<ReturnType<typeof client.debug.location.list>>[number]
     async function reconcileBindings(location: Location) {
@@ -106,7 +127,7 @@ export function setupSessionTabs(ctx: Context) {
     }
     async function reconcileForms(location: Location) {
       const forms = await client.form.list({ location }, { signal })
-      for (const form of forms.data) await consider(form.sessionID).catch(report)
+      for (const form of forms.data) await considerForm(form).catch(report)
     }
     async function reconcileActive() {
       const active = await client.session.active({ signal })

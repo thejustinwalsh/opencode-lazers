@@ -15,7 +15,12 @@ import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations
 import { enrollPullRequest } from "./review-enrollment.ts"
 import { installPublication, PublicationStore } from "../publication/store.ts"
 import { PrDeliveryService } from "./service.ts"
-import { acknowledgePrFeedback, readReviewWatchIn, type PrReviewAction } from "./review-watch.ts"
+import {
+  acknowledgePrFeedback,
+  readReviewWatchIn,
+  wakeReviewActionsAfterForm,
+  type PrReviewAction,
+} from "./review-watch.ts"
 import { installPrDelivery } from "./store.ts"
 import type { PrDeliveryHost } from "./host.ts"
 import type { CommentBatch, CommentScores } from "./comment-triage.ts"
@@ -454,11 +459,25 @@ test("PR Watch survives restart, revisits unresolved feedback, and closes after 
     expect(refreshed?.brief).toBe(firstAction.brief)
     expect(now).toBeLessThan(followUpAt)
     expect(followUps).toEqual([])
+    const attemptCount = () =>
+      repository.read(
+        (db) =>
+          db
+            .query<{ attempts: number }, [string]>(
+              "SELECT attempts FROM runner_pr_review_actions WHERE id=?",
+            )
+            .get(firstAction.id)?.attempts,
+      )
+    const previousAttempts = attemptCount()
     f.sessions.get("owner")!.pendingForms = 1
     await tick(followUpAt)
-    expect(followUps).toEqual([])
-    f.sessions.get("owner")!.pendingForms = 0
     await tick(now + 60_000)
+    expect(attemptCount()).toBe(previousAttempts)
+    expect(followUps).toEqual([])
+    expect(wakeReviewActionsAfterForm(repository, "other-architect", now)).toBe(false)
+    f.sessions.get("owner")!.pendingForms = 0
+    expect(wakeReviewActionsAfterForm(repository, "owner", now)).toBe(true)
+    await tick()
     expect(followUps).toEqual([expect.objectContaining({ id: firstAction.id, followUp: true })])
     await tick(now + PROJECT_RECONCILIATION_INTERVAL_MS)
     expect(followUps).toHaveLength(1)

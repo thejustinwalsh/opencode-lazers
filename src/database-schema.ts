@@ -74,6 +74,11 @@ export const schemaModules = {
       "runner_stack_merge_claims",
     ],
   },
+  "runner-question-attention": {
+    generation: 1,
+    source: "src/runner/question-attention.ts",
+    tables: ["runner_question_attention"],
+  },
   "runner-pr-delivery": {
     generation: 8,
     source: "src/runner/pr-delivery/store.ts",

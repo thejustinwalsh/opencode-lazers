@@ -1,3 +1,4 @@
+import type { ReviewActionDeliveryResult } from "./review-action-delivery.ts"
 import { reviewMentionBody, reviewMentionMarker } from "./review-enrollment.ts"
 import { PROJECT_RECONCILIATION_INTERVAL_MS } from "../scheduler-coordinator.ts"
 import { landingCancelledIn } from "./landing-binding.ts"
@@ -1214,7 +1215,7 @@ type ReviewActionDelivery = (
   action: PrReviewAction,
   signal: AbortSignal,
   lease: PrReviewActionLease,
-) => Promise<"delivered" | "retry">
+) => Promise<ReviewActionDeliveryResult>
 type ReviewActionPreparation = (
   action: PrReviewAction,
   lease: PrReviewActionLease,
@@ -1273,33 +1274,65 @@ async function prepareMergeAction(
   return preparation
 }
 
+/** A reply wakes only the review deliveries parked on this native session. */
+export function wakeReviewActionsAfterForm(
+  repository: TaskRepository,
+  sessionID: string,
+  now: number,
+) {
+  return repository.atomic(
+    (db) =>
+      db
+        .query(
+          `UPDATE runner_pr_review_actions SET due_at=?
+       WHERE project_directory=? AND due_at>? AND json_extract(action_json,'$.waitingForInput')=?`,
+        )
+        .run(now, repository.projectDirectory, now, sessionID).changes > 0,
+  )
+}
+
 function finishReviewActionClaim(
   repository: TaskRepository,
   action: PrReviewAction,
   claim: ReviewActionClaim,
   owner: string,
   now: () => number,
-  done: boolean,
+  result: ReviewActionDeliveryResult,
   lease: PrReviewActionLease & { dispose(): void },
 ) {
   try {
     if (lease.signal.aborted) return
     repository.atomic((db) => {
       if (!reviewActionClaimCurrentIn(db, action, owner, claim.lease_until, now(), false)) return
+      const waiting = typeof result === "object" ? result.waitingForInput : null
+      const done = result === "delivered"
       const followUp = done && action.kind === "feedback" && !action.followUp
       const due = followUp
         ? now() + PROJECT_RECONCILIATION_INTERVAL_MS
         : done
           ? null
-          : now() + 60_000
+          : now() + (waiting ? 3_600_000 : 60_000)
       db.query(
-        `UPDATE runner_pr_review_actions SET attempts=attempts+1,
+        `UPDATE runner_pr_review_actions SET attempts=attempts+?,
+
          due_at=CASE WHEN due_at IS NULL THEN NULL ELSE ? END,
-         action_json=CASE WHEN ? AND due_at IS NOT NULL THEN
-           json_set(action_json,'$.followUp',json('true')) ELSE action_json END,
+         action_json=CASE
+           WHEN ? IS NOT NULL AND due_at IS NOT NULL THEN json_set(action_json,'$.waitingForInput',?)
+           WHEN ? AND due_at IS NOT NULL THEN json_set(json_remove(action_json,'$.waitingForInput'),'$.followUp',json('true'))
+           ELSE json_remove(action_json,'$.waitingForInput') END,
          lease_until=NULL,lease_owner=NULL
          WHERE id=? AND lease_owner=? AND lease_until=? AND lease_until>?`,
-      ).run(due, followUp ? 1 : 0, claim.id, owner, claim.lease_until, now())
+      ).run(
+        waiting ? 0 : 1,
+        due,
+        waiting,
+        waiting,
+        followUp ? 1 : 0,
+        claim.id,
+        owner,
+        claim.lease_until,
+        now(),
+      )
     })
   } finally {
     lease.dispose()
@@ -1317,7 +1350,7 @@ async function deliverReviewActionClaim(
   prepare?: ReviewActionPreparation,
   judge?: CommentJudge,
 ): Promise<void> {
-  let done = false
+  let result: ReviewActionDeliveryResult = "retry"
   const lease = reviewActionLease(repository, action, owner, claim.lease_until, now, signal)
   try {
     lease.assertCurrent()
@@ -1325,11 +1358,11 @@ async function deliverReviewActionClaim(
       action.kind === "feedback" &&
       (await triageFeedback(repository, action, owner, claim.lease_until, now, lease, judge))
     ) {
-      done = true
+      result = "delivered"
       return
     }
     if (claim.disposition === "submitted") {
-      done = true
+      result = "delivered"
       return
     }
     if (!claim.disposition && prepare && action.kind === "mergeReady") {
@@ -1344,17 +1377,17 @@ async function deliverReviewActionClaim(
         prepare,
       )
       if (preparation === "submitted") {
-        done = true
+        result = "delivered"
         return
       }
       if (preparation === "retry") return
     }
     lease.assertCurrent()
-    done = (await deliver(action, lease.signal, lease)) === "delivered"
+    result = await deliver(action, lease.signal, lease)
   } catch {
     signal.throwIfAborted()
   } finally {
-    finishReviewActionClaim(repository, action, claim, owner, now, done, lease)
+    finishReviewActionClaim(repository, action, claim, owner, now, result, lease)
   }
 }
 
