@@ -1068,48 +1068,60 @@ test("GitHub not offering deferred auto-merge submits an ordinary immediate merg
   }
 })
 
-test("GitHub refusing the deferred mutation falls through to an immediate merge", async () => {
-  const f = standaloneAutoMergeFixture()
-  f.install()
-  try {
-    const calls: string[][] = []
-    const command = mergeMethodsCommand(calls)
-    expect(
-      await autoMergeReviewAction({
-        repository: f.repository,
-        controls: unavailableControls,
-        directory: "/project",
-        action: f.action,
-        host: {
-          observePullRequest: async () =>
-            standaloneRemote(f.head, f.base, standaloneReview(f.head, { autoMergeAllowed: true })),
-        },
-        command: async (directory, executable, args) => {
-          const result = await command(directory, executable, args)
-          return args.includes("--auto")
-            ? {
-                code: 1,
-                stdout: "",
-                stderr: "GraphQL: Pull request is in clean status (enablePullRequestAutoMerge)",
-              }
-            : result
-        },
-      }),
-    ).toBe("submitted")
-    expect(calls.map((args) => args.join(" "))).toEqual([
-      "api --include -H Cache-Control: no-cache --hostname github.com repos/acme/project --jq {allow_squash_merge,allow_merge_commit,allow_rebase_merge}",
-      `pr merge 8 --auto --match-head-commit ${f.head} --merge --repo github.com/acme/project`,
-      "api --include -H Cache-Control: no-cache --hostname github.com repos/acme/project --jq {allow_squash_merge,allow_merge_commit,allow_rebase_merge}",
-      `pr merge 8 --match-head-commit ${f.head} --merge --repo github.com/acme/project`,
-    ])
-    expect(f.submissionRow()).toMatchObject({
-      submission_state: "submitted",
-      action_id: f.action.id,
-    })
-  } finally {
-    f.cleanup()
-  }
-})
+test.each([
+  "Pull request is in clean status",
+  "Pull request Pull request is in clean status",
+  "Pull request Protected branch rules not configured for this branch",
+  "Auto merge is not allowed for this repository",
+])(
+  "GitHub refusing the deferred mutation (%s) falls through to an immediate merge",
+  async (message) => {
+    const f = standaloneAutoMergeFixture()
+    f.install()
+    try {
+      const calls: string[][] = []
+      const command = mergeMethodsCommand(calls)
+      expect(
+        await autoMergeReviewAction({
+          repository: f.repository,
+          controls: unavailableControls,
+          directory: "/project",
+          action: f.action,
+          host: {
+            observePullRequest: async () =>
+              standaloneRemote(
+                f.head,
+                f.base,
+                standaloneReview(f.head, { autoMergeAllowed: true }),
+              ),
+          },
+          command: async (directory, executable, args) => {
+            const result = await command(directory, executable, args)
+            return args.includes("--auto")
+              ? {
+                  code: 1,
+                  stdout: "",
+                  stderr: `GraphQL: ${message} (enablePullRequestAutoMerge)`,
+                }
+              : result
+          },
+        }),
+      ).toBe("submitted")
+      expect(calls.map((args) => args.join(" "))).toEqual([
+        "api --include -H Cache-Control: no-cache --hostname github.com repos/acme/project --jq {allow_squash_merge,allow_merge_commit,allow_rebase_merge}",
+        `pr merge 8 --auto --match-head-commit ${f.head} --merge --repo github.com/acme/project`,
+        "api --include -H Cache-Control: no-cache --hostname github.com repos/acme/project --jq {allow_squash_merge,allow_merge_commit,allow_rebase_merge}",
+        `pr merge 8 --match-head-commit ${f.head} --merge --repo github.com/acme/project`,
+      ])
+      expect(f.submissionRow()).toMatchObject({
+        submission_state: "submitted",
+        action_id: f.action.id,
+      })
+    } finally {
+      f.cleanup()
+    }
+  },
+)
 
 test("an exact enabled readback cannot recover a lost deferred acknowledgement after restart", async () => {
   const f = standaloneAutoMergeFixture()
