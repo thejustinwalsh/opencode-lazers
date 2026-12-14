@@ -168,6 +168,8 @@ export function fixture(
     protectedScope?: string[]
     shared?: boolean
     commit?: boolean
+    /** Give runtime-created commits and linked worktrees a repository-local identity. */
+    configureGitIdentity?: boolean
     repair?: boolean
     wrongFirstB?: boolean
     skillSuggestions?: string[]
@@ -214,6 +216,10 @@ export function fixture(
 ) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "lazers-runner-")))
   git(root, ["init", "--initial-branch=main"])
+  if (options.configureGitIdentity) {
+    git(root, ["config", "--local", "user.name", "fixture"])
+    git(root, ["config", "--local", "user.email", "fixture@example.invalid"])
+  }
   writeFileSync(join(root, "seed.txt"), "baseline\n")
   git(root, ["add", "seed.txt"])
   git(root, [
