@@ -117,7 +117,7 @@ const SetupStarted = z.union([
   z.strictObject({ ok: z.literal(true), sessionID: z.string() }),
   z.strictObject({ ok: z.literal(false), refusal: Refusal, message: z.string() }),
 ])
-const ReviewAttentionAction = z.strictObject({
+export const ReviewAttentionAction = z.strictObject({
   id: z.string().min(1),
   projectDirectory: z.string().min(1),
   targetID: z.string().min(1),

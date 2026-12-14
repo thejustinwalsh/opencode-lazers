@@ -13,6 +13,7 @@ import {
   recordAutoMergeAttempt,
   type AutoMergeSubmission,
 } from "../../runner/pr-delivery/auto-merge-attention.ts"
+import { Projects } from "../contract.ts"
 import { projectsOperations } from "../rpc.ts"
 import { notifyReviewAttention, reviewAttentionNotice } from "../review-attention.tsx"
 import type { ReviewAttentionCandidate } from "./candidates.ts"
@@ -479,35 +480,126 @@ test("no-false-attribution: a merge with no LAZERS submission records no complet
   }
 })
 
-test("a malformed completion row never surfaces as a confirmation and never blocks the cursor", async () => {
+test("review attention skips a full page of corrupt live actions and advances the completion cursor", async () => {
   const f = ledgerFixture()
   try {
     confirmLazersMerge(f)
-    // A corrupt row recorded after the valid completion.
+    const ordinary = {
+      ...completionAction("review-ready"),
+      targetID: f.targetID,
+      taskID: f.taskID,
+      kind: "humanReviewReady" as const,
+      brief: "Ready for human review.",
+    }
+    const completion = completionAction("corrupt-completion")
+    const lastSequence = f.repository.atomic((db) => {
+      const insertAction = db.query(
+        `INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json)
+         VALUES(?,?,?,?)`,
+      )
+      // These rows pass the SQL eligibility rules but must not fill the live-action page.
+      for (let i = 0; i < 100; i++) {
+        const id = `invalid-url-${i}`
+        const targetID = `other-target-${i}`
+        insertAction.run(
+          id,
+          projectDirectory,
+          targetID,
+          JSON.stringify({ ...ordinary, id, targetID, pullRequestURL: "not a URL" }),
+        )
+      }
+      insertAction.run(
+        ordinary.id,
+        projectDirectory,
+        ordinary.targetID,
+        JSON.stringify({ ...ordinary, head: f.head }),
+      )
+      insertAction.run("corrupt-action", projectDirectory, "corrupt-target", "{not json")
+      const insertCompletion = db.query<{ sequence: number }, [string, string, string, number]>(
+        `INSERT INTO runner_pr_auto_merge_completions(
+           project_directory,action_id,action_json,created_at)
+         VALUES(?,?,?,?) RETURNING sequence`,
+      )
+      insertCompletion.get(
+        projectDirectory,
+        "invalid-number",
+        JSON.stringify({ ...completion, pullRequestNumber: 0 }),
+        2,
+      )
+      insertCompletion.get(
+        projectDirectory,
+        "empty-brief",
+        JSON.stringify({ ...completion, brief: "" }),
+        3,
+      )
+      insertCompletion.get(projectDirectory, "invalid-json", "{not json", 4)
+      return insertCompletion.get(projectDirectory, "null-json", "null", 5)!.sequence
+    })
+    const operations = projectsOperations(f.repository, {
+      sessionOf: async (id) => ({ id, agent: "architect", archived: false }),
+      loaded: () => [projectDirectory],
+    })
+    const output = Projects.methods.reviewAttention.output
+    const view = output.parse(await operations.reviewAttention("session-1", 0))
+    expect(view.ok).toBe(true)
+    if (!view.ok) return
+    expect(view.actions).toEqual([ordinary])
+    expect(view.autoMergeCompletions.items.map((item) => item.action)).toEqual([
+      {
+        ...completionAction(`auto-merge-completed:${actionID}:${f.targetID}:${f.head}`),
+        targetID: f.targetID,
+        taskID: f.taskID,
+      },
+    ])
+    expect(view.autoMergeCompletions.nextCursor).toBe(lastSequence)
+    expect(output.parse(await operations.reviewAttention("session-1", lastSequence))).toEqual({
+      ok: true,
+      actions: [ordinary],
+      autoMergeCompletions: { items: [], nextCursor: null },
+    })
+  } finally {
+    f.cleanup()
+  }
+})
+
+test("a corrupt auto-merge watch cannot block review attention", async () => {
+  const f = ledgerFixture()
+  try {
+    const mergeReady = {
+      ...completionAction("merge-ready"),
+      targetID: f.targetID,
+      taskID: f.taskID,
+      kind: "mergeReady" as const,
+      brief: "Ready to merge.",
+    }
+    const setWatch = (snapshot: string) =>
+      f.repository.atomic((db) =>
+        db
+          .query(
+            "UPDATE runner_pr_review_watches SET snapshot=? WHERE project_directory=? AND target_id=?",
+          )
+          .run(snapshot, projectDirectory, f.targetID),
+      )
     f.repository.atomic((db) =>
       db
         .query(
-          `INSERT INTO runner_pr_auto_merge_completions(
-             project_directory,action_id,action_json,created_at)
+          `INSERT INTO runner_pr_review_actions(id,project_directory,target_id,action_json)
            VALUES(?,?,?,?)`,
         )
-        .run(projectDirectory, "corrupt-action", "{not json", 2),
+        .run(mergeReady.id, projectDirectory, f.targetID, JSON.stringify(mergeReady)),
     )
     const operations = projectsOperations(f.repository, {
       sessionOf: async (id) => ({ id, agent: "architect", archived: false }),
       loaded: () => [projectDirectory],
     })
-    const view = await operations.reviewAttention("session-1", 0)
-    expect(view.ok).toBe(true)
-    if (!view.ok) return
-    // Only the well-formed completion is surfaced; the corrupt row is dropped.
-    expect(view.autoMergeCompletions.items.map((item) => item.action.kind)).toEqual([
-      "autoMergeCompleted",
-    ])
-    // The cursor covers the corrupt row, so later completions stay reachable.
-    expect(view.autoMergeCompletions.nextCursor).toBe(
-      view.autoMergeCompletions.items.at(-1)!.sequence + 1,
-    )
+    const read = async () =>
+      Projects.methods.reviewAttention.output.parse(
+        await operations.reviewAttention("session-1", 0),
+      )
+    setWatch('{"autoMergeAllowed":true}')
+    expect(await read()).toMatchObject({ ok: true, actions: [] })
+    setWatch("{not json")
+    expect(await read()).toMatchObject({ ok: true, actions: [mergeReady] })
   } finally {
     f.cleanup()
   }

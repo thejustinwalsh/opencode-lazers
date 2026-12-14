@@ -1,11 +1,12 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
+import type { Database } from "bun:sqlite"
 import { Effect } from "effect"
 import { isAbsolute } from "node:path"
 import { timedRpc } from "../diagnostics/stall-probe.ts"
 import type { TaskRepository } from "../storage.ts"
-import { Projects } from "./contract.ts"
+import { Projects, ReviewAttentionAction } from "./contract.ts"
 import type {
   ProfileOutcomeView,
   ProfileRevisionView,
@@ -62,67 +63,32 @@ const refuse = (
 ): Extract<ProjectsOutcome, { ok: false }> => ({ ok: false, refusal, message })
 const OK: ProjectsOutcome = { ok: true }
 
-type ReviewAttentionKind = Extract<ReviewAttentionView, { ok: true }>["actions"][number]["kind"]
-/** The action kinds the review-attention contract delivers, including confirmed auto-merges. */
-const REVIEW_ATTENTION_KINDS: readonly string[] = [
-  "humanReviewReady",
-  "mergeReady",
-  "autoMergeCompleted",
-  "feedback",
-  "checkFailed",
-  "reviewSetup",
-]
+// Live review actions also store runner metadata (e.g. head and commentBatch).
+const CurrentReviewAttentionAction = ReviewAttentionAction.strip()
 
-/** The validated string fields of a stored action, or undefined when any required field is absent. */
-function reviewAttentionStrings(value: Record<string, unknown>):
-  | {
-      id: string
-      projectDirectory: string
-      targetID: string
-      taskID: string
-      pullRequestURL: string
-      brief: string
-    }
-  | undefined {
-  const { id, projectDirectory, targetID, taskID, pullRequestURL, brief } = value
-  if (
-    typeof id !== "string" ||
-    typeof projectDirectory !== "string" ||
-    typeof targetID !== "string" ||
-    typeof taskID !== "string" ||
-    typeof pullRequestURL !== "string" ||
-    typeof brief !== "string"
-  )
-    return undefined
-  return { id, projectDirectory, targetID, taskID, pullRequestURL, brief }
-}
-
-/**
- * A stored action payload is actionable only when every contract field parses. A malformed row is
- * dropped, never surfaced, so it can never become a false confirmation.
- */
-function parseReviewAttentionAction(
-  action_json: string,
-): Extract<ReviewAttentionView, { ok: true }>["actions"][number] | undefined {
-  let value: Record<string, unknown>
+function parseStoredActionJSON(json: string): unknown {
   try {
-    value = JSON.parse(action_json) as Record<string, unknown>
+    return JSON.parse(json)
   } catch {
     return undefined
   }
-  const strings = reviewAttentionStrings(value)
-  if (
-    !strings ||
-    !Number.isSafeInteger(value.pullRequestNumber) ||
-    typeof value.kind !== "string" ||
-    !REVIEW_ATTENTION_KINDS.includes(value.kind)
+}
+
+const reviewAttentionFilterConnections = new WeakSet<Database>()
+
+/** Reject corrupt live actions before LIMIT, without loading a larger candidate page into JS. */
+function registerReviewAttentionFilter(db: Database) {
+  if (reviewAttentionFilterConnections.has(db)) return
+  db.function(
+    "lz_valid_review_attention_action",
+    { deterministic: true, directOnly: true },
+    (json: unknown) =>
+      typeof json === "string" &&
+      CurrentReviewAttentionAction.safeParse(parseStoredActionJSON(json)).success
+        ? 1
+        : 0,
   )
-    return undefined
-  return {
-    ...strings,
-    pullRequestNumber: value.pullRequestNumber as number,
-    kind: value.kind as ReviewAttentionKind,
-  }
+  reviewAttentionFilterConnections.add(db)
 }
 
 /** Architect-contact pause, per checkout in the runner table; the project is paused when any is. */
@@ -376,6 +342,7 @@ export function projectsOperations(
       const project = await setupProject(sessionID)
       if ("ok" in project) return project
       const rows = repository.read((db) => {
+        registerReviewAttentionFilter(db)
         const completed = db
           .query<{ sequence: number; action_json: string }, [string, number]>(
             `SELECT sequence,action_json FROM runner_pr_auto_merge_completions
@@ -388,7 +355,7 @@ export function projectsOperations(
             `SELECT action_json FROM runner_pr_review_actions
              WHERE project_directory=?
                AND (disposition IS NULL OR disposition='manual')
-               AND (
+               AND CASE WHEN json_valid(action_json) THEN (
                  (json_extract(action_json,'$.kind') IN ('feedback','checkFailed','reviewSetup') AND attempts>0 AND due_at IS NOT NULL) OR json_extract(action_json,'$.kind')='humanReviewReady'
                  OR (
                    json_extract(action_json,'$.kind')='mergeReady'
@@ -407,24 +374,28 @@ export function projectsOperations(
                        WHERE target.project_directory=runner_pr_review_actions.project_directory
                          AND target.target_id=runner_pr_review_actions.target_id
                          AND target.merge_policy='auto'
-                         AND json_extract(watch.snapshot,'$.autoMergeAllowed')=1
+                         AND CASE WHEN json_valid(watch.snapshot)
+                           THEN json_extract(watch.snapshot,'$.autoMergeAllowed')=1 ELSE 0 END
                          AND disposition IS NULL
                      )
                    )
                  )
-               )
+               ) ELSE 0 END
+               AND lz_valid_review_attention_action(action_json)=1
              ORDER BY rowid LIMIT 100`,
           )
           .all(repository.projectDirectory)
         return { completed, current }
       })
       const actions = rows.current.flatMap((row) => {
-        const action = parseReviewAttentionAction(row.action_json)
-        return action ? [action] : []
+        const action = CurrentReviewAttentionAction.safeParse(
+          parseStoredActionJSON(row.action_json),
+        )
+        return action.success ? [action.data] : []
       })
       const completions = rows.completed.flatMap((row) => {
-        const action = parseReviewAttentionAction(row.action_json)
-        return action ? [{ sequence: row.sequence, action }] : []
+        const action = ReviewAttentionAction.safeParse(parseStoredActionJSON(row.action_json))
+        return action.success ? [{ sequence: row.sequence, action: action.data }] : []
       })
       return {
         ok: true,
