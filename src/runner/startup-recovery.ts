@@ -15,15 +15,17 @@ export function worktreeDiskFull(error: string) {
   return /\bENOSPC\b|no space left on device/i.test(error)
 }
 
-export function worktreeRetryOf(
-  receipt: string | null,
-): { count: number; dueAt: number | null } | undefined {
+export type WorktreeRetry = { count: number; dueAt: number | null; reserved?: true }
+
+export function worktreeRetryOf(receipt: string | null): WorktreeRetry | undefined {
   try {
     const retry = JSON.parse(receipt ?? "{}")?.startupRetry
     return retry &&
       Number.isInteger(retry.count) &&
       retry.count >= 0 &&
-      (retry.dueAt === null || Number.isFinite(retry.dueAt))
+      (retry.dueAt === null || Number.isFinite(retry.dueAt)) &&
+      (retry.reserved === undefined ||
+        (retry.reserved === true && retry.dueAt === null && retry.count > 0))
       ? retry
       : undefined
   } catch {

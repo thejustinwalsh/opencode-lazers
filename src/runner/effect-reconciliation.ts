@@ -13,7 +13,11 @@ import { checkSucceeded } from "./checks.ts"
 import { protectedPaths } from "./scope.ts"
 import type { WorkerInstruction } from "./host.ts"
 import { hostMessageByID } from "./host-reads.ts"
-import { nativeWorktreeFailureFromReceipt, worktreeRetryOf } from "./startup-recovery.ts"
+import {
+  nativeWorktreeFailureFromReceipt,
+  worktreeRetryOf,
+  type WorktreeRetry,
+} from "./startup-recovery.ts"
 import type { Dispatch } from "./dispatch.ts"
 import { forgetVerificationActivity, verificationActivityKey } from "./verification-activities.ts"
 import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
@@ -455,12 +459,11 @@ export class EffectReconciliation {
       effect.kind === "worktree" && effect.state === "uncertain"
         ? worktreeRetryOf(effect.receipt)
         : undefined
-    const startupRecoveryReason = startupWorktreeRecoveryReason(
-      effect,
-      retry ? undefined : nativeFailure,
-    )
+    const startupRecoveryReason = retry
+      ? (this.store.plan(effect.plan_id)?.reason ?? undefined)
+      : startupWorktreeRecoveryReason(effect, nativeFailure)
     const retryWorkspace =
-      retry && retry.dueAt !== null
+      retry && (retry.reserved || retry.dueAt !== null)
         ? await this.retryStartupWorktree(effect, payload, fence, retry)
         : undefined
     if (retryWorkspace === false) return true
@@ -486,6 +489,18 @@ export class EffectReconciliation {
       fence,
     )
     if (!finalized) return false
+    this.recordReconciledWorktree(effect, payload, workspace, fence)
+    if (startupRecoveryReason && effect.attempt_id)
+      this.resumeStartupRecovery(effect, fence, workspace, startupRecoveryReason)
+    return true
+  }
+
+  private recordReconciledWorktree(
+    effect: EffectRow,
+    payload: { base: string; branchName?: string; adoptionID?: string },
+    workspace: string,
+    fence: number,
+  ) {
     if (effect.attempt_id)
       this.store.fenced(this.owner, fence, (db) =>
         db
@@ -509,68 +524,94 @@ export class EffectReconciliation {
         workspace,
         { owner: this.owner, value: fence },
       )
-    if (startupRecoveryReason && effect.attempt_id)
-      this.resumeStartupRecovery(effect, fence, workspace, startupRecoveryReason)
-    return true
+  }
+
+  private startupRetryPlan(effect: EffectRow) {
+    const plan = this.store.plan(effect.plan_id)
+    if (!plan || this.store.effectiveDispatchPause(plan.id)) return
+    if (plan.state === "running") return plan
+    if (
+      plan.state === "blocked" &&
+      plan.reason?.startsWith(`Recovery uncertain for worktree ${effect.id}: `)
+    )
+      return plan
+  }
+
+  private startupRetryBinding(effect: EffectRow, payload: { workspace: string; base: string }) {
+    const plan = this.startupRetryPlan(effect)
+    const attempt = this.store.attempt(effect.attempt_id ?? "")
+    return plan &&
+      attempt?.state === "preparing" &&
+      attempt.plan_id === plan.id &&
+      attempt.task_id === effect.task_id &&
+      attempt.workspace === payload.workspace &&
+      attempt.base_commit === payload.base &&
+      this.deps.preparationAllowed(attempt)
+      ? { plan, attempt }
+      : undefined
+  }
+
+  private async startupRetryBlocker(
+    effect: EffectRow,
+    payload: { workspace: string },
+    sessionID: string,
+  ) {
+    const worker = await this.host.session(sessionID)
+    const { present, leftovers } = await this.observeWorktrees(effect, payload)
+    const paths = [...present, ...leftovers]
+    if (paths.length)
+      return `Checkout path ${paths.join(", ")} is still present or listed and was preserved; disk-full retry requires current absence`
+    if (worker)
+      return `Worker session ${sessionID} already exists; disk-full retry cannot recreate its checkout`
   }
 
   private async retryStartupWorktree(
     effect: EffectRow,
     payload: { workspace: string; base: string },
     fence: number,
-    retry: { count: number; dueAt: number | null },
+    retry: WorktreeRetry,
   ): Promise<string | false | undefined> {
-    const permitted = () => {
-      const plan = this.store.plan(effect.plan_id)
-      const attempt = this.store.attempt(effect.attempt_id ?? "")
-      return plan &&
-        (plan.state === "running" ||
-          (plan.state === "blocked" &&
-            plan.reason?.startsWith(`Recovery uncertain for worktree ${effect.id}: `))) &&
-        !this.store.effectiveDispatchPause(plan.id) &&
-        attempt?.state === "preparing" &&
-        attempt.plan_id === plan.id &&
-        attempt.task_id === effect.task_id &&
-        attempt.workspace === payload.workspace &&
-        attempt.base_commit === payload.base &&
-        this.deps.preparationAllowed(attempt)
-        ? attempt
-        : undefined
-    }
-    const planVersion = this.store.plan(effect.plan_id)?.version
-    const attempt = permitted()
-    if (!attempt) return undefined
+    const binding = this.startupRetryBinding(effect, payload)
+    if (!binding) return undefined
+    const { plan, attempt } = binding
     const wait = (retry.dueAt ?? 0) - this.core.now()
     if (wait > 0) {
       this.deps.wakeScheduler?.(wait)
       return false
     }
-    const { present, leftovers } = await this.observeWorktrees(effect, payload)
-    // Any existing path needs adjudication. A failed checkout is never adopted as ready.
-    if (present.length || leftovers.length || (await this.host.session(attempt.session_id)))
-      return false
-    const reserved = this.store.fenced(this.owner, fence, (db) => {
-      const current = permitted()
+    const blocker = await this.startupRetryBlocker(effect, payload, attempt.session_id)
+    const reserved = this.store.fencedAtomic(this.owner, fence, (db) => {
+      const current = this.startupRetryBinding(effect, payload)
       if (
-        current?.id !== attempt.id ||
-        current.session_id !== attempt.session_id ||
-        current.message_id !== attempt.message_id ||
-        this.store.plan(effect.plan_id)?.version !== planVersion
+        current?.attempt.id !== attempt.id ||
+        current.attempt.session_id !== attempt.session_id ||
+        current.attempt.message_id !== attempt.message_id ||
+        current.plan.version !== plan.version
       )
         return false
+      const pending = db
+        .query<{ receipt: string | null }, [string]>(
+          "SELECT receipt FROM runner_effects WHERE id=? AND state='uncertain'",
+        )
+        .get(effect.id)
+      // Compare the slot, not unrelated receipt fields. This read and the reservation
+      // below share the same fenced write transaction.
+      if (!matchesStartupRetrySlot(pending?.receipt ?? null, retry)) return false
+      // Neither a registered worktree nor a partial directory proves setup completed.
+      if (blocker) {
+        this.hold(current.plan, `Recovery uncertain for worktree ${effect.id}: ${blocker}`)
+        return false
+      }
+      // A restart continues the already charged slot after observing absence again.
+      if (retry.reserved) return true
       return (
         db
           .query(
             `UPDATE runner_effects SET receipt=json_set(json_remove(receipt,'$.nativeFailure'),'$.startupRetry',json(?))
-         WHERE id=? AND state='uncertain' AND json_extract(receipt,'$.startupRetry.count')=?
-         AND json_extract(receipt,'$.startupRetry.dueAt')=?`,
+             WHERE id=? AND state='uncertain'`,
           )
-          .run(
-            JSON.stringify({ count: retry.count + 1, dueAt: null }),
-            effect.id,
-            retry.count,
-            retry.dueAt,
-          ).changes === 1
+          .run(JSON.stringify({ count: retry.count + 1, dueAt: null, reserved: true }), effect.id)
+          .changes === 1
       )
     })
     if (!reserved) return false
@@ -805,6 +846,15 @@ function realPath(path: string): string {
   } catch {
     return path
   }
+}
+
+function matchesStartupRetrySlot(receipt: string | null, expected: WorktreeRetry) {
+  const current = worktreeRetryOf(receipt)
+  return (
+    current?.count === expected.count &&
+    current.dueAt === expected.dueAt &&
+    current.reserved === expected.reserved
+  )
 }
 
 function worktreeEffectMatches(
