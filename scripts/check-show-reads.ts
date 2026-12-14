@@ -113,6 +113,12 @@ export const ALLOWED: Record<string, string> = {
   "Projects.setupStatus": "setup notice: one project's setup state",
   "Projects.reviewAttention":
     "durable bounded readiness actions for user attention, replayed until their state changes",
+  "Projects.completionAttentionSession":
+    "one authorized task owner for the native notification of one recorded merge completion",
+  "Projects.claimCompletionToast":
+    "write: claim one authorized recorded completion so only one Desktop window shows its toast",
+  "Projects.acknowledgeCompletionAttention":
+    "write: acknowledge native attention for one authorized recorded merge completion",
   "Projects.startSetup": "command: start the setup Architect session",
   "Projects.dismissSetup": "write: dismiss the setup notice",
   "Tasks.start": "command: start a queued task",

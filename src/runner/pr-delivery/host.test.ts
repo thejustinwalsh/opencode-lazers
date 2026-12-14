@@ -148,7 +148,14 @@ const input = {
 
 test("observes current PR facts and ordered stack neighbors from the remote", async () => {
   const { command, calls } = commandFor({})
-  const result = await githubPrDeliveryHost(command).observePullRequest(input)
+  const host = githubPrDeliveryHost(async (directory, executable, args, signal, env) => {
+    if (executable === "gh") {
+      expect(args[0]).toBe("api")
+      expect(env).toMatchObject({ GH_FORCE_TTY: "", CLICOLOR_FORCE: "0", NO_COLOR: "1" })
+    } else expect(env).toBeUndefined()
+    return command(directory, executable, args, signal, env)
+  })
+  const result = await host.observePullRequest(input)
   expect(result).toMatchObject({
     repository,
     pullRequestNumber: 21,
@@ -207,8 +214,8 @@ test("observes current PR facts and ordered stack neighbors from the remote", as
     },
   })
   const mergedHost = commandFor({ pullRequest: mergedPullRequest, stack: null })
-  const host = githubPrDeliveryHost(mergedHost.command)
-  const observed = await host.observePullRequest({
+  const mergedDelivery = githubPrDeliveryHost(mergedHost.command)
+  const observed = await mergedDelivery.observePullRequest({
     ...input,
     mergeDestination: { ...staleAuthority, destinationBranch: "release" },
   })
@@ -230,7 +237,7 @@ test("observes current PR facts and ordered stack neighbors from the remote", as
     { branch: "feat/other" },
   ]) {
     await expect(
-      host.observePullRequest({
+      mergedDelivery.observePullRequest({
         ...input,
         mergeDestination: { ...staleAuthority, ...mismatch, destinationBranch: "release" },
       }),

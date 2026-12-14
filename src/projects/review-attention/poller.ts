@@ -14,7 +14,8 @@ type ReviewAttentionPollerOptions<Action extends ReviewAttentionActionID> = {
     candidate: ReviewAttentionCandidate,
     signal: AbortSignal,
   ): Promise<readonly Action[] | undefined>
-  notify(action: Action, candidate: ReviewAttentionCandidate): Promise<void>
+  notify(action: Action, candidate: ReviewAttentionCandidate, signal: AbortSignal): Promise<void>
+  usesSeen?(action: Action): boolean
   intervalMs?: number
   timers?: ReviewAttentionTimerDriver
 }
@@ -85,15 +86,22 @@ export function createReviewAttentionPoller<Action extends ReviewAttentionAction
     const latest = currentByKey().get(candidateKey(candidate))
     return latest !== undefined && bindingKey(latest) === bindingKey(candidate)
   }
-  const notifyAction = async (action: Action, candidate: ReviewAttentionCandidate) => {
-    if (seen.has(action.id) || !isEligible(candidate)) return
+  const notifyAction = async (
+    action: Action,
+    candidate: ReviewAttentionCandidate,
+    signal: AbortSignal,
+  ) => {
+    const useSeen = options.usesSeen?.(action) ?? true
+    if ((useSeen && seen.has(action.id)) || !isEligible(candidate)) return
     try {
-      await options.notify(action, candidate)
+      await options.notify(action, candidate, signal)
     } catch {
       return
     }
-    seen.add(action.id)
-    persistSeen()
+    if (useSeen) {
+      seen.add(action.id)
+      persistSeen()
+    }
   }
   const notifyActions = async (
     actions: readonly Action[] | undefined,
@@ -102,7 +110,7 @@ export function createReviewAttentionPoller<Action extends ReviewAttentionAction
   ) => {
     for (const action of actions ?? []) {
       if (signal.aborted) return
-      await notifyAction(action, candidate)
+      await notifyAction(action, candidate, signal)
     }
   }
   const pollCandidate = async (candidate: ReviewAttentionCandidate, signal: AbortSignal) => {
