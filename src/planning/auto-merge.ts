@@ -10,6 +10,8 @@ import type { PrReviewAction, PrReviewActionLease } from "../runner/pr-delivery/
 import { observeReviewWatchIn, readReviewWatchIn } from "../runner/pr-delivery/review-watch.ts"
 import { PrDeliveryStore } from "../runner/pr-delivery/store.ts"
 import { StackControls } from "./stack-tool.ts"
+import { ghMergeOutcome } from "./gh-merge-outcome.ts"
+import { ghApiRead } from "../runner/stack-watch/gh-api-read.ts"
 import { stackHostCommand } from "../runner/stack-watch/host.ts"
 import type { PrDeliveryHost } from "../runner/pr-delivery/host.ts"
 import type { StackHostCommand } from "../runner/stack-watch/host.ts"
@@ -38,6 +40,8 @@ type AutoMergeContext = Omit<AutoMergeInput, "command"> & {
 }
 
 type StandaloneObservation = Awaited<ReturnType<PrDeliveryHost["observePullRequest"]>>
+
+const ghPlainOutput = { GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1", CLICOLOR_FORCE: "0" }
 
 function assertLeaseCurrent(context: Pick<AutoMergeContext, "lease">) {
   context.lease?.assertCurrent()
@@ -305,21 +309,23 @@ async function submitStandaloneMerge(
     ],
     context.signal,
     // gh's status messages are suppressed unless it considers stdout a TTY.
-    { GH_FORCE_TTY: "80", NO_COLOR: "1", CLICOLOR_FORCE: "0" },
+    { ...ghPlainOutput, GH_FORCE_TTY: "80" },
   )
   // The lease gates submission, not the receipt: delivery may already have
   // cleared the action. A bare success (including an already-merged no-op)
   // or a lost reply cannot be promoted by any subsequent PR-state read.
-  const receipt =
-    result.code === 0
-      ? mergeReceipt(result.stderr, repository, pullRequestNumber, gate.method, deferred)
-      : null
-  if (receipt)
-    return acceptAutoMergeSubmission(context.repository, gate.submission, receipt)
+  const outcome = ghMergeOutcome(
+    result,
+    `${repositoryPath(repository).path}#${pullRequestNumber}`,
+    gate.method,
+    deferred,
+  )
+  if (outcome === "merge" || outcome === "deferred")
+    return acceptAutoMergeSubmission(context.repository, gate.submission, outcome)
       ? "submitted"
       : "retry"
   context.signal?.throwIfAborted()
-  if (deferred && result.code === 1 && deferredRefusals.has(result.stderr.trim())) {
+  if (outcome === "refused") {
     context.repository.atomic((db) =>
       cancelAutoMergeSubmissionIn(
         db,
@@ -333,43 +339,6 @@ async function submitStandaloneMerge(
   context.action.brief =
     "GitHub did not acknowledge the automatic merge. Inspect the PR before merging."
   return "manual"
-}
-
-// Explicit rejections of the enable mutation, not transport errors or
-// rejections of an ordinary merge that gh can issue with --auto.
-const deferredRefusals = new Set(
-  [
-    "Pull request is in clean status",
-    "Pull request Pull request is in clean status",
-    "Pull request Protected branch rules not configured for this branch",
-    "Auto merge is not allowed for this repository",
-  ].map((message) => `GraphQL: ${message} (enablePullRequestAutoMerge)`),
-)
-
-function mergeReceipt(
-  stderr: string,
-  repository: string,
-  number: number,
-  method: "merge" | "squash" | "rebase",
-  deferred: boolean,
-) {
-  const pr = `${repositoryPath(repository).path}#${number}`
-  const verb = { merge: "Merged", rebase: "Rebased and merged", squash: "Squashed and merged" }[
-    method
-  ]
-  const via = { merge: "", rebase: " via rebase", squash: " via squash" }[method]
-  // These messages are emitted by gh only after the corresponding mutation.
-  // A deferred acknowledgement does not link any later merge to the request.
-  const lines = stderr.trim().split(/\r?\n/)
-  const status = lines.at(-1)
-  if (status?.startsWith(`✓ ${verb} pull request ${pr} (`) && status.endsWith(")")) return "merge"
-  if (
-    deferred &&
-    status ===
-      `✓ Pull request ${pr} will be automatically merged${via} when all requirements are met`
-  )
-    return "deferred"
-  return null
 }
 
 function refreshMergeReadyAction(
@@ -428,11 +397,10 @@ async function allowedMergeMethod(
   standalone = false,
 ) {
   const { host: githubHost, path } = repositoryPath(repository)
-  const repoFacts = await command(
+  const repoFacts = await ghApiRead(
+    command,
     directory,
-    "gh",
     [
-      "api",
       ...(standalone ? ["--include", "-H", "Cache-Control: no-cache"] : []),
       "--hostname",
       githubHost,

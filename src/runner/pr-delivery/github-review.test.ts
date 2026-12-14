@@ -187,6 +187,73 @@ test("collects current-head reviews, requested reviewers, threads, conversation 
   await expect(observeGithubReview({ ...input, command: staleGraph })).rejects.toThrow(
     "GitHub pull request head changed during GraphQL review observation",
   )
+  const unverifiedTimeline: StackHostCommand = async (directory, executable, args, signal) => {
+    const result = await command(directory, executable, args, signal)
+    if (!args.includes("graphql")) return result
+    return {
+      ...result,
+      stdout: result.stdout.replace("AutoMergeDisabledEvent", "HeadRefForcePushedEvent"),
+    }
+  }
+  expect(
+    (await observeGithubReview({ ...input, command: unverifiedTimeline })).autoMergeTimeline,
+  ).toBeUndefined()
+})
+
+test.each([
+  ["AUTO_SQUASH_ENABLED_EVENT", "AutoSquashEnabledEvent"],
+  ["AUTO_REBASE_ENABLED_EVENT", "AutoRebaseEnabledEvent"],
+])("requests and parses %s as bounded enable evidence", async (itemType, __typename) => {
+  const createdAt = "2026-01-01T00:00:01Z"
+  const enabled = { __typename, id: "enabled", createdAt }
+  const observe = (nodes: unknown[]) => {
+    const empty = { pageInfo: { hasNextPage: false }, nodes: [] }
+    const command = commandFor(
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              headRefOid: oid,
+              state: "OPEN",
+              reviewDecision: null,
+              autoMergeRequest: null,
+              timelineItems: { pageInfo: { hasPreviousPage: false }, nodes },
+              reviewRequests: empty,
+              comments: empty,
+              reviews: empty,
+              reviewThreads: empty,
+            },
+          },
+        },
+      },
+      { total_count: 0, check_runs: [] },
+    )
+    return observeGithubReview({
+      command: async (directory, executable, args) => {
+        if (args.includes("graphql")) {
+          const query = args.find((arg) => arg.startsWith("query="))
+          const selection = query?.match(/timelineItems\(last:5,\s*itemTypes:\[([^\]]+)\]\)/)
+          expect(selection?.[1]?.split(",").map((type) => type.trim())).toContain(itemType)
+          expect(query).toContain(`... on ${__typename}{id createdAt}`)
+        }
+        return command(directory, executable, args)
+      },
+      directory: "/tmp/project",
+      host: "github.com",
+      owner: "acme",
+      name: "project",
+      pullRequestNumber: 4,
+      head: oid,
+    })
+  }
+  expect((await observe([enabled])).autoMergeTimeline).toEqual({
+    hasPreviousPage: false,
+    events: [{ kind: "enabled", id: "enabled", createdAt }],
+  })
+  expect((await observe([{ ...enabled, id: "" }])).autoMergeTimeline).toBeUndefined()
+  expect((await observe([{ ...enabled, createdAt: null }])).autoMergeTimeline).toBeUndefined()
+  const oversized = Array.from({ length: 6 }, (_, i) => ({ ...enabled, id: `event-${i}` }))
+  expect((await observe(oversized)).autoMergeTimeline).toBeUndefined()
 })
 
 test("fails closed when GitHub repeats a review page cursor", async () => {

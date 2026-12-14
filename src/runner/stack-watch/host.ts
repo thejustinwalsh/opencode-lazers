@@ -2,6 +2,7 @@ import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { z } from "zod"
 import { githubRepositoryFromRemote } from "../../projects/github-remote.ts"
+import { ghApiRead } from "./gh-api-read.ts"
 
 export type StackHostCommandResult = { code: number; stdout: string; stderr: string }
 export type StackHostCommand = (
@@ -177,8 +178,11 @@ const defaultCommand: StackHostCommand = async (directory, executable, args, sig
 export const stackHostCommand: StackHostCommand = defaultCommand
 
 function boundDefaultCommand(repository: string): StackHostCommand {
-  return (directory, executable, args, signal) =>
-    defaultCommand(directory, executable, args, signal, { GH_REPO: repositoryName(repository) })
+  return (directory, executable, args, signal, env) =>
+    defaultCommand(directory, executable, args, signal, {
+      GH_REPO: repositoryName(repository),
+      ...env,
+    })
 }
 
 function fail(message: string): never {
@@ -249,11 +253,10 @@ async function readRemoteStack(
   let number = input.stackNumber
   if (number === undefined) {
     const { host, path } = githubRepositoryPath(repository)
-    const result = await command(
+    const result = await ghApiRead(
+      command,
       input.directory,
-      "gh",
       [
-        "api",
         "--hostname",
         host,
         `repos/${path}/stacks`,
@@ -280,10 +283,10 @@ async function readRemoteStack(
     number = stacks.data[0]!.number
   }
   const { host, path } = githubRepositoryPath(repository)
-  const result = await command(
+  const result = await ghApiRead(
+    command,
     input.directory,
-    "gh",
-    ["api", "--hostname", host, `repos/${path}/stacks/${number}`],
+    ["--hostname", host, `repos/${path}/stacks/${number}`],
     signal,
   )
   if (result.code !== 0) {
@@ -421,10 +424,10 @@ export async function observePullRequest(
   const requestSignal = typeof commandOrSignal === "function" ? signal : commandOrSignal
   await verifyRemote(input, command, requestSignal)
   const { host, path } = githubRepositoryPath(repository)
-  const result = await command(
+  const result = await ghApiRead(
+    command,
     input.directory,
-    "gh",
-    ["api", "--hostname", host, `repos/${path}/pulls/${input.pullRequest}`],
+    ["--hostname", host, `repos/${path}/pulls/${input.pullRequest}`],
     requestSignal,
   )
   if (result.code !== 0) {

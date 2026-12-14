@@ -1,4 +1,5 @@
 import { githubRepositoryFromRemote } from "../../projects/github-remote.ts"
+import { ghApiRead } from "../stack-watch/gh-api-read.ts"
 import {
   observePullRequest as observeRemotePullRequest,
   observeStack,
@@ -244,7 +245,7 @@ async function readJSON(
   args: string[],
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const result = await command(input.directory, "gh", args, signal)
+  const result = await ghApiRead(command, input.directory, args, signal)
   if (result.code !== 0) throw new Error(result.stderr || "GitHub remote read failed")
   try {
     return JSON.parse(result.stdout)
@@ -273,7 +274,6 @@ async function containmentFor(
     command,
     input,
     [
-      "api",
       "--hostname",
       host,
       `repos/${path}/compare/${mergeCommit}...${encodeURIComponent(destinationBranch)}`,
@@ -300,7 +300,7 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
     async retryTestJob(input, head, job, signal) {
       const { host, path } = repositoryPath(input.repository)
       const api = (endpoint: string) =>
-        readJSON(command, input, ["api", "--hostname", host, `repos/${path}/${endpoint}`], signal)
+        readJSON(command, input, ["--hostname", host, `repos/${path}/${endpoint}`], signal)
       const run = (await api(`actions/runs/${job.runID}`)) as {
         status: string
         head_sha: string
@@ -325,7 +325,6 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         command,
         input,
         [
-          "api",
           "--hostname",
           host,
           "--paginate",
@@ -402,7 +401,7 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
       const repositoryValue = await readJSON(
         command,
         input,
-        ["api", "--hostname", host, `repos/${path}`, "--jq", "{full_name,default_branch}"],
+        ["--hostname", host, `repos/${path}`, "--jq", "{full_name,default_branch}"],
         signal,
       )
       const defaultBranch = parseRepository(repositoryValue, repository)
