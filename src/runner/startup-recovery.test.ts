@@ -211,15 +211,32 @@ test("disk exhaustion retries the same startup after space returns", async () =>
   await expect(f.runtime.tick()).rejects.toThrow("Stale scheduler fence")
   expect(interrupted).toBe(true)
   const effect = f.store.effects(f.planID).find((effect) => effect.kind === "worktree")!
-  expect(JSON.parse(effect.receipt!).startupRetry).toMatchObject({ count: 2, dueAt: null })
+  const slot = { count: 2, dueAt: null, reserved: true }
+  expect(JSON.parse(effect.receipt!).startupRetry).toEqual(slot)
   expect(f.calls).toEqual({ worktree: 2, create: 0, prompt: 0 })
   let resumedReceipt: string | null | undefined
   f.host.worktree = async (input) => {
     resumedReceipt = f.store.effects(f.planID).find((row) => row.id === effect.id)?.receipt
     return create(input)
   }
+  const list = f.host.worktrees
+  let observations = 0
+  f.host.worktrees = async () => {
+    // Add unrelated receipt data after the scheduler reads the effect but before it consumes
+    // the reserved slot. Reconciliation must match the slot, not the old serialized receipt.
+    f.store.atomic((db) =>
+      db
+        .query(
+          "UPDATE runner_effects SET receipt=json_set(receipt,'$.observation',?) WHERE id=? AND state='uncertain'",
+        )
+        .run(++observations, effect.id),
+    )
+    return list()
+  }
   await reopenFixture(f, () => now, wake)
   await f.runtime.tick()
+  expect(resumedReceipt).toBeDefined()
+  f.host.worktrees = list
   await f.runtime.tick()
   expect(f.store.attempts(f.planID)).toEqual([
     expect.objectContaining({
@@ -231,13 +248,20 @@ test("disk exhaustion retries the same startup after space returns", async () =>
   ])
   expect(f.store.plan(f.planID)?.state).toBe("running")
   expect(f.calls).toEqual({ worktree: 3, create: 1, prompt: 1 })
-  expect(resumedReceipt).toBe(effect.receipt)
+  expect(JSON.parse(resumedReceipt!)).toMatchObject({
+    startupRetry: slot,
+    observation: expect.any(Number),
+  })
 })
 
 test("exhausted disk retries wait for explicit reconciliation and preserve any leftover checkout", async () => {
   let now = Date.now()
   const f = fixture(() => now)
   const create = f.host.worktree
+  const notices: string[] = []
+  f.host.notify = async ({ text }) => {
+    notices.push(text)
+  }
   f.host.worktree = async () => {
     f.calls.worktree++
     throw new Error("ENOSPC")
@@ -263,9 +287,20 @@ test("exhausted disk retries wait for explicit reconciliation and preserve any l
   expect(held.state).toBe("blocked")
   expect(held.reason).toContain(original.workspace)
   expect(held.reason).toContain("preserved")
+  const holdTransition = f.store.latestTransitionEntry(f.planID, null, "BLOCKED")
+  const pathNotices = () => notices.filter((text) => text.includes(original.workspace))
+  expect(pathNotices()).toHaveLength(1)
+  for (let poll = 0; poll < 3; poll++) await f.runtime.tick()
+  expect(f.store.latestTransitionEntry(f.planID, null, "BLOCKED")).toEqual(holdTransition)
+  expect(f.store.plan(f.planID)).toMatchObject({
+    state: held.state,
+    version: held.version,
+    reason: held.reason,
+  })
+  expect(pathNotices()).toHaveLength(1)
+  expect(f.store.attempts(f.planID)).toEqual([original])
+  expect(f.calls).toEqual({ worktree: 3, create: 0, prompt: 0 })
   expect(await Bun.file(join(original.workspace, "leftover")).text()).toBe("preserve")
-  await f.runtime.tick()
-  expect(f.store.plan(f.planID)?.version).toBe(held.version)
   rmSync(original.workspace, { recursive: true })
   const list = f.host.worktrees
   f.host.worktrees = async () => {
