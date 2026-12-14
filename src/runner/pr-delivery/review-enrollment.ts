@@ -5,8 +5,10 @@ export type ReviewEnrollmentPolicy = {
   promoteDraft?: boolean
   reviewers?: readonly string[]
   reviewedReviewers?: readonly string[]
+  previousReviewers?: readonly string[]
   workflowReviewers?: readonly string[]
   draftChecks?: readonly string[]
+  mentionApps?: readonly string[]
 }
 
 export type ReviewEnrollmentInput = {
@@ -18,6 +20,7 @@ export type ReviewEnrollmentInput = {
   expectedBaseBranch: string
   expectedBaseRevision: string
   canPromoteDraft?: () => boolean
+  canMentionApp?: (login: string) => boolean
   policy: ReviewEnrollmentPolicy
 }
 
@@ -25,10 +28,16 @@ export type ReviewEnrollmentResult = {
   status: "unchanged" | "pending" | "updated"
   promoted: boolean
   requestedReviewers: string[]
+  mentionedApps?: string[]
   missingChecks: string[]
   failedChecks: string[]
   pendingChecks: string[]
   reason?: string
+}
+
+export const reviewMentionMarker = "<!-- lazers-review-request -->"
+export function reviewMentionBody(login: string, head: string) {
+  return `@${login} Please review commit \`${head}\` and report your findings.\n\n${reviewMentionMarker}`
 }
 
 type PullRequestFacts = {
@@ -87,17 +96,18 @@ function checkPending(check: Check): boolean {
 
 function reviewerKey(value: string): { kind: "user" | "team"; name: string } {
   const team = value.startsWith("team:")
-  return { kind: team ? "team" : "user", name: team ? value.slice(5) : value }
+  const name = team ? value.slice(5) : value.replace(/^@/, "")
+  return { kind: team ? "team" : "user", name: name.toLowerCase() }
 }
 
 function activeReviewers(facts: PullRequestFacts) {
   return new Set([
     ...(facts.requested_reviewers ?? []).flatMap((reviewer) =>
-      reviewer.login ? [`user:${reviewer.login}`] : [],
+      reviewer.login ? [`user:${reviewer.login.toLowerCase()}`] : [],
     ),
     ...(facts.requested_teams ?? []).flatMap((team) => {
       const name = team.slug ?? team.name
-      return name ? [`team:${name}`] : []
+      return name ? [`team:${name.toLowerCase()}`] : []
     }),
   ])
 }
@@ -260,64 +270,88 @@ export async function enrollPullRequest(
       .map((reviewer) => reviewerKey(reviewer))
       .map((reviewer) => `${reviewer.kind}:${reviewer.name}`),
   )
+  const previousReviewers = new Set(
+    (input.policy.previousReviewers ?? [])
+      .map(reviewerKey)
+      .map((reviewer) => `${reviewer.kind}:${reviewer.name}`),
+  )
   const requestedReviewers: string[] = []
-  const toRequest = new Map<"user" | "team", string[]>()
+  const initial = new Map<string, string>()
+  const repeat = new Map<string, string>()
+  const supportsRerequest = host === "github.com" || host.endsWith(".ghe.com")
   for (const configured of input.policy.reviewers ?? []) {
     const reviewer = reviewerKey(configured)
-    if (
-      !reviewer.name ||
-      active.has(`${reviewer.kind}:${reviewer.name}`) ||
-      workflowReviewers.has(`${reviewer.kind}:${reviewer.name}`)
-    )
-      continue
-    const names = toRequest.get(reviewer.kind) ?? []
-    names.push(reviewer.name)
-    toRequest.set(reviewer.kind, names)
+    const key = `${reviewer.kind}:${reviewer.name}`
+    if (!reviewer.name || active.has(key) || workflowReviewers.has(key)) continue
+    const group = supportsRerequest && previousReviewers.has(key) ? repeat : initial
+    group.set(key, configured)
   }
-  if (toRequest.size) {
+  for (const [action, group] of [
+    ["", initial],
+    ["/rerequest", repeat],
+  ] as const) {
+    if (!group.size) continue
     facts = await readFacts()
     if (facts.draft) return backToDraft()
     const currentActive = activeReviewers(facts)
-    const users = (toRequest.get("user") ?? []).filter((name) => !currentActive.has(`user:${name}`))
-    const teams = (toRequest.get("team") ?? []).filter((name) => !currentActive.has(`team:${name}`))
-    const requested = [
-      ...users.map((name) => `reviewers[]=${name}`),
-      ...teams.map((name) => `team_reviewers[]=${name}`),
-    ]
-    if (requested.length) {
-      requestedReviewers.push(...users, ...teams.map((name) => `team:${name}`))
-      try {
-        const result = await command(
-          input.directory,
-          "gh",
-          [
-            "api",
-            "--hostname",
-            host,
-            "--method",
-            "POST",
-            `repos/${path}/pulls/${input.pullRequestNumber}/requested_reviewers`,
-            ...requested.flatMap((value) => ["-f", value]),
-          ],
-          signal,
-        )
-        if (result.code !== 0)
-          throw new Error(result.stderr || "GitHub could not request reviewers")
-      } catch (error) {
-        signal?.throwIfAborted()
-        const observed = await readFacts()
-        if (observed.draft) return backToDraft()
-        const active = activeReviewers(observed)
-        if (
-          users.some((name) => !active.has("user:" + name)) ||
-          teams.some((name) => !active.has("team:" + name))
-        )
-          throw error
-      }
+    const pending = [...group].filter(([key]) => !currentActive.has(key))
+    if (!pending.length) continue
+    try {
+      const result = await command(
+        input.directory,
+        "gh",
+        [
+          "api",
+          "--hostname",
+          host,
+          "--method",
+          "POST",
+          ...(action ? ["-H", "X-GitHub-Api-Version: 2026-03-10"] : []),
+          `repos/${path}/pulls/${input.pullRequestNumber}/requested_reviewers${action}`,
+          ...pending.flatMap(([key]) => {
+            const team = key.startsWith("team:")
+            return ["-f", team ? `team_reviewers[]=${key.slice(5)}` : `reviewers[]=${key.slice(5)}`]
+          }),
+        ],
+        signal,
+      )
+      if (result.code !== 0) throw new Error(result.stderr || "GitHub could not request reviewers")
+    } catch (error) {
+      signal?.throwIfAborted()
+      const observed = await readFacts()
+      if (observed.draft) return backToDraft()
+      const active = activeReviewers(observed)
+      if (pending.some(([key]) => !active.has(key))) throw error
     }
+    requestedReviewers.push(...pending.map(([, name]) => name))
+  }
+  const mentionedApps: string[] = []
+  for (const login of input.policy.mentionApps ?? []) {
+    if ((await readFacts()).draft) break
+    signal?.throwIfAborted()
+    if (input.canMentionApp && !input.canMentionApp(login)) continue
+    const result = await command(
+      input.directory,
+      "gh",
+      [
+        "api",
+        "--hostname",
+        host,
+        "--method",
+        "POST",
+        `repos/${path}/issues/${input.pullRequestNumber}/comments`,
+        "-f",
+        `body=${reviewMentionBody(login, input.expectedHead)}`,
+      ],
+      signal,
+    )
+    if (result.code !== 0)
+      throw new Error(result.stderr || `GitHub could not request review from @${login}`)
+    mentionedApps.push(login)
   }
   return {
-    status: promoted || requestedReviewers.length ? "updated" : "unchanged",
+    status: promoted || requestedReviewers.length || mentionedApps.length ? "updated" : "unchanged",
+    ...(mentionedApps.length && { mentionedApps }),
     promoted,
     requestedReviewers,
     missingChecks,
