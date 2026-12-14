@@ -310,6 +310,27 @@ function commitChild(root: string, parent: string, message: string, treeSource =
   ])
 }
 
+function commitFixtureFile(root: string, parent: string, path: string, content: string) {
+  git(root, ["checkout", "--detach", parent])
+  writeFileSync(join(root, path), content)
+  git(root, ["add", path])
+  const commit = git(root, [
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit-tree",
+    git(root, ["write-tree"]),
+    "-p",
+    parent,
+    "-m",
+    `Edit ${path} for the merge fixture`,
+  ])
+  git(root, ["reset", "--hard", commit])
+  git(root, ["checkout", "main"])
+  return commit
+}
+
 function mergeCommit(root: string, base: string, head: string, treeSource = head) {
   const tree = git(root, ["rev-parse", `${treeSource}^{tree}`])
   return git(root, [
@@ -448,7 +469,10 @@ async function runPublicationScenario(
     independent: wholePlanCloseout,
     now: () => now,
     publicationHost,
-    taskFiles: (wholePlanCloseout ? ["a", "b"] : ["a"]).map((name) => ({ name, path: `${name}.txt` })),
+    taskFiles: (wholePlanCloseout ? ["a", "b"] : ["a"]).map((name) => ({
+      name,
+      path: `${name}.txt`,
+    })),
   })
   baseRevision = f.base
   serveTestGitHubRemote(f.root)
@@ -474,6 +498,12 @@ async function runPublicationScenario(
   let ownerPlanID: typeof planID | undefined
   let ownerTaskID: (typeof f.tasks)[number]["id"] | undefined
   let ownerArtifact: string | undefined
+  const editSeed = (parent: string) =>
+    commitFixtureFile(f.root, parent, "seed.txt", "destination edit\n")
+  const squashParent = wholePlanCloseout ? editSeed(f.base) : f.base
+  const squashOmittingRestoration = wholePlanCloseout
+    ? squashCommit(f.root, squashParent, editSeed(artifact), [artifact])
+    : undefined
   if (memberOnlyCloseout) {
     const ownerTask = f.createTask("owner", "owner.txt")
     ownerTaskID = ownerTask.id
@@ -502,7 +532,11 @@ async function runPublicationScenario(
       artifact,
     ])
   } else {
-    git(f.root, ["branch", branch, artifact])
+    // The reviewed branch incorporates the destination edit, then restores seed.txt.
+    const head = wholePlanCloseout
+      ? mergeCommit(f.root, artifact, squashParent, artifact)
+      : artifact
+    git(f.root, ["branch", branch, head])
   }
   const initialTargetHead = git(f.root, ["rev-parse", `refs/heads/${branch}`])
   const taskCloseout = taskScoped || memberOnlyCloseout
@@ -579,8 +613,9 @@ async function runPublicationScenario(
     let mergedHead = "f".repeat(40)
     let mergeContained = true
     let mergeDestination = "main"
+    let observedPR = "PR_publication_1"
     const squashReviewedHead = () =>
-      squashCommit(f.root, baseRevision, reviewedHead, [
+      squashCommit(f.root, squashParent, reviewedHead, [
         artifact,
         ...acceptedArtifacts.map((source) => source.artifact),
       ])
@@ -591,7 +626,7 @@ async function runPublicationScenario(
     const prDeliveryHost: PrDeliveryHost = {
       observePullRequest: async () => ({
         repository: "github.com/example/project",
-        pullRequestID: "PR_publication_1",
+        pullRequestID: observedPR,
         pullRequestNumber: 1,
         pullRequestURL: "https://github.com/example/project/pull/1",
         branch,
@@ -662,6 +697,13 @@ async function runPublicationScenario(
       expectNoIntegrationRecorded()
 
       mergeContained = true
+      observedPR = "PR_foreign"
+      expect((await settlement.reconcileTaskPR(target.target.id)).state).not.toBe("merged")
+      await expect(
+        settlement.command({ ...landing, requestID: "settle-foreign-merged-pr" }, "owner"),
+      ).rejects.toThrow("already merged")
+      expectNoIntegrationRecorded()
+      observedPR = "PR_publication_1"
       mergeDestination = "feature/untrusted-destination"
       expect((await settlement.reconcileTaskPR(target.target.id)).state).not.toBe("merged")
       await expect(
@@ -715,6 +757,19 @@ async function runPublicationScenario(
       }
       expect(closeoutNotices()).toEqual([expect.objectContaining({ sessionID: architect })])
       const integrated = await registeredPlanCommand(settlement, architect)
+      if (squashOmittingRestoration) {
+        const fullSquash = mergedCommit
+        mergedCommit = squashOmittingRestoration
+        git(f.root, ["update-ref", "refs/heads/main", mergedCommit])
+        expect((await settlement.reconcileTaskPR(target.target.id)).state).toBe("merged")
+        await expect(
+          integrated.execute({ ...landing, requestID: "settle-squash-with-omitted-restoration" }),
+        ).rejects.toThrow("does not contain this plan's current accepted artifacts")
+        expectNoIntegrationRecorded()
+        mergedCommit = fullSquash
+        git(f.root, ["update-ref", "refs/heads/main", mergedCommit])
+        expect((await settlement.reconcileTaskPR(target.target.id)).state).toBe("merged")
+      }
       if (wholePlanCloseout) {
         const advanced = commitChild(f.root, reviewedHead, "Unreviewed target advance")
         git(f.root, ["update-ref", `refs/heads/${branch}`, advanced])

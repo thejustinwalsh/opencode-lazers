@@ -1,10 +1,9 @@
 import type { Database } from "bun:sqlite"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
-import { commitResolves, isAncestorAsync, isObjectID } from "./git.ts"
+import { commitResolves, gitRun, isAncestorAsync, isObjectID, treeOf } from "./git.ts"
 import { planIs } from "../identity-read.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import { readPrDeliveryIn } from "../pr-delivery/store.ts"
-import { headContained } from "../integration-proof.ts"
 
 export type TaskDeliveryLanding = {
   taskID: string
@@ -401,16 +400,23 @@ async function reviewedHeadInMerge(
   contains: (commit: string, head: string) => Promise<boolean>,
 ) {
   if (await contains(evidence.reviewedCommit, evidence.mergeCommit)) return true
-  // GitHub supplied the PR identity. Corroborate the reviewed content in that
-  // exact merge, not in an earlier tree, note or patch on the destination.
-  const result = await headContained(
-    directory,
+  // GitHub supplies the PR identity. Reproduce the squash against its actual
+  // destination parent; the recorded base pins authority, not the merge base.
+  const parents = await gitRun(directory, ["show", "-s", "--format=%P", evidence.mergeCommit])
+  const parent = parents.stdout
+  if (parents.code !== 0 || !isObjectID(parent)) return false
+  if (!(await contains(evidence.baseRevision, parent))) return false
+  const expected = await gitRun(directory, [
+    "merge-tree",
+    "--write-tree",
+    parent,
     evidence.reviewedCommit,
-    evidence.mergeCommit,
-    evidence.baseRevision,
-    { treeOnly: true },
-  ).catch(() => undefined)
-  return result?.status === "contained" && result.commit === evidence.mergeCommit
+  ])
+  return (
+    expected.code === 0 &&
+    isObjectID(expected.stdout) &&
+    expected.stdout === (await treeOf(directory, evidence.mergeCommit))
+  )
 }
 
 export function verifiedMergedPlanDeliveryIn(

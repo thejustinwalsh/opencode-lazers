@@ -114,7 +114,6 @@ export async function headContained(
   head: string,
   target = "HEAD",
   base?: string | null,
-  options?: { treeOnly: boolean },
 ): Promise<Containment> {
   try {
     if (await isAncestorAsync(directory, head, target))
@@ -122,10 +121,7 @@ export async function headContained(
   } catch {
     // Fall through to content evidence.
   }
-  const evidence = options?.treeOnly
-    ? { commit: head, tree: await treeOf(directory, head), base }
-    : await evidenceForCommit(directory, head, base)
-  return changeContained(directory, evidence, target)
+  return changeContained(directory, await evidenceForCommit(directory, head, base), target)
 }
 
 const ARCHITECT_ACTION =
