@@ -1,3 +1,4 @@
+import { reviewMentionBody, reviewMentionMarker } from "./review-enrollment.ts"
 import { landingCancelledIn } from "./landing-binding.ts"
 import {
   reviewVersion,
@@ -98,7 +99,13 @@ export type PrReviewWatch = {
   unresolvedThreads?: number
   retryJob?: ActionsJob
   retries?: Record<string, { jobID: string; until: number; error?: string }>
-  enrollment?: { head: string; attempted: string[]; failure?: string }
+  enrollment?: {
+    head: string
+    attempted: string[]
+    failure?: string
+    mentioned?: Record<string, number>
+  }
+  mentionDue?: string[]
 }
 export const reviewDDL = `
   CREATE TABLE IF NOT EXISTS runner_pr_feedback_responses (
@@ -152,11 +159,20 @@ export function markReviewEnrollmentIn(
   targetID: string,
   head: string,
   reviewers: string[],
+  mentions: string[] = [],
+  now = Date.now(),
 ) {
   const watch = readReviewWatchIn(db, project, targetID)
   if (!watch || watch.head !== head) return
   const attempted = watch.enrollment?.head === head ? watch.enrollment.attempted : []
-  watch.enrollment = { head, attempted: [...new Set([...attempted, ...reviewers])].sort() }
+  const mentioned = watch.enrollment?.head === head ? watch.enrollment.mentioned : undefined
+  watch.enrollment = {
+    head,
+    attempted: [...new Set([...attempted, ...reviewers])].sort(),
+    ...((mentioned || mentions.length) && {
+      mentioned: { ...mentioned, ...Object.fromEntries(mentions.map((login) => [login, now])) },
+    }),
+  }
   writeWatch(db, project, targetID, watch)
 }
 export function markReviewEnrollmentFailureIn(
@@ -169,7 +185,8 @@ export function markReviewEnrollmentFailureIn(
   const watch = readReviewWatchIn(db, project, targetID)
   if (!watch || watch.head !== head) return
   const attempted = watch.enrollment?.head === head ? watch.enrollment.attempted : []
-  watch.enrollment = { head, attempted, failure: reason }
+  const mentioned = watch.enrollment?.head === head ? watch.enrollment.mentioned : undefined
+  watch.enrollment = { head, attempted, failure: reason, ...(mentioned && { mentioned }) }
   writeWatch(db, project, targetID, watch)
 }
 type Item = { id: string; version: string; text: string }
@@ -180,6 +197,7 @@ type ReviewDecision = {
   brief: string
   key?: string
   items?: Item[]
+  mentionDue?: string[]
 }
 function actor(login: string) {
   return login
@@ -273,6 +291,7 @@ function decision(
   now: number,
   timing: ReviewTiming,
   retryJobs: readonly string[],
+  mentionApps: readonly string[],
   acknowledgedItems: (items: Item[]) => Record<string, string>,
 ): ReviewDecision {
   if (!facts.complete || facts.head !== watch.head)
@@ -329,7 +348,9 @@ function decision(
   }
   for (const c of facts.comments.filter(
     (c) =>
-      external(c.author) && (c.authorType === "User" || assignedReviewers.has(actor(c.author))),
+      external(c.author) &&
+      !(sameAccount(c.author, facts.viewerLogin ?? null) && c.body.endsWith(reviewMentionMarker)) &&
+      (c.authorType === "User" || assignedReviewers.has(actor(c.author))),
   ))
     items.push({
       id: "comment/" + c.id,
@@ -431,6 +452,33 @@ function decision(
       [...missingJobs.map((j) => "job " + j), ...missing.map((r) => "reviewer " + r)].join(", ")
     const nextReadAt = discoveryEnds + timing.reviewMissingGraceSeconds * 1_000
     if (now < nextReadAt) return { state: "waiting", brief: waiting, nextReadAt }
+    const mentionDue: string[] = []
+    const waitingForMention: number[] = []
+    for (const login of missing) {
+      if (!mentionApps.includes(login)) continue
+      const body = reviewMentionBody(login, watch.head)
+      const posted = facts.comments.find(
+        (comment) =>
+          comment.body === body && sameAccount(comment.author, facts.viewerLogin ?? null),
+      )
+      const mentioned = watch.enrollment?.mentioned
+      const sent =
+        mentioned && Object.hasOwn(mentioned, login)
+          ? mentioned[login]
+          : posted && Date.parse(posted.createdAt)
+      if (sent === undefined) mentionDue.push(login)
+      else {
+        const due = sent + timing.reviewMissingGraceSeconds * 1_000
+        if (now < due) waitingForMention.push(due)
+      }
+    }
+    if (mentionDue.length || waitingForMention.length)
+      return {
+        state: "waiting",
+        brief: waiting,
+        mentionDue,
+        ...(waitingForMention.length && { nextReadAt: Math.min(...waitingForMention) }),
+      }
     const staleApps = missing.filter(
       (name) =>
         reviewApps.has(name) &&
@@ -642,8 +690,11 @@ export function observeReviewWatchIn(
         items: {},
         reviewers: [],
       }
-  if (!continuing || watch.enrollment?.head !== watch.head)
-    watch.enrollment = { head: watch.head, attempted: [] }
+  if (!continuing || watch.enrollment?.head !== watch.head) {
+    const mentioned =
+      previous?.enrollment?.head === watch.head ? previous.enrollment.mentioned : undefined
+    watch.enrollment = { head: watch.head, attempted: [], ...(mentioned && { mentioned }) }
+  }
   if (
     continuing &&
     previous.draft !== undefined &&
@@ -674,6 +725,9 @@ export function observeReviewWatchIn(
   }
   const effectivePolicy = {
     ...(policy ?? defaultPolicy),
+    reviewApps: [
+      ...new Set([...(policy?.reviewApps ?? []), ...(repoRules.reviewMentionApps ?? [])]),
+    ],
     requiredHumanApprovals: Math.max(
       policy?.requiredHumanApprovals ?? 0,
       repoRules.requiredHumanApprovals,
@@ -725,6 +779,7 @@ export function observeReviewWatchIn(
                 now,
                 timing,
                 repoRules.retryTestJobs,
+                repoRules.reviewMentionApps ?? [],
                 (items) => {
                   if (!items.length) return {}
                   const rows = db
@@ -753,6 +808,7 @@ export function observeReviewWatchIn(
     { type: "OBSERVE", next: next.state },
   )[0].value as ReviewState
   watch.retryJob = next.retryJob
+  watch.mentionDue = next.mentionDue
   watch.brief = next.brief
   const nextReadAt =
     watch.state === "collectingFeedback" ? watch.feedbackWindow?.until : next.nextReadAt

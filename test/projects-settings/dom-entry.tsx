@@ -3,6 +3,10 @@ import type { JSX } from "solid-js"
 import { render } from "solid-js/web"
 import { PluginContext } from "../../node_modules/@opencode/plugin/dist/gui/internal.js"
 import { setupProjects } from "../../src/projects/gui.tsx"
+import {
+  RepositoryReviewSchema,
+  type RepositoryReview,
+} from "../../src/projects/setting-schemas.ts"
 import { frameSize, writeFrame, type Columns } from "../../src/streams/frame.ts"
 import {
   PROJECTS_SOURCES,
@@ -41,6 +45,8 @@ export function harness(
     save?: ProfileOutcomeView
     /** Sessions of open tabs, for starting setup from Settings. */
     sessions?: { id: string; directory: string }[]
+    /** What a `setSetting` write answers instead of storing, to exercise a refused write. */
+    settingRefusal?: ProjectsOutcome
   } = {},
 ) {
   const tabs: { id: string; focus?: boolean }[] = []
@@ -105,7 +111,12 @@ export function harness(
     setSetting: (input: {
       scope: ProjectScope
       name: string
-      value: number | null | ProjectsListing["globalSettings"]["decisionModel"]
+      value:
+        | number
+        | string
+        | null
+        | ProjectsListing["globalSettings"]["decisionModel"]
+        | RepositoryReview
     }): ProjectsOutcome => {
       if (
         input.scope.kind === "global" &&
@@ -116,14 +127,28 @@ export function harness(
         settings.decisionModel = input.value
         return ok
       }
+      if (input.name === "repositoryReview") {
+        const parsed = RepositoryReviewSchema.safeParse(input.value)
+        if (!parsed.success)
+          return {
+            ok: false,
+            refusal: "SETTING_INVALID",
+            message: `Invalid repositoryReview: ${parsed.error.issues[0]?.message}`,
+          }
+        find(input.scope)!.settings.repositoryReview = parsed.data
+        return ok
+      }
+      if (options.settingRefusal) return options.settingRefusal
       const project = find(input.scope)!
       const defaults: Record<string, number | null> = {
         limit: null,
         weight: 1,
         spendCeilingTokens: 5000,
       }
-      ;(project.settings as Record<string, number | null>)[input.name] =
-        typeof input.value === "number" ? input.value : (defaults[input.name] ?? null)
+      ;(project.settings as Record<string, number | string | null>)[input.name] =
+        typeof input.value === "number" || typeof input.value === "string"
+          ? input.value
+          : (defaults[input.name] ?? null)
       return ok
     },
   }
@@ -455,6 +480,9 @@ export function harness(
   )
   return {
     calls,
+    /** The stored project as the next `list` read would return it. */
+    stored: (key: string): ProjectView =>
+      structuredClone(projects.find((project) => project.key === key)!),
     /** A change the server pushed with nothing changed (a revision on a table it reads). */
     push: changed,
     confirms,

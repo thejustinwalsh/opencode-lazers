@@ -4,6 +4,8 @@
 
 Select **Architect** from OpenCode Desktop's agent list. Describe the feature or change you want. Architect plans the work and requests runtime dispatch when the plan has enough detail.
 
+After a task is accepted, its row reads **Accepted** and **Progress** stays at **Review** while the bound Architect reviews the result and decides the next action. The runtime wakes that Architect session with the accepted result; choose **Open Architect** in the task's actions to open the session.
+
 OpenCode permissions still control native tools and file access. Answer any permission prompt that OpenCode shows.
 
 ## Tasks
@@ -54,6 +56,8 @@ To get a fresh Architect on every run, ask in the project chat, “Every weekday
 
 Tasks, Trajectory, Agents and Radar show the selected item in a pane at the bottom of the panel: it starts collapsed to one header line with the item and its actions. Choosing an item, the chevron, a double-click on that line, or dragging its top edge opens it at the height you last expanded it to; the header stays pinned while only the body scrolls.
 
+The selected task's details follow it live as its attempts, checks, and worker sessions change. Tasks remembers each session's view for each project and restores it when you return; use **Project tasks** to reach a task from any session, or open a task link to go straight to its details.
+
 ## Loading and connection
 
 Every panel shows a placeholder of its layout while it first loads, and offers **Retry** if that takes longer than ten seconds. If the service reconnects, the panel keeps what it last showed, dimmed, under a banner with the time of the last update and **Retry**.
@@ -64,7 +68,7 @@ Open **Settings → LAZERS** in OpenCode Desktop. Architect, tasks and the panel
 
 In **Pull request reviews**, set the comment quiet period (60 seconds), GitHub poll interval (240 seconds), initial reviewer discovery (240 seconds), and extra wait for missing reviewers or jobs (240 seconds). These are personal defaults across projects on this OpenCode service. Save a blank field to restore its default. A zero quiet period delivers feedback on the first observation.
 
-Under **Projects → PR rules for your project**, set the minimum human approvals (zero by default) and enter the exact GitHub job names that must pass before a draft can open for review. These checks apply to existing and future tracked drafts. Separately, list the GitHub Actions test jobs to retry once, separated by commas. Leave the list empty to disable retries. The runtime keeps stricter task and GitHub review requirements. A failed or unavailable retry goes to the bound Architect. GitHub can also rerun jobs that depend on the selected test.
+Under **Projects → PR rules for your project**, set the minimum human approvals (zero by default) and enter the exact GitHub job names that must pass before a draft can open for review. These checks apply to existing and future tracked drafts. Separately, list the GitHub Actions test jobs to retry once, separated by commas. Leave the list empty to disable retries. Enter app logins such as `@pullfrog` in **Mention review apps** to require their review and let PR Watch request it by comment if the app misses a ready revision. Separate multiple logins with commas. Leave the field empty to disable automatic mentions. The runtime keeps stricter task and GitHub review requirements. A failed or unavailable retry goes to the bound Architect. GitHub can also rerun jobs that depend on the selected test.
 
 Under **Projects**, enable **Share tracked files in worktrees** for a project to use LAZERS' Git-compatible worktree strategy for its new Desktop and task worktrees. This setting is off by default and, while enabled, selects LAZERS' strategy over other worktree strategy registrations. Eligible tracked-file cloning occurs before OpenCode runs the project's native start command, which still runs once and retains its normal behavior. For task worktrees only, LAZERS may seed configured ignored caches after creation when no start command was configured or captured and the native project record stayed unchanged. Cache publication requires an atomic no-replace rename supported by the mounted filesystem; uncertainty or unsupported clone/publication falls back without seeding. Filesystems without clone support and repositories with unsafe checkout conditions use ordinary Git worktrees. Turning the setting off or restarting does not prevent existing worktrees from being listed or removed.
 
