@@ -717,6 +717,15 @@ function recordPlanIntegration(input: IntegrationInput) {
       if (!review.auditorFinalCommit)
         throw new Error("Cannot publish an integration without its completed Auditor review")
       enqueueTargetPublication(input, target, review.auditorFinalCommit)
+      // Publication has its own lifecycle. The verified remote landing authorizes plan cleanup.
+      db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(plan.id)
+      store.record(plan.id, null, "PLAN_PUBLICATION_REQUESTED", {
+        artifact: plan.artifact,
+        targetID: target.id,
+        branch: target.branch,
+        reviewedCommit: review.auditorFinalCommit,
+      })
+      return { status: "publication-requested", version: store.plan(plan.id)!.version }
     }
   }
   store.record(plan.id, null, "INTEGRATION_RECORDED", {

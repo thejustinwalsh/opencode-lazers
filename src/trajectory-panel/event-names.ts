@@ -114,6 +114,7 @@ export const runnerTransitions: Record<string, string> = {
   HOST_ACTIVE_STALE: "Host went stale",
   IMPLEMENTOR_SPECIALTY_DECIDED: "Implementor specialty evaluated",
   INLINE_AUDIT_FEEDBACK: "Audit feedback delivered",
+  PLAN_PUBLICATION_REQUESTED: "PR publication requested",
   INTEGRATION_RECORDED: "Integration recorded",
   INTEGRATION_REVIEW_OBSERVATION_FAILED: "Integration review observation failed",
   INTEGRATION_TARGET_RECONCILED: "Integration target reconciled",

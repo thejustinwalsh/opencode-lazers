@@ -787,8 +787,10 @@ async function runPublicationScenario(
     "owner",
   )
   expect(result).toMatchObject({
-    status: taskScoped ? "task-integration-recorded" : "cleanup-requested",
+    status: taskScoped ? "task-integration-recorded" : "publication-requested",
   })
+  expect(f.store.plan(planID)?.state).toBe("accepted")
+  expect(f.store.latestTransition(planID, null, "INTEGRATION_RECORDED")).toBeUndefined()
   expect(new PublicationStore(f.repository).read(f.root, target.target.id)).toMatchObject({
     targetID: target.target.id,
     state: "queued",
