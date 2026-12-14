@@ -118,10 +118,13 @@ export class PublicationService {
   private async runTick(): Promise<number> {
     if (this.stopped) return 0
     const rows = this.store.claimDue(this.owner, this.now(), this.leaseMs, this.batchSize)
-    await Promise.all(rows.map((row) => this.publish(row)))
-    if (!this.stopped) {
-      const next = this.store.nextWakeAt()
-      if (next !== undefined) this.options.wake?.(next)
+    try {
+      await Promise.all(rows.map((row) => this.publish(row)))
+    } finally {
+      if (!this.stopped) {
+        const next = this.store.nextWakeAt()
+        if (next !== undefined) this.options.wake?.(next)
+      }
     }
     return rows.length
   }
@@ -194,7 +197,9 @@ export class PublicationService {
         this.now(),
         error instanceof PublicationBaseChanged ? 3_600_000 : undefined,
       )
-      if (retry && error instanceof PublicationBaseChanged && row.lastError !== error.message)
+      // The outcome journal deduplicates. Revisit the notice after a restart between
+      // recording the publication retry and enqueueing the architect outcome.
+      if (retry && error instanceof PublicationBaseChanged)
         await this.options.onRefreshRequired?.(row, error)
     }
   }

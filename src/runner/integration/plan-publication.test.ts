@@ -800,7 +800,7 @@ async function runPublicationScenario(
 
   now = Date.now()
   await f.runtime.stop()
-  const publicationAttempts = taskScoped ? 2 : 1
+  const publicationAttempts = taskScoped ? 3 : 1
   if (taskScoped) {
     advancedBase = commitChild(f.root, baseRevision, "Advance the target base before publication")
     const blocked = reopenRuntime(f)
@@ -842,6 +842,39 @@ async function runPublicationScenario(
     expect(git(f.root, ["show", "-s", "--format=%P", candidate])).toBe(
       `${review.finalCommit} ${advancedBase}`,
     )
+    // Simulate a crash after saving the retry but before committing its architect notice.
+    f.repository.atomic((db) =>
+      db
+        .query(
+          "DELETE FROM runner_outbox WHERE plan_id=? AND json_extract(payload,'$.status')='publication-refresh'",
+        )
+        .run(planID),
+    )
+    now += 3_600_000
+    const recovered = reopenRuntime(f)
+    const recoveredRetry = observePublicationState(
+      recovered.store.repository,
+      f.root,
+      target.target.id,
+      "queued",
+    )
+    try {
+      await recovered.runtime.tick()
+      await recoveredRetry.done
+    } finally {
+      recoveredRetry.unsubscribe()
+      await recovered.runtime.stop()
+    }
+    expect(
+      recovered.store.read((db) =>
+        db
+          .query<{ total: number }, [string]>(
+            "SELECT count(*) AS total FROM runner_outbox WHERE plan_id=? AND json_extract(payload,'$.status')='publication-refresh'",
+          )
+          .get(planID),
+      )?.total,
+    ).toBe(1)
+    expect(pushCount).toBe(0)
     // The mocked GitHub comparison is valid again before the next scheduled attempt.
     advancedBase = undefined
     now += 3_600_000
