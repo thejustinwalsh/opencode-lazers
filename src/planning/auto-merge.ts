@@ -319,11 +319,7 @@ async function submitStandaloneMerge(
       ? "submitted"
       : "retry"
   context.signal?.throwIfAborted()
-  if (
-    deferred &&
-    result.code === 1 &&
-    result.stderr.trim() === "GraphQL: Pull request is in clean status (enablePullRequestAutoMerge)"
-  ) {
+  if (deferred && result.code === 1 && deferredRefusals.has(result.stderr.trim())) {
     context.repository.atomic((db) =>
       cancelAutoMergeSubmissionIn(
         db,
@@ -338,6 +334,17 @@ async function submitStandaloneMerge(
     "GitHub did not acknowledge the automatic merge. Inspect the PR before merging."
   return "manual"
 }
+
+// Explicit rejections of the enable mutation, not transport errors or
+// rejections of an ordinary merge that gh can issue with --auto.
+const deferredRefusals = new Set(
+  [
+    "Pull request is in clean status",
+    "Pull request Pull request is in clean status",
+    "Pull request Protected branch rules not configured for this branch",
+    "Auto merge is not allowed for this repository",
+  ].map((message) => `GraphQL: ${message} (enablePullRequestAutoMerge)`),
+)
 
 function mergeReceipt(
   stderr: string,

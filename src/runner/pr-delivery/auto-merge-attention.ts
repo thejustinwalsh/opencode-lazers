@@ -67,6 +67,11 @@ export function installAutoMergeAttentionSchema(db: Database): void {
     if (!columns.has(name))
       db.exec(`ALTER TABLE runner_pr_auto_merge_submissions ADD COLUMN ${name} ${type}`)
   }
+  // A legacy cancellation could be a stale negative read or loss of an
+  // acknowledgement. It is not the definitive refusal that now allows retry.
+  if (!columns.has("receipt_kind"))
+    db.exec(`UPDATE runner_pr_auto_merge_submissions SET submission_state='attempted'
+      WHERE submission_state='cancelled' AND confirmed_at IS NULL`)
 }
 
 const githubTimestamp = z.iso.datetime()

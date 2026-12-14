@@ -465,16 +465,21 @@ test("the submission ledger refuses duplicate, stale and foreign submissions", (
   }
 })
 
-test.each([9, 10])(
-  "generation %i leaves unproved submissions unconfirmed and completion history intact",
-  (generation) => {
+test.each([
+  [9, "submitted"],
+  [9, "cancelled"],
+  [10, "submitted"],
+  [10, "cancelled"],
+] as const)(
+  "generation %i holds legacy %s submissions without rewriting completion history",
+  (generation, legacyState) => {
     const f = ledgerFixture()
     try {
       expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(true)
       f.repository.atomic((db) => {
         db.exec(`ALTER TABLE runner_pr_auto_merge_submissions DROP COLUMN receipt_kind;
-               ALTER TABLE runner_pr_auto_merge_submissions DROP COLUMN baseline_event_id;
-               UPDATE runner_pr_auto_merge_submissions SET submission_state='submitted';`)
+               ALTER TABLE runner_pr_auto_merge_submissions DROP COLUMN baseline_event_id;`)
+        db.query("UPDATE runner_pr_auto_merge_submissions SET submission_state=?").run(legacyState)
         if (generation === 9)
           db.exec("ALTER TABLE runner_pr_auto_merge_submissions DROP COLUMN github_fence_at")
         else
@@ -487,11 +492,13 @@ test.each([9, 10])(
         installAutoMergeAttentionSchema(db)
         installAutoMergeAttentionSchema(db)
       })
+      // A stale negative or transport failure could have cancelled a live
+      // request in the old ledger. Upgrading must not make it retryable.
+      expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(false)
       expect(
         f.delivery.observe("/project", f.targetID, mergedRemote(f, "2026-12-08T15:00:00Z")).state,
       ).toBe("merged")
       expect(completionCount(f)).toBe(1)
-      expect(recordAutoMergeAttempt(f.repository, f.submission)).toBe(false)
     } finally {
       f.cleanup()
     }
