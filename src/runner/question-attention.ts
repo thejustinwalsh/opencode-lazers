@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite"
 import { schemaModules } from "../database-schema.ts"
 import { isRecord } from "./runtime-helpers.ts"
 import type { TaskRepository } from "../storage.ts"
@@ -5,6 +6,17 @@ import type { TaskRepository } from "../storage.ts"
 export const questionReminderDelayMs = 60 * 60_000
 
 type Reminder = { formID: string; sessionID: string; due: number }
+
+export function installQuestionAttentionSchema(db: Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS runner_question_attention (
+      project_directory TEXT NOT NULL,form_id TEXT NOT NULL,session_id TEXT NOT NULL,
+      due_at INTEGER, PRIMARY KEY (project_directory,form_id)
+    );
+    CREATE INDEX IF NOT EXISTS runner_question_attention_due
+      ON runner_question_attention(project_directory,due_at) WHERE due_at IS NOT NULL;
+  `)
+}
 
 export class QuestionAttention {
   constructor(
@@ -16,15 +28,11 @@ export class QuestionAttention {
     },
   ) {
     const schema = schemaModules["runner-question-attention"]
-    repository.installSchema("runner-question-attention", schema.generation, schema.tables, (db) =>
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS runner_question_attention (
-          project_directory TEXT NOT NULL,form_id TEXT NOT NULL,session_id TEXT NOT NULL,
-          due_at INTEGER, PRIMARY KEY (project_directory,form_id)
-        );
-        CREATE INDEX IF NOT EXISTS runner_question_attention_due
-          ON runner_question_attention(project_directory,due_at) WHERE due_at IS NOT NULL;
-      `),
+    repository.installSchema(
+      "runner-question-attention",
+      schema.generation,
+      schema.tables,
+      installQuestionAttentionSchema,
     )
   }
 
