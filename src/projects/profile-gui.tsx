@@ -85,7 +85,7 @@ function verificationStatus(row: ProjectSetupSummary | undefined): VerificationS
     return {
       label: `Profile active · revision ${row.revision}`,
       tone: "critical",
-      detail: `${failed} of ${total} setup proof(s) failed${notRun ? ` and ${notRun} were not run` : ""}. The previous profile remains active; fix the project and run setup again.`,
+      detail: `${failed} of ${total} setup proof(s) failed${notRun ? ` and ${notRun} were not run` : ""}. This profile is active. Fix the project and run setup again.`,
     }
   if (total === 0 || notRun > 0)
     return {

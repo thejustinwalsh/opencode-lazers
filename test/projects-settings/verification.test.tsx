@@ -207,8 +207,9 @@ test("a failed proof shows Failed, its exit code and its last output line", asyn
   const ui = await open(view({ active }), { state: "active", revision: 1 })
   expect(ui.text()).toContain("Failed")
   expect(ui.text()).toContain("exit 101: error: could not compile")
-  expect(ui.text()).toContain("1 of 3 setup proof(s) failed")
-  expect(ui.text()).toContain("The previous profile remains active")
+  expect(ui.text()).toContain(
+    "1 of 3 setup proof(s) failed. This profile is active. Fix the project and run setup again.",
+  )
   ui.close()
 })
 
