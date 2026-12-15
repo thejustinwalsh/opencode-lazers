@@ -1,9 +1,9 @@
 # Install or upgrade LAZERS
 
-LAZERS 0.3.7 targets OpenCode Desktop 2.5.1. Install the npm package with OpenCode's plugin installer:
+LAZERS 0.3.8 targets OpenCode Desktop 2.5.1. Install the npm package with OpenCode's plugin installer:
 
 ```sh
-opencode plugin add opencode-lazers@0.3.7
+opencode plugin add opencode-lazers@0.3.8
 ```
 
 Restart Desktop and its service, then select **Architect** and open **Tasks**.
