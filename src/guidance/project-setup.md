@@ -65,7 +65,7 @@ Save project facts in `agentInstructions` with `set`, or use
 again. Edit existing supplements and select a Verifier model in Agents →
 Assignments.
 
-**Owner.** Tell the owner the profile is active and where to edit it: Settings, LAZERS, Projects, the project, Verification. List the commands it holds.
+**Owner.** Show the saved checks and proof outcomes with the inline preview when available. The owner can draft check changes there. When the preview is unavailable, summarize the saved checks and point to Settings → LAZERS → Projects → Verification.
 
 **Fallow.** Once the profile is set, if `audit` is `fallow` and no repository config exists, call `lz-fallow-config` to suggest, then dry-run, then `lz-fallow-config-set`.
 
