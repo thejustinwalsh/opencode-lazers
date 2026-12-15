@@ -4,8 +4,13 @@ Install LAZERS using the [current installation instructions](../how-to/install.m
 
 1. Open a project in OpenCode Desktop.
 2. Start a session in that project.
-3. Select **Architect** from the agent list.
-4. Describe one small change and its expected result.
+3. **Optional: Set up project verification.** Run `/lz-setup` from your project session. It opens a separate Architect session to discover your project's commands and try them in a temporary worktree. If you skip setup, continue to step 4.
+
+   In **Settings → LAZERS → Projects → your project → Verification**, look for the saved profile revision and the proof date, if recorded. Expand **Advanced profile details** to see which commands are **Proven**, **Failed**, or **Not run**. For a **Failed** proof, use any exit code or output shown to correct the problem. For a **Not run** proof, complete any missing prerequisites. In either case, choose **Run setup again**. LAZERS only runs proven install and fix commands unattended.
+
+   Architect can use the saved profile to choose focused checks for your task. A passing setup proof records what ran during setup; it doesn't tell you whether the project is healthy now or whether your task passed. Look for the task's own results under **Checks**.
+4. Select **Architect** from the agent list in your project session.
+5. Describe one small change and its expected result.
 
 For example, ask: “Add a clear empty state to a list. Show ‘No tasks yet.’ Keep the existing actions. Add a focused behavior check.”
 
