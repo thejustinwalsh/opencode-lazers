@@ -78,6 +78,8 @@ Under **Projects**, enable **Share tracked files in worktrees** for a project to
 
 Run `/lz-setup` in a project session or choose **Set up LAZERS for this project** from the command palette. Either opens an Architect session for the current project's setup. Run it again whenever you need to revise the project's checks.
 
+**Experimental setup card.** Enable **OpenCode → Settings → Experimental → MCP Apps** and add `"setupMcpApp": true` to the existing LAZERS plugin entry's `options`. This preview requires Bun on the OpenCode service machine. Architect can show one setup choice, its proposed settings and recorded proof activity inline. Answer in OpenCode's native question form. Refresh to read current status. During a visible proof, the card can keep refreshing for up to two minutes. Profile changes still go through the Architect or the Settings editor.
+
 In **Projects**, open a project's **Verification** group and edit **Profile JSON** to set the Fallow analysis budget. Set `"fallowTimeoutMs": 1800000` for 30 minutes or `"fallowTimeoutMs": null` to run until completion or cancellation. Leave the field out to use the default for each Fallow operation. This budget includes WebAssembly startup.
 
 In the same profile, set `"installTimeoutMs": 1800000` to give each dependency install 30 minutes. Omit it or set it to `null` to let installs run until completion or cancellation. Task and plan checks can set their own inactivity or hard limits.

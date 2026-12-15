@@ -39,6 +39,7 @@ export const serverEntries = [
   ["src/streams/reader-worker.ts", "reader-worker.js"],
   ["src/trajectory/effort-worker.ts", "effort-worker.js"],
   ["src/retention/retention-reader-worker.ts", "retention-reader-worker.js"],
+  ["src/projects/setup/mcp-server.ts", "setup-mcp.js"],
 ] as const
 
 export const serverAssets = [

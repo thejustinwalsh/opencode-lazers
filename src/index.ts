@@ -105,6 +105,7 @@ import { registerCodeReviewDiscussions } from "./code-review/discussions/rpc.ts"
 import { registerReadReviewTool } from "./code-review/discussions/read-tool.ts"
 import { registerGambitBuilder } from "./gambits/register.ts"
 import { registerGambits } from "./gambits/rpc.ts"
+import { registerSetupMcp } from "./projects/setup/mcp-transport.ts"
 
 /**
  * Per-location adapter. OpenCode boots this once per location, so it only registers
@@ -563,6 +564,14 @@ export default Plugin.define({
           defaults: projectsDefaults,
         }).pipe(Effect.orDie),
       )
+      if (ctx.options.setupMcpApp === true)
+        yield* sectionEffect(
+          "setup:SetupMcp",
+          registerSetupMcp(ctx, {
+            databasePath: repository.path,
+            projectKey,
+          }),
+        )
       yield* sectionEffect("setup:ArchitectAutomation", () => registerArchitectAutomation(ctx))
       yield* sectionEffect("setup:RunnerTools", () =>
         registerRunnerTools(ctx, runtime, async (planID) => {

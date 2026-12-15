@@ -50,9 +50,14 @@ export const schemaModules = {
     tables: ["lazers_settings", "lazers_dispatch_pause"],
   },
   "project-profile": {
-    generation: 3,
+    generation: 4,
     source: "src/projects/profile-store.ts",
-    tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
+    tables: [
+      "lazers_profile_revisions",
+      "lazers_profile_proofs",
+      "lazers_profile_pins",
+      "lazers_profile_setup_progress",
+    ],
   },
   "role-completion": {
     generation: 2,

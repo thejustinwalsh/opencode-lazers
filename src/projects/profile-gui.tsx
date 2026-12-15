@@ -77,8 +77,7 @@ function verificationStatus(row: ProjectSetupSummary | undefined): VerificationS
     return {
       label: "Profile unreadable",
       tone: "critical",
-      detail:
-        `Revision ${row.revision} cannot be read safely. Run setup again to replace the unreadable profile before dispatching work.`,
+      detail: `Revision ${row.revision} cannot be read safely. Run setup again to replace the unreadable profile before dispatching work.`,
     }
 
   const { total, proven, failed, notRun } = row.proofCounts

@@ -6,6 +6,7 @@ import type { TaskRepository } from "../storage.ts"
 import type { ProfileRevisionEvent, ProfileRevisionState } from "./profile-machine.ts"
 import { parseProfile, type ProjectProfile } from "./profile.ts"
 import { projectKeyOfDirectory } from "./settings.ts"
+import { installSetupProgressSchema } from "./setup/progress.ts"
 
 /**
  * Append-only profile revisions, following the Fallow config store (`src/audit/config.ts`).
@@ -117,6 +118,7 @@ export function installProfileSchema(repository: TaskRepository): void {
       CREATE TABLE IF NOT EXISTS lazers_profile_pins (
         scope TEXT PRIMARY KEY, revision_id INTEGER NOT NULL, created_at INTEGER NOT NULL);
     `)
+    installSetupProgressSchema(db)
     if (old?.sql.includes("'proposed'")) {
       db.exec(`
         INSERT INTO lazers_profile_revisions(id,project_key,revision,state,payload,sha256,author_kind,

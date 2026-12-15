@@ -4,6 +4,8 @@
 
 **Read.** Call `lz-project-profile` with `mode: "show"` first: it returns the active profile, a legacy source filter if one is stored, the derived default source, the hardened install per toolchain, and whether a Fallow config exists. Then read the manifests (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, workspace files), the lockfiles, the CI workflow files, `AGENTS.md`, `CONTRIBUTING.md` and `README.md`, and the top two levels of the folder tree.
 
+**Inline setup.** When this project's MCP tools include the LAZERS setup preview, use it to show the proposed toolchains, check names, and audit choice where a review would help. Attach one focused question with clear alternatives when a decision belongs to the owner. Reopen the card when a later question or a useful change in proof status warrants it. Use the native OpenCode question form with the same choices to receive the answer. The card can prepare reply text for the user to paste. Apply the user's answer through the existing profile and repository rules tools.
+
 **Worker skills.** Call `lz-project-profile` in `skill-map` mode. Follow its instructions to classify the installed skills against the project layout you inspected and save the assignments.
 
 **Toolchains.** Declare each toolchain the project uses, in the order its commands should run. A project with two toolchains has one profile.
