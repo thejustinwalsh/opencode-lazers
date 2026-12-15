@@ -324,6 +324,38 @@
 .lazers-tasks-row-pr[data-pr-color="neutral"]:is(:link, :visited, :hover, :focus, :active) {
   color: var(--task-pr-draft);
 }
+.lazers-tasks-delivery {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.lazers-tasks-delivery-status {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-base);
+}
+.lazers-tasks-delivery-badge {
+  font-weight: 550;
+  color: var(--task-pr-draft);
+}
+.lazers-tasks-delivery-badge[data-pr-color="open"] {
+  color: var(--task-pr-open);
+}
+.lazers-tasks-delivery-badge[data-pr-color="closed"] {
+  color: var(--task-pr-closed);
+}
+.lazers-tasks-delivery-badge[data-pr-color="merged"] {
+  color: var(--task-pr-merged);
+}
+.lazers-tasks-delivery p,
+.lazers-tasks-delivery-lifecycle {
+  margin: 0;
+  color: var(--text-weak);
+}
 
 /* Done when: a muted label over a list of 16px square checkboxes with one 10px rhythm. */
 .lazers-tasks-detail h4 {

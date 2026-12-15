@@ -911,6 +911,15 @@ export function TasksSurface(props: {
     const taskID = visible()?.selectedID
     return taskID ? taskList()?.pullRequestLinks().get(taskID) : undefined
   }
+  const selectedIntegration = () => {
+    const planState = facts()?.plan()?.state
+    const taskState = selectedRecordedState()
+    if (planState === "integrated" || taskState === "incorporated")
+      return "Task lifecycle · Integrated"
+    if (planState === "cleaning") return "Task lifecycle · Accepted · cleaning"
+    if (planState === "cleanup-blocked") return "Task lifecycle · Accepted · cleanup blocked"
+    if (taskState === "accepted") return "Task lifecycle · Accepted · awaiting integration"
+  }
   const selectedExecution = () => {
     const detail = visible()?.detail
     return detail?.status === "found" ? detail.execution : undefined
@@ -2487,7 +2496,20 @@ export function TasksSurface(props: {
                       </a>
                     }
                   >
-                    <span>Pull request on GitHub · {pr().status}</span>
+                    <div class="lazers-tasks-delivery">
+                      <div class="lazers-tasks-delivery-status">
+                        <span class="lazers-tasks-delivery-badge" data-pr-color={pr().color}>
+                          {pr().status}
+                        </span>
+                        <span>PR #{pr().number}</span>
+                      </div>
+                      <p>{pr().detail}</p>
+                      <Show when={selectedIntegration()}>
+                        {(lifecycle) => (
+                          <span class="lazers-tasks-delivery-lifecycle">{lifecycle()}</span>
+                        )}
+                      </Show>
+                    </div>
                   </Section>
                 )}
               </Show>
