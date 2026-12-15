@@ -106,6 +106,32 @@ test("the setup card keeps each decision distinct and advances the visible proof
   expect(text("question-title")).toBe("Which format?")
   expect(document.querySelectorAll("#options li")).toHaveLength(2)
 
+  incoming({ id: "setup-card-init", result: { hostCapabilities: { serverTools: true } } })
+  const saved = {
+    ...fresh,
+    state: "active",
+    revision: 1,
+    active: { toolchains: [], verify: ["readme"], audit: "off" },
+  }
+  result({ ...saved, proposal: { toolchains: [], checks: ["docs"], audit: "off" } })
+  expect(text("status")).toBe("Proposed settings")
+  document.querySelector<HTMLButtonElement>("button#refresh")!.click()
+  incoming({ id: lastRequest, result: { structuredContent: saved } })
+  expect(text("status")).toBe("Proposed settings")
+  expect(text("check-names")).toBe("Checks: docs")
+  document.querySelector<HTMLButtonElement>("button#refresh")!.click()
+  incoming({
+    id: lastRequest,
+    result: {
+      structuredContent: {
+        ...saved,
+        revision: 2,
+        proofCounts: { total: 1, proven: 1, failed: 0, notRun: 0 },
+      },
+    },
+  })
+  expect(text("status")).toBe("Checks proven")
+
   const proofPreview = {
     ...fresh,
     followProof: true,
@@ -114,7 +140,6 @@ test("the setup card keeps each decision distinct and advances the visible proof
   result(proofPreview)
   expect(document.getElementById("question")?.hasAttribute("hidden")).toBe(true)
   expect(text("status")).toBe("Preparing checks")
-  incoming({ id: "setup-card-init", result: { hostCapabilities: { serverTools: true } } })
   timer.values().next().value!()
   expect(lastRequest).toStartWith("setup-refresh-")
   incoming({

@@ -139,7 +139,7 @@ export const setupCardHTML = `<!doctype html>
   observer.observe(card);
   let question;
   let proposal;
-  let decisionRevision;
+  let previewRevision;
   function offerQuestion(nextQuestion) {
     if (typeof nextQuestion?.prompt !== "string" ||
         !Array.isArray(nextQuestion.options) || nextQuestion.options.length < 2 ||
@@ -316,9 +316,9 @@ export const setupCardHTML = `<!doctype html>
     if (isToolResult) {
       question = undefined;
       offerQuestion(project?.question);
-      decisionRevision = question ? project?.revision : undefined;
       proposal = project?.proposal;
-    } else if (question && decisionRevision !== project?.revision) {
+      previewRevision = project?.revision;
+    } else if (previewRevision !== project?.revision) {
       question = undefined;
       proposal = undefined;
     }
@@ -330,7 +330,7 @@ export const setupCardHTML = `<!doctype html>
     if (running) observingProof = true;
     if (observingProof || project?.revision !== initialRevision) awaitingProof = false;
     if ((!running && !awaitingProof) || running?.fresh === false) followUntil = 0;
-    const reviewing = !running && !awaitingProof && !question && !project?.proposal &&
+    const reviewing = !running && !awaitingProof && !question && !proposal &&
       project?.state === "active";
     const profile = running?.staged ?? (reviewing ? project?.active : (proposal ?? project?.active));
     const step = running || awaitingProof ? "prove" : reviewing ? "review" : "configure";
