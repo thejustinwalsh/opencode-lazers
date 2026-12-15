@@ -252,11 +252,8 @@ export class CommandPipeline {
     const directory = this.core.planWorkspaceDirectory(plan.body)
     const artifact = this.integrationArtifact(command, plan)
     if (!artifact) return {}
-    const registeredTarget =
-      command.targetBranch &&
-      new CodeReviewIntegrationTargetStore(this.store.repository).targetByBranch(
-        command.targetBranch,
-      )
+    const targets = new CodeReviewIntegrationTargetStore(this.store.repository)
+    const registeredTarget = command.targetBranch && targets.targetByBranch(command.targetBranch)
     const deliveryTarget =
       registeredTarget &&
       registeredTarget.target.repository &&
@@ -322,6 +319,10 @@ export class CommandPipeline {
           proof,
         })
       : undefined
+    const publicationTarget =
+      !command.taskID && command.targetBranch
+        ? targets.targetByBranch(command.targetBranch)
+        : undefined
     const review = await prepareReviewLanding({
       host: this.host,
       store: this.store,
@@ -331,6 +332,14 @@ export class CommandPipeline {
       directory,
       head: proof.head,
       before: managedTargetIntegration?.targetBeforeRevision,
+      ...(publicationTarget?.target.remote && publicationTarget.target.repository
+        ? {
+            publicationTarget: {
+              id: publicationTarget.target.id,
+              observedHead: publicationTarget.observedHead,
+            },
+          }
+        : {}),
     })
     return { integration: proof, managedTargetIntegration, review }
   }
