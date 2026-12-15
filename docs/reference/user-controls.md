@@ -22,7 +22,7 @@ The runtime schedules **Queued** work: it checks plan eligibility, dependencies,
 
 **Accepted** means the worker is done, not that the task is integrated. The bound Architect reviews the result and checks, then requests changes or stages and starts an integration review with `lz-integration-review`. Once started, the runtime dispatches an Auditor to review the candidate and report findings. The Architect makes the integration decision.
 
-PR Watch polls tracked PRs. The bound Architect addresses actionable feedback, investigates required checks that still fail after any configured retry, and handles review-setup problems. A human reviewer gives any required approval or updates an outstanding change request. When the current PR is ready to merge, PR Watch wakes the Architect to act on your existing authorization or ask for a missing decision. After GitHub confirms the merge, LAZERS wakes the Architect to finish the integration. Hover labels describe the PR: **Ready to merge** and **Merged** are distinct.
+PR Watch polls tracked PRs. The bound Architect addresses actionable feedback, investigates required checks that still fail after any configured retry, and handles review-setup problems. A human reviewer gives any required approval or updates an outstanding change request. When the current PR is ready to merge, PR Watch wakes the Architect to act on your existing authorization or ask for a missing decision. After GitHub confirms the merge, LAZERS wakes the Architect to finish the integration. The **GitHub delivery** section in task details links to the PR and shows its current GitHub status. **Progress** shows LAZERS integration and closeout.
 
 ## Radar and Trajectory
 

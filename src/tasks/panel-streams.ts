@@ -85,6 +85,7 @@ export type TaskListInput = {
   /** Rows that fit in view; the window follows it and never shrinks. */
   fit: Accessor<number>
   expanded: Accessor<ReadonlySet<string>>
+  selectedTaskID?: Accessor<string | undefined>
   /** The task the list opens around, when it is still in the filter; otherwise it opens at the head. */
   startAt?: string
 }
@@ -205,7 +206,12 @@ export function createTaskList(input: TaskListInput) {
   )
 
   const taskIDs = createMemo(
-    () => [...new Set(taskItems(items()).map((item) => item.row.taskID))].sort(),
+    () => {
+      const ids = new Set(taskItems(items()).map((item) => item.row.taskID))
+      const selected = input.selectedTaskID?.()
+      if (selected) ids.add(selected)
+      return [...ids].sort()
+    },
     undefined,
     {
       equals: (left, right) =>
