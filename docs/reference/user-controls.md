@@ -64,7 +64,7 @@ Every panel shows a placeholder of its layout while it first loads, and offers *
 
 ## Settings
 
-Open **Settings → LAZERS** in OpenCode Desktop. Architect, tasks and the panels work without local inference; everything on the page is optional.
+Open **Settings → LAZERS** in OpenCode Desktop. Project verification and delivery controls come first. Provider usage, token speed, and Gambits are under **Advanced settings**. Local inference is optional.
 
 In **Pull request reviews**, set the comment quiet period (60 seconds), GitHub poll interval (240 seconds), initial reviewer discovery (240 seconds), and extra wait for missing reviewers or jobs (240 seconds). These are personal defaults across projects on this OpenCode service. Save a blank field to restore its default. A zero quiet period delivers feedback on the first observation.
 
