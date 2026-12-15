@@ -369,6 +369,20 @@
   margin: 0 -10px;
 }
 
+.lazers-models-assignment-heading {
+  display: grid;
+  gap: 2px;
+  color: var(--text-weak);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.lazers-models-assignment-heading strong {
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .lazers-models-assignment-row {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1.4fr) auto;

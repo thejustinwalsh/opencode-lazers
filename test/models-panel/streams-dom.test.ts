@@ -670,6 +670,12 @@ test("assignments: sources read from the stream, a saved route is confirmed by t
   // Without the host's help: this project's and the shared route, and none for the rest.
   const plain = mount({ preferences: { tab: "assignments" } })
   await until(() => plain.root.querySelector("[data-agent=architect]") !== null, "the agent rows")
+  expect(plain.root.querySelector(".lazers-models-assignment-heading")?.textContent).toContain(
+    "LAZERS agents",
+  )
+  expect(plain.root.querySelector(".lazers-models-assignment-heading")?.textContent).toContain(
+    "OpenCode-managed agents",
+  )
   const agent = (root: ParentNode, id: string) =>
     text(
       root.querySelector(`[data-agent=${id}]`) ?? root.ownerDocument!.createElement("i"),
