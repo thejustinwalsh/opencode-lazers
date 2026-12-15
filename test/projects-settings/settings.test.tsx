@@ -106,12 +106,19 @@ const tick = async () => {
   await Bun.sleep(0)
 }
 
-test("setup summary distinguishes optional setup and hides advanced details", async () => {
+test("setup summary explains how to set up verification without opening advanced details", async () => {
   const ui = await open()
-  expect(ui.root.textContent).toContain("No profile · setup is optional")
-  const details = ui.root.querySelector("details")
+  const row = ui.row("Verification")
+  const status = row.querySelector('[role="status"]')
+  expect(status?.textContent).toContain("Not set up")
+  expect(status?.textContent).toContain(
+    "Run setup from an open project session so the Architect can discover the commands this project should verify.",
+  )
+  expect(status?.closest("details")).toBeNull()
+  const details = row.querySelector("details")
   expect(details?.open).toBe(false)
   expect(details?.querySelector("summary")?.textContent).toContain("Advanced profile details")
+  ui.close()
 })
 async function open(projects = seed, options?: Parameters<typeof mount>[2]) {
   const root = dom.document.createElement("main")
