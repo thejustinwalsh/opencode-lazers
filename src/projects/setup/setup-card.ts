@@ -20,6 +20,7 @@ export const setupCardHTML = `<!doctype html>
   }
   * { box-sizing: border-box; }
   body { margin: 0; }
+  main[data-pending] { visibility: hidden; }
   main { margin-inline: auto; max-width: 48rem; padding: 18px 20px; }
   header, dl { display: flex; flex-wrap: wrap; gap: 8px 20px; }
   header { align-items: baseline; justify-content: space-between; }
@@ -64,7 +65,7 @@ export const setupCardHTML = `<!doctype html>
   button:disabled { opacity: .65; }
   #refresh-note { color: var(--secondary); font-size: 12px; }
 </style>
-<main>
+<main data-pending>
   <header><h1>Project verification</h1><span id="status" role="status">Loading status</span></header>
   <p id="detail">Checking the saved profile and its recorded proofs.</p>
   <ol class="steps" aria-label="Project verification steps">
@@ -121,6 +122,21 @@ export const setupCardHTML = `<!doctype html>
 <script>
   const send = (message) => parent.postMessage({jsonrpc: "2.0", ...message}, "*");
   const byID = (id) => document.getElementById(id);
+  const card = document.querySelector("main");
+  let lastHeight;
+  let frameRequest;
+  function resize() {
+    if (card.hasAttribute("data-pending") || frameRequest !== undefined) return;
+    frameRequest = requestAnimationFrame(() => {
+      frameRequest = undefined;
+      const height = Math.ceil(card.getBoundingClientRect().height);
+      if (height <= 0 || height === lastHeight) return;
+      lastHeight = height;
+      send({method: "ui/notifications/size-changed", params: {height}});
+    });
+  }
+  const observer = new ResizeObserver(resize);
+  observer.observe(card);
   let question;
   let proposal;
   let decisionRevision;
@@ -155,11 +171,17 @@ export const setupCardHTML = `<!doctype html>
   let initialRevision;
   let observingProof = false;
   let initialTimer;
+  let lastHostResult;
+  let lastRefresh;
+  let manualRefresh;
   function finishRefresh(message) {
     clearTimeout(refreshTimer);
     refreshRequest = undefined;
-    byID("refresh").disabled = false;
-    byID("refresh-note").textContent = message;
+    if (manualRefresh) {
+      byID("refresh").disabled = false;
+      byID("refresh-note").textContent = message;
+    }
+    manualRefresh = false;
     followProof();
     resize();
   }
@@ -175,8 +197,11 @@ export const setupCardHTML = `<!doctype html>
       if (awaitingProof || observingProof) followUntil = Date.now() + 120000;
     }
     refreshRequest = "setup-refresh-" + Date.now();
-    byID("refresh").disabled = true;
-    if (manual) byID("refresh-note").textContent = "Refreshing…";
+    manualRefresh = manual;
+    if (manual) {
+      byID("refresh").disabled = true;
+      byID("refresh-note").textContent = "Refreshing…";
+    }
     send({id: refreshRequest, method: "tools/call", params: {name: ${JSON.stringify(SETUP_MCP_TOOL)}, arguments: {}}});
     refreshTimer = setTimeout(() => finishRefresh("Refresh timed out. Try again."), 10000);
   }
@@ -280,6 +305,7 @@ export const setupCardHTML = `<!doctype html>
   }
   function show(result, isToolResult = false) {
     clearTimeout(initialTimer);
+    card.removeAttribute("data-pending");
     const project = result?.structuredContent;
     const status = byID("status");
     const detail = byID("detail");
@@ -394,9 +420,6 @@ export const setupCardHTML = `<!doctype html>
     if (context?.theme === "light" || context?.theme === "dark")
       document.documentElement.style.colorScheme = context.theme;
   }
-  function resize() {
-    send({method: "ui/notifications/size-changed", params: {height: document.body.scrollHeight}});
-  }
   addEventListener("message", (event) => {
     if (event.source !== parent || event.data?.jsonrpc !== "2.0") return;
     const message = event.data;
@@ -409,11 +432,19 @@ export const setupCardHTML = `<!doctype html>
     }
     if (refreshRequest && message.id === refreshRequest) {
       if (message.result?.structuredContent && !message.result.isError) {
-        show(message.result);
+        const snapshot = JSON.stringify(message.result.structuredContent);
+        if (snapshot !== lastRefresh) {
+          lastRefresh = snapshot;
+          show(message.result);
+        }
         finishRefresh(followUntil && message.result.structuredContent.running ? "" : "Status updated.");
       } else finishRefresh("Could not refresh. Try again.");
     }
     if (message.method === "ui/notifications/tool-result") {
+      const snapshot = JSON.stringify(message.params?.structuredContent ?? null);
+      if (snapshot === lastHostResult) return;
+      lastHostResult = snapshot;
+      lastRefresh = undefined;
       if (message.params?.structuredContent?.running?.fresh === true || message.params?.structuredContent?.followProof === true)
         followUntil = Date.now() + 120000;
       show(message.params, true);
@@ -424,6 +455,8 @@ export const setupCardHTML = `<!doctype html>
       clearTimeout(followTimer);
       clearTimeout(refreshTimer);
       clearTimeout(initialTimer);
+      observer.disconnect();
+      if (frameRequest !== undefined) cancelAnimationFrame(frameRequest);
       send({id: message.id, result: {}});
     }
   });

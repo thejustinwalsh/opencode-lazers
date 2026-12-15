@@ -12,14 +12,39 @@ test("the setup card keeps each decision distinct and advances the visible proof
   const { document } = window
   const script = setupCardHTML.split("<script>")[1]!.split("</script>")[0]!
   document.write(setupCardHTML.split("<script>")[0]!)
-  const parent = { postMessage: (_message: { id?: string; method?: string }) => {} }
+  const parent = {
+    postMessage: (_message: { id?: string; method?: string; params?: { height?: number } }) => {},
+  }
+  const heights: number[] = []
+  let cardHeight = 212.4
+  Object.defineProperty(document.querySelector("main"), "getBoundingClientRect", {
+    value: () => ({ height: cardHeight }),
+  })
+  let notifyResize = () => {}
+  let frame: (() => void) | undefined
+  const flushResize = () => {
+    const callback = frame
+    frame = undefined
+    callback?.()
+  }
   let lastRequest = ""
   parent.postMessage = (message) => {
     if (message.method === "tools/call") lastRequest = message.id!
+    if (message.method === "ui/notifications/size-changed") heights.push(message.params!.height!)
   }
   const timer = new Map<number, () => void>()
   let timerID = 0
-  new Function("parent", "document", "addEventListener", "setTimeout", "clearTimeout", script)(
+  new Function(
+    "parent",
+    "document",
+    "addEventListener",
+    "setTimeout",
+    "clearTimeout",
+    "ResizeObserver",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
+    script,
+  )(
     parent,
     document,
     window.addEventListener.bind(window),
@@ -28,6 +53,22 @@ test("the setup card keeps each decision distinct and advances the visible proof
       return timerID
     },
     (id: number) => timer.delete(id),
+    class {
+      constructor(callback: () => void) {
+        notifyResize = callback
+      }
+      observe() {
+        notifyResize()
+      }
+      disconnect() {}
+    },
+    (callback: () => void) => {
+      frame = callback
+      return 1
+    },
+    () => {
+      frame = undefined
+    },
   )
   const incoming = (message: object) => {
     const event = new window.Event("message")
@@ -42,7 +83,22 @@ test("the setup card keeps each decision distinct and advances the visible proof
   const text = (id: string) => document.getElementById(id)?.textContent
   const fresh = { name: "Field Guide", state: "no-profile", revision: null }
   const choices = [{ label: "Check presence" }, { label: "Check contents" }]
-  result({ ...fresh, question: { prompt: "What should pass?", options: choices } })
+  expect(frame).toBeUndefined()
+  const firstQuestion = { ...fresh, question: { prompt: "What should pass?", options: choices } }
+  result(firstQuestion)
+  notifyResize()
+  flushResize()
+  expect(heights).toEqual([213])
+  const firstOption = document.querySelector("#options li")
+  result(structuredClone(firstQuestion))
+  notifyResize()
+  flushResize()
+  expect(document.querySelector("#options li")).toBe(firstOption)
+  expect(heights).toEqual([213])
+  cardHeight = 177
+  notifyResize()
+  flushResize()
+  expect(heights).toEqual([213, 177])
   expect(text("question-title")).toBe("What should pass?")
   expect(text("next")).toContain("Answer in the OpenCode question")
   expect(document.querySelectorAll("input")).toHaveLength(0)
@@ -50,11 +106,12 @@ test("the setup card keeps each decision distinct and advances the visible proof
   expect(text("question-title")).toBe("Which format?")
   expect(document.querySelectorAll("#options li")).toHaveLength(2)
 
-  result({
+  const proofPreview = {
     ...fresh,
     followProof: true,
     proposal: { toolchains: [], checks: ["readme"], audit: "off" },
-  })
+  }
+  result(proofPreview)
   expect(document.getElementById("question")?.hasAttribute("hidden")).toBe(true)
   expect(text("status")).toBe("Preparing checks")
   incoming({ id: "setup-card-init", result: { hostCapabilities: { serverTools: true } } })
@@ -84,6 +141,7 @@ test("the setup card keeps each decision distinct and advances the visible proof
       },
     },
   })
+  result(structuredClone(proofPreview))
   expect(text("status")).toBe("Check failed")
   expect(text("saved-results-title")).toBe("Saved verification checks")
   expect([...document.querySelectorAll(".check-result")].map((item) => item.textContent)).toEqual([
