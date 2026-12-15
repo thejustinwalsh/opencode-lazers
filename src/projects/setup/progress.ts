@@ -147,10 +147,10 @@ export function beginSetupProgress(
   const id = crypto.randomUUID()
   const staged = projectionOf(profile)
   repository.atomic((db) => {
-    db.query("DELETE FROM lazers_profile_setup_progress WHERE project_key=? AND started_at<?").run(
-      projectKey,
-      now - SETUP_PROGRESS_RETENTION_MS,
-    )
+    // A project has one visible setup run. A retry supersedes the previous advisory
+    // snapshot while the old worker is still allowed to finish and clean up its own row.
+    // Keeping both rows makes a late phase update from the old run appear current.
+    db.query("DELETE FROM lazers_profile_setup_progress WHERE project_key=?").run(projectKey)
     db.query(
       `INSERT INTO lazers_profile_setup_progress
        (id,project_key,phase,started_at,last_output_at,staged_toolchains,staged_audit,staged_verify_ids)

@@ -83,3 +83,26 @@ test("quiet progress is marked stale without changing profile state", () => {
     running: null,
   })
 })
+
+test("a retry replaces an older run and late output cannot take it back", () => {
+  const db = database()
+  const first = beginSetupProgress(repository(db), "project-a", profile, 1_000)
+  first.updatePhase("verify:old", 1_100)
+  const second = beginSetupProgress(repository(db), "project-a", profile, 2_000)
+  second.updatePhase("verify:new", 2_100)
+
+  first.updatePhase("verify:late", 3_000)
+  first.recordOutput(3_001)
+  expect(projectSetupProgressIn(db, "project-a", 3_002).running).toMatchObject({
+    phase: "verify:new",
+    startedAt: 2_100,
+    lastOutputAt: null,
+  })
+
+  first.finish()
+  expect(projectSetupProgressIn(db, "project-a", 3_003).running).toMatchObject({
+    phase: "verify:new",
+  })
+  second.finish()
+  expect(projectSetupProgressIn(db, "project-a", 3_004).running).toBeNull()
+})
