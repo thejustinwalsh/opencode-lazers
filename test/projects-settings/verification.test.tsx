@@ -180,10 +180,13 @@ const active = revision(
   { credentialLikeEnv: [] },
 )
 
-test("a project without a profile shows only No profile and a way to set one up", async () => {
+test("a project without a profile explains setup and offers a way to start it", async () => {
   const ui = await open(undefined, { state: "none" })
   expect(ui.text()).toContain("Verification")
-  expect(ui.text()).toContain("No profile")
+  expect(ui.text()).toContain("Not set up")
+  expect(ui.text()).toContain("No project profile is stored")
+  expect(ui.text()).toContain("discover the commands this project should verify")
+  expect(ui.text()).not.toContain("setup is optional")
   expect(ui.text()).not.toContain("Revision")
   expect([...ui.root.querySelectorAll("button")].map((b) => b.textContent)).toContain("Set up")
   ui.close()
@@ -204,6 +207,19 @@ test("a failed proof shows Failed, its exit code and its last output line", asyn
   const ui = await open(view({ active }), { state: "active", revision: 1 })
   expect(ui.text()).toContain("Failed")
   expect(ui.text()).toContain("exit 101: error: could not compile")
+  expect(ui.text()).toContain("1 of 3 setup proof(s) failed")
+  expect(ui.text()).toContain("The previous profile remains active")
+  ui.close()
+})
+
+test("a fully proven profile explains what the proof means and when to rerun setup", async () => {
+  const ui = await open(
+    view({ active: revision(1, base, [proof("verify:tests", "cargo test --locked")]) }),
+    { state: "active", revision: 1 },
+  )
+  expect(ui.text()).toContain("1 setup proof(s) passed")
+  expect(ui.text()).toContain("recorded setup evidence, not current task health")
+  expect(ui.text()).toContain("run setup again after changing the project")
   ui.close()
 })
 
