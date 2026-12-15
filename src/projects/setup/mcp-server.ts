@@ -8,7 +8,7 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js"
 import { setupCardHTML } from "./setup-card.ts"
-import { projectSetupSummaryIn } from "./summary.ts"
+import { projectSetupSummaryIn, savedSetupChecksIn } from "./summary.ts"
 import { projectSetupProgressIn, type ProjectSetupProgress } from "./progress.ts"
 import {
   SETUP_MCP_RESOURCE,
@@ -19,21 +19,28 @@ import {
   type SetupQuestion,
 } from "./mcp-transport.ts"
 
-type SetupStatus = SetupCardSummary & ProjectSetupProgress
+type SetupStatus = SetupCardSummary &
+  ProjectSetupProgress & { savedChecks: ReturnType<typeof savedSetupChecksIn> }
 
 const resource = {
   uri: SETUP_MCP_RESOURCE,
   name: "LAZERS project setup",
-  description: "Read-only project setup status card.",
+  description: "Review project verification choices, progress and results.",
   mimeType: "text/html;profile=mcp-app",
 }
 
 const tool = {
   name: SETUP_MCP_TOOL,
-  description: "Show the current read-only LAZERS project setup status.",
+  description:
+    "Show a project verification proposal, decision, proof progress or saved result in OpenCode.",
   inputSchema: {
     type: "object",
     properties: {
+      followProof: {
+        type: "boolean",
+        description:
+          "Start watching this card for the upcoming proof. Use just before running the proof, without a question.",
+      },
       question: {
         type: "object",
         description: "An optional bounded question for the owner; this is display-only.",
@@ -87,16 +94,19 @@ function readSummary(): SetupStatus {
         )
         .get(projectKey)
       if (!project) throw new Error("Project setup status is unavailable.")
+      const summary = projectSetupSummaryIn(db, {
+        key: project.key,
+        code: project.code,
+        name: project.name ?? "",
+        checkouts: [],
+      })
       return {
-        ...setupCardSummaryOf(
-          projectSetupSummaryIn(db, {
-            key: project.key,
-            code: project.code,
-            name: project.name ?? "",
-            checkouts: [],
-          }),
-        ),
+        ...setupCardSummaryOf(summary),
         ...projectSetupProgressIn(db, projectKey),
+        savedChecks:
+          summary.state === "active" && summary.revision !== null
+            ? savedSetupChecksIn(db, projectKey, summary.revision)
+            : [],
       }
     })()
   } finally {
@@ -175,23 +185,30 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   try {
     const question = questionOf(params.arguments?.question)
     const proposal = proposalOf(params.arguments?.proposal)
+    const followProof = params.arguments?.followProof === true && question === undefined
     const summary = readSummary()
     const counts = summary.proofCounts
+    let status = "No verification profile. Run /lz-setup to configure verification."
+    if (question)
+      status = "Setup decision shown. Use the native OpenCode question to receive the answer."
+    else if (summary.running)
+      status = "Verification is running. The setup card shows current progress."
+    else if (followProof) status = "Setup card is following the upcoming proof."
+    else if (proposal) status = "Proposed verification settings shown for review."
+    else if (summary.state === "invalid-unreadable") status = "The saved profile needs repair."
+    else if (summary.state === "active") {
+      status = `Saved revision ${summary.revision}, ${counts.proven}/${counts.total} proofs passed.`
+      if (counts.failed > 0) status += ` ${counts.failed} failed.`
+      if (counts.notRun > 0) status += ` ${counts.notRun} did not run.`
+    }
     return {
-      content: [
-        {
-          type: "text",
-          text: `${summary.name}: ${summary.state}; ${counts.proven}/${counts.total} proofs proven. Run /lz-setup to configure or repair verification.`,
-        },
-      ],
-      structuredContent:
-        question === undefined && proposal === undefined
-          ? summary
-          : {
-              ...summary,
-              ...(question === undefined ? {} : { question }),
-              ...(proposal === undefined ? {} : { proposal }),
-            },
+      content: [{ type: "text", text: `${summary.name}: ${status}` }],
+      structuredContent: {
+        ...summary,
+        ...(question === undefined ? {} : { question }),
+        ...(proposal === undefined ? {} : { proposal }),
+        ...(followProof ? { followProof } : {}),
+      },
       _meta: { ui: { resourceUri: SETUP_MCP_RESOURCE } },
     }
   } catch {

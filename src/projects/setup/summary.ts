@@ -89,3 +89,46 @@ export function projectSetupSummaryIn(
     },
   }
 }
+
+/** The saved verification commands shown inline. Setup logs and effective command expansions stay
+ * in the existing profile detail UI. A saved check without a proof row is still visible. */
+export function savedSetupChecksIn(db: Database, projectKey: string, revision: number) {
+  const active = db
+    .query<ActiveRevision, [string, number]>(
+      `SELECT id,revision,payload FROM lazers_profile_revisions
+       WHERE project_key=? AND revision=? AND state='active' LIMIT 1`,
+    )
+    .get(projectKey, revision)
+  if (!active) return []
+  const parsed = parseProfile(JSON.parse(active.payload))
+  if (!parsed.ok) return []
+  const rows = db
+    .query<
+      {
+        command_key: string
+        outcome: "proven" | "failed" | "not-run"
+        duration_ms: number
+        timed_out: number
+      },
+      [number, string, number]
+    >(
+      `SELECT command_key,outcome,duration_ms,timed_out FROM lazers_profile_proofs
+       WHERE revision_id=? AND command_key IN (SELECT value FROM json_each(?)) LIMIT ?`,
+    )
+    .all(
+      active.id,
+      JSON.stringify(parsed.profile.verify.map(({ id }) => `verify:${id}`)),
+      parsed.profile.verify.length,
+    )
+  const proofs = new Map(rows.map((row) => [row.command_key, row]))
+  return parsed.profile.verify.map(({ id, command }) => {
+    const proof = proofs.get(`verify:${id}`)
+    return {
+      id,
+      command,
+      outcome: proof?.outcome ?? "not-run",
+      durationMs: proof?.duration_ms ?? null,
+      timedOut: proof?.timed_out === 1,
+    }
+  })
+}
