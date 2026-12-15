@@ -378,6 +378,7 @@ async function runPublicationScenario(
   cancelDuringInspection = false,
 ) {
   let now = Date.now()
+  let schedulerWakes = 0
   let baseRevision = ""
   let advancedBase: string | undefined
   let remoteHead: string | undefined
@@ -471,6 +472,7 @@ async function runPublicationScenario(
     independent: wholePlanCloseout,
     now: () => now,
     publicationHost,
+    wakeScheduler: () => schedulerWakes++,
     taskFiles: (wholePlanCloseout ? ["a", "b"] : ["a"]).map((name) => ({
       name,
       path: `${name}.txt`,
@@ -968,6 +970,7 @@ async function runPublicationScenario(
     ? commitChild(f.root, review.finalCommit, "Checkout advanced after the audit")
     : artifact
   if (publishFromPlan) git(f.root, ["update-ref", `refs/heads/${branch}`, landingHead])
+  const wakesBeforeLanding = schedulerWakes
   const result = await f.runtime.command(
     {
       requestID: "land-plan-publication",
@@ -984,6 +987,7 @@ async function runPublicationScenario(
   expect(result).toMatchObject({
     status: taskScoped ? "task-integration-recorded" : "publication-requested",
   })
+  expect(schedulerWakes).toBe(wakesBeforeLanding + 1)
   expect(f.store.plan(planID)?.state).toBe("accepted")
   expect(f.store.latestTransition(planID, null, "INTEGRATION_RECORDED")).toBeUndefined()
   expect(new PublicationStore(f.repository).read(f.root, target.target.id)).toMatchObject({
