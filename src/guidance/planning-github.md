@@ -30,11 +30,11 @@ Before dispatch, ask which unmerged change each task needs and which outcomes ne
 
 A GitHub stack is linear. If two consumers need the same producer but neither needs the other, record both actual dependencies. To keep their landings independent, one consumer can open against the default branch once the producer lands. To publish both on the same open stack, agree which goes on top and enroll it against that immediate parent. Follow the repo’s branch names and commit only the files or hunks belonging to that layer.
 
-For a shared Architect-owned PR, select the feature checkout and switch it to the feature branch before tasking the plan. Tasking records the plan home's current branch. Keep that branch checked out there while the plan runs. The Architect publishes the reviewed combined result from this checkout.
+For a shared Architect-owned PR, switch the plan home to the feature branch before tasking and keep it checked out while the plan runs. Enroll one integration target for the whole group. When the Auditor passes the combined candidate, bring its final commit into the shared branch and call `lz-plan-command integrated` with the plan artifact, target branch, and current local branch head as `expectedTargetHead`. The runtime records the audited head, publishes it, and creates or reuses the PR.
 
 ## Enroll a runtime-managed PR
 
-Use this enrollment flow for PRs that the runtime publishes from isolated worktrees. PR Watch requests configured GitHub reviewers once the reviewed head is ready, including after a new revision. GitHub already tracks active requests, so a new round only requests the reviewers who still need one.
+Use this enrollment flow for shared and isolated delivery. PR Watch requests configured GitHub reviewers once the reviewed head is ready, including after a new revision. GitHub already tracks active requests, so a new round only requests the reviewers who still need one.
 
 1. Save the plan with `plan.draft: true` and task it to obtain the IDs. For a stacked child, use `workspaceMode: "isolated"`. In a draft, put the parent draft ID in `dependsOn` and `reviewedParent`. In a direct `lz-submit-plan`, mark that dependency edge `reviewedParent: true`. To extend the reviewed top of an earlier plan, set the child’s `reviewedParentTaskID` to that landing task’s UUID.
 2. Before starting the plan, call `lz-plan-command` with `action: "integration-target"` once per PR. Supply the plan ID, `targetTaskIDs`, `landingTaskID`, `targetRemote`, `targetBranch`, `targetBaseBranch`, `targetBaseRevision` and `expectedTargetHead` from the selected comparison. Leave the developer checkout in place.

@@ -378,6 +378,7 @@ async function runPublicationScenario(
   cancelDuringInspection = false,
 ) {
   let now = Date.now()
+  let schedulerWakes = 0
   let baseRevision = ""
   let advancedBase: string | undefined
   let remoteHead: string | undefined
@@ -471,6 +472,7 @@ async function runPublicationScenario(
     independent: wholePlanCloseout,
     now: () => now,
     publicationHost,
+    wakeScheduler: () => schedulerWakes++,
     taskFiles: (wholePlanCloseout ? ["a", "b"] : ["a"]).map((name) => ({
       name,
       path: `${name}.txt`,
@@ -564,6 +566,8 @@ async function runPublicationScenario(
     ? commitChild(f.root, legacyPlanReviewHead, "Target-owner review")
     : initialTargetHead
   if (legacyPlanReviewHead) git(f.root, ["update-ref", `refs/heads/${branch}`, reviewedHead])
+  const publishFromPlan = !taskCloseout && !settleMergedPlan
+  if (publishFromPlan) git(f.root, ["update-ref", `refs/heads/${branch}`, f.base])
   const targetTaskIDs = [...(ownerTaskID ? [ownerTaskID] : []), ...f.tasks.map(({ id }) => id)]
   const landingTaskID = ownerTaskID ?? f.tasks[0]!.id
   await f.runtime.command(
@@ -572,7 +576,7 @@ async function runPublicationScenario(
       planID: ownerPlanID ?? planID,
       action: "integration-target",
       targetBranch: branch,
-      expectedTargetHead: reviewedHead,
+      expectedTargetHead: publishFromPlan ? f.base : reviewedHead,
       targetBaseBranch: "main",
       targetBaseRevision: f.base,
       targetTaskIDs,
@@ -583,6 +587,7 @@ async function runPublicationScenario(
     "owner",
   )
   const target = new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(branch)!
+  if (publishFromPlan) git(f.root, ["update-ref", `refs/heads/${branch}`, reviewedHead])
   const taskReview =
     (settleMergedPlan || memberOnlyCloseout) && taskCloseout
       ? await acceptIntegrationReview(f, {
@@ -961,6 +966,11 @@ async function runPublicationScenario(
     ...(taskScoped ? { taskID: f.tasks[0]!.id } : {}),
   })
   if (!review.finalCommit) throw new Error("Fixture review did not record a final commit")
+  const landingHead = publishFromPlan
+    ? commitChild(f.root, review.finalCommit, "Checkout advanced after the audit")
+    : artifact
+  if (publishFromPlan) git(f.root, ["update-ref", `refs/heads/${branch}`, landingHead])
+  const wakesBeforeLanding = schedulerWakes
   const result = await f.runtime.command(
     {
       requestID: "land-plan-publication",
@@ -969,7 +979,7 @@ async function runPublicationScenario(
       ...(taskScoped ? { taskID: f.tasks[0]!.id } : {}),
       artifact,
       targetBranch: branch,
-      expectedTargetHead: artifact,
+      expectedTargetHead: landingHead,
       reason: "Record the reviewed plan landing.",
     },
     "owner",
@@ -977,6 +987,7 @@ async function runPublicationScenario(
   expect(result).toMatchObject({
     status: taskScoped ? "task-integration-recorded" : "publication-requested",
   })
+  expect(schedulerWakes).toBe(wakesBeforeLanding + 1)
   expect(f.store.plan(planID)?.state).toBe("accepted")
   expect(f.store.latestTransition(planID, null, "INTEGRATION_RECORDED")).toBeUndefined()
   expect(new PublicationStore(f.repository).read(f.root, target.target.id)).toMatchObject({
@@ -1163,6 +1174,38 @@ async function runPublicationScenario(
     pullRequest: { id: "PR_publication_1", number: 1 },
     publication: { state: "published", reviewedCommit: review.finalCommit },
   })
+  if (publishFromPlan) {
+    installPrDelivery(retry.store.repository)
+    const watcher = new TaskRuntime(retry.store, f.host, "project", undefined, {
+      prDeliveryHost: {
+        observePullRequest: async () => ({
+          repository: "github.com/example/project",
+          pullRequestID: "PR_publication_1",
+          pullRequestNumber: 1,
+          pullRequestURL: "https://github.com/example/project/pull/1",
+          branch,
+          head: remoteHead!,
+          base: "main",
+          baseRevision: f.base,
+          defaultBranch: "main",
+          state: "OPEN",
+          mergedAt: null,
+          draft: true,
+          stackStatus: "standalone",
+          authoritative: true,
+        }),
+      },
+    })
+    try {
+      expect(await watcher.reconcileTaskPR(target.target.id)).toMatchObject({
+        state: "standalone",
+        reviewedHead: review.finalCommit,
+        currentHead: review.finalCommit,
+      })
+    } finally {
+      await watcher.stop()
+    }
+  }
 }
 
 test("enrolled whole-plan and task-scoped landings publish once across restart", async () => {

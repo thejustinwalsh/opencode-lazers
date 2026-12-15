@@ -713,6 +713,17 @@ function recordPlanIntegration(input: IntegrationInput) {
       assertPlanLandingOwnerReviewed(input, target)
       if (!review.auditorFinalCommit)
         throw new Error("Cannot publish an integration without its completed Auditor review")
+      const publicationTarget =
+        input.review && !("problem" in input.review) ? input.review.publicationTarget : undefined
+      if (!publicationTarget || publicationTarget.id !== target.id)
+        throw new Error("The publication target changed while its review was being proven; retry")
+      new CodeReviewIntegrationTargetStore(store.repository).advanceObservedHeadIn(
+        db,
+        target.id,
+        publicationTarget.observedHead,
+        review.auditorFinalCommit,
+        input.now?.(),
+      )
       enqueueTargetPublication(input, target, review.auditorFinalCommit)
       // Publication has its own lifecycle. The verified remote landing authorizes plan cleanup.
       db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(plan.id)

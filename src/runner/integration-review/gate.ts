@@ -27,7 +27,13 @@ import {
 
 /** The review a landing may use, proven against Git before the transaction, or why none applies. */
 export type ReviewLanding =
-  { reviewID: string; version: number; sources: AcceptedIntegrationSource[] } | { problem: string }
+  | {
+      reviewID: string
+      version: number
+      sources: AcceptedIntegrationSource[]
+      publicationTarget?: { id: string; observedHead: string }
+    }
+  | { problem: string }
 
 type ProvenReviewLanding = Extract<ReviewLanding, { reviewID: string }>
 
@@ -240,6 +246,7 @@ async function reviewProblem(
   directory: string,
   head: string,
   before: string | undefined,
+  publicationHead?: string,
 ) {
   if (!["reported", "landed"].includes(review.state)) return `it is ${review.state}`
   if (review.problems.length) return review.problems.join("; ")
@@ -253,12 +260,14 @@ async function reviewProblem(
     return `its final commit ${review.finalCommit} is not on the target; merge it first`
   if (before && !(await contains(review.baselineHead, before)))
     return "the target's recorded history no longer contains the reviewed baseline"
+  if (publicationHead && !(await contains(publicationHead, review.finalCommit)))
+    return "its final commit does not contain the current publication target head"
   return undefined
 }
 
 /**
- * Unrelated target movement never invalidates a review: what counts is that the reviewed final
- * commit is in the target. The Architect's `integrated` reason is the recorded final judgment.
+ * The reviewed final commit must be on the target. Publication also has to preserve the
+ * history of the recorded target because it publishes the Auditor's exact commit.
  */
 export async function prepareReviewLanding(input: {
   host: RunnerHost
@@ -269,6 +278,7 @@ export async function prepareReviewLanding(input: {
   directory: string
   head: string
   before: string | undefined
+  publicationTarget?: ProvenReviewLanding["publicationTarget"]
 }): Promise<ReviewLanding> {
   const { store, plan, command } = input
   const { scope, taskID, taskIDs } = integrationScope(
@@ -313,7 +323,13 @@ export async function prepareReviewLanding(input: {
       }
     }
     const sources = landingSources(store, review, taskIDs, command, input.projectID)
-    const found = await reviewProblem(review, input.directory, input.head, input.before)
+    const found = await reviewProblem(
+      review,
+      input.directory,
+      input.head,
+      input.before,
+      input.publicationTarget?.observedHead,
+    )
     if (
       !found &&
       review.state !== "landed" &&
@@ -321,7 +337,13 @@ export async function prepareReviewLanding(input: {
     ) {
       await observeReviewSettlement(store, input.host, review)
     }
-    if (!found) return { reviewID: review.id, version: review.version, sources }
+    if (!found)
+      return {
+        reviewID: review.id,
+        version: review.version,
+        sources,
+        ...(input.publicationTarget ? { publicationTarget: input.publicationTarget } : {}),
+      }
     problem ??= `Review ${review.id}: ${found}`
   }
   return {
