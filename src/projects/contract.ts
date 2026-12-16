@@ -300,8 +300,18 @@ export const Projects = Rpc.define({
           summary: ProjectSetupSummarySchema,
           active: z
             .strictObject({
+              revision: z.int().positive(),
+              state: z.enum(["active", "superseded"]),
               profile: z.unknown(),
+              author: z.strictObject({
+                kind: z.enum(["architect", "owner"]),
+                sessionID: z.string().optional(),
+              }),
+              reason: z.string(),
+              createdAt: z.int(),
+              supersededAt: z.int().optional(),
               proofs: z.array(ProofView),
+              mapPreview: MapPreviewView.optional(),
               credentialLikeEnv: z.array(z.string()),
             })
             .nullable(),

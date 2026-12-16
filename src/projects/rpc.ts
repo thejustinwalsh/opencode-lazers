@@ -51,7 +51,12 @@ import { repoMapSource } from "../context/repo-map-store.ts"
 import { credentialLikeEnv, parseProfile, profileDiff } from "./profile.ts"
 import { proveProfile } from "./profile-proof.ts"
 import type { ProofWorkspace } from "./profile-proof.ts"
-import { activeProfileForKey, activateRevision, profileRevisions } from "./profile-store.ts"
+import {
+  activeProfileForKey,
+  activeProfileRevisionForKey,
+  activateRevision,
+  profileRevisions,
+} from "./profile-store.ts"
 import type { ProfileRevisionRow } from "./profile-store.ts"
 import { reviewTimingDefs } from "./setting-schemas.ts"
 import type { GlobalSettings, ProjectSettings } from "./settings.ts"
@@ -263,7 +268,7 @@ export function projectsOperations(
       if (!project) return null
       return repository.read((db) => {
         const summary = projectSetupSummaryIn(db, { ...project, checkouts: project.paths })
-        const active = activeProfileForKey(repository, project.key)
+        const active = activeProfileRevisionForKey(repository, project.key)
         const page = db
           .query<
             { revision: number; author: string; reason: string; createdAt: number },
@@ -278,13 +283,7 @@ export function projectsOperations(
         const history = page.slice(0, 10)
         return {
           summary,
-          active: active
-            ? {
-                profile: active.profile,
-                proofs: [...active.proofs.values()],
-                credentialLikeEnv: active.profile.env.filter(credentialLikeEnv),
-              }
-            : null,
+          active: active ? revisionView(active) : null,
           history,
           next: page.length > history.length ? history.at(-1)!.revision : null,
         }

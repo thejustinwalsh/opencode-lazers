@@ -14,16 +14,11 @@ const template = {
 }
 const muted = Object.freeze(/** @type {const} */ ({ size: 12, color: "text-weak" }))
 const heading = Object.freeze(/** @type {const} */ ({ size: 14, weight: "semibold" }))
-const row = Object.freeze(/** @type {const} */ ({ w: "full", gap: 8, align: "center" }))
+const row = Object.freeze(/** @type {const} */ ({ w: "full", minW: 0, gap: 8, align: "center" }))
 
 /** @param {string} value */
 function note(value) {
   return ui.text(value, muted, { wrap: true, shrink: true })
-}
-
-/** @param {number} timestamp */
-function date(timestamp) {
-  return new Date(timestamp).toISOString().slice(0, 10)
 }
 
 /** @param {string} key @param {string} title @param {string} command @param {any} proof */
@@ -58,7 +53,9 @@ function check(key, title, command, proof) {
 }
 
 module.exports = plugin.defineWindow((ctx) => {
-  const { Layout, Server, Sessions, Tabs } = ctx.services
+  const { I18n, Layout, Server, Sessions, Tabs } = ctx.services
+  /** @param {number} timestamp */
+  const date = (timestamp) => I18n.Date(timestamp, "monthDayYear")
   const changed = ctx.CreateSignal()
   const profileEditor = ctx.CreateEditor()
   const reasonEditor = ctx.CreateEditor()
@@ -80,6 +77,25 @@ module.exports = plugin.defineWindow((ctx) => {
   let details = false
   let generation = 0
   let used = false
+  /** @type {{session: NonNullable<typeof session>, details: boolean, profile?: ReturnType<typeof draft>, json?: string, reason?: string} | undefined} */
+  let hot
+  ctx.BindHotState(
+    () =>
+      session && {
+        session: { id: session.id, serverId: session.serverId, directory: session.directory },
+        details,
+        ...(editing
+          ? {
+              profile: draft(),
+              ...(advanced ? { json: profileEditor.Text() } : {}),
+              reason: reasonEditor.Text(),
+            }
+          : {}),
+      },
+    (state) => {
+      hot = state
+    },
+  )
 
   /** @param {Pick<Session, "id" | "serverId" | "directory">} target @param {string} method @param {object} input @param {number=} timeout */
   async function rpc(target, method, input, timeout) {
@@ -107,7 +123,7 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Fire()
     try {
       const result = await rpc(target, "verification", before ? { before } : {})
-      if (request !== generation) return
+      if (task.signal.aborted || request !== generation) return
       if (before && result) {
         if (result.summary.revision !== data?.summary.revision) {
           await load()
@@ -117,9 +133,9 @@ module.exports = plugin.defineWindow((ctx) => {
       }
       data = result
     } catch (error) {
-      if (request === generation) problem = String(error)
+      if (!task.signal.aborted && request === generation) problem = String(error)
     } finally {
-      if (request === generation) {
+      if (!task.signal.aborted && request === generation) {
         busy = ""
         changed.Fire()
       }
@@ -140,6 +156,22 @@ module.exports = plugin.defineWindow((ctx) => {
     busy = ""
     editing = false
     details = false
+    const retained = hot
+    hot = undefined
+    if (
+      target &&
+      retained?.session.serverId === target.serverId &&
+      retained.session.directory === target.directory
+    ) {
+      details = retained.details
+      if (retained.profile) {
+        setDraft(retained.profile, retained.reason ?? "")
+        if (retained.json !== undefined) {
+          advanced = true
+          profileEditor.SetText(retained.json)
+        }
+      }
+    }
     changed.Fire()
     if (target) return load()
   }
@@ -150,7 +182,9 @@ module.exports = plugin.defineWindow((ctx) => {
     const tabs = Tabs.List()
     const selected = tabs.find((item) => item.active && item.sessionId)
     const retained = tabs.find(
-      (item) => item.sessionId === session?.id && item.server === session?.serverId,
+      (item) =>
+        item.sessionId === (session ?? hot?.session)?.id &&
+        item.server === (session ?? hot?.session)?.serverId,
     )
     const openSessions = tabs.filter((item) => item.sessionId)
     const tab = selected || retained || (openSessions.length === 1 ? openSessions[0] : null)
@@ -181,15 +215,20 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  function edit() {
-    sourceProfile = data?.active?.profile ?? template
+  /** @param {any} profile @param {string} reason */
+  function setDraft(profile, reason) {
+    sourceProfile = profile
     checkRows = []
-    for (const item of sourceProfile.verify) addCheck(item)
-    reasonEditor.SetText("")
-    problem = ""
-    notice = ""
+    for (const item of profile.verify) addCheck(item)
+    reasonEditor.SetText(reason)
     advanced = false
     editing = true
+  }
+
+  function edit() {
+    setDraft(data?.active?.profile ?? template, "")
+    problem = ""
+    notice = ""
     changed.Fire()
     task.defer(() => reasonEditor.Focus())
   }
@@ -250,7 +289,7 @@ module.exports = plugin.defineWindow((ctx) => {
         { key: data.summary.key, profile, reason },
         300,
       )
-      if (request !== generation) return
+      if (task.signal.aborted || request !== generation) return
       if (!result.ok) {
         problem = result.message
         return
@@ -259,10 +298,10 @@ module.exports = plugin.defineWindow((ctx) => {
       notice = "Saved revision " + result.revision + "."
       await load(undefined, "Reading saved revision…")
     } catch (error) {
-      if (request === generation)
+      if (!task.signal.aborted && request === generation)
         problem = String(error) + " Refresh to check whether the revision was saved."
     } finally {
-      if (request === generation) {
+      if (!task.signal.aborted && request === generation) {
         busy = ""
         changed.Fire()
       }
@@ -278,13 +317,13 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Fire()
     try {
       const result = await rpc(target, "startSetup", { sessionID: target.id })
-      if (request !== generation) return
+      if (task.signal.aborted || request !== generation) return
       if (result.ok) Tabs.Open({ server: target.serverId, sessionId: result.sessionID })
       else problem = result.message
     } catch (error) {
-      if (request === generation) problem = String(error)
+      if (!task.signal.aborted && request === generation) problem = String(error)
     } finally {
-      if (request === generation) {
+      if (!task.signal.aborted && request === generation) {
         busy = ""
         changed.Fire()
       }
@@ -330,7 +369,7 @@ module.exports = plugin.defineWindow((ctx) => {
       (active?.proofs ?? []).map(/** @param {any} proof */ (proof) => [proof.key, proof]),
     )
     const config = active?.profile
-    return ui.col({ key: "verification", w: "full", gap: 18 }, [
+    return ui.col({ key: "verification", minW: 0, shrink: true, gap: 16 }, [
       ui.col({ gap: 5, pad: 14, fill: "surface-1", radius: 8, w: "full" }, [
         ui.text(summary.name, heading),
         ui.text(state, {
@@ -342,6 +381,12 @@ module.exports = plugin.defineWindow((ctx) => {
               : "text-strong",
         }),
         note(evidence),
+        active && counts.total
+          ? note("Recorded setup results. Run setup again after changing the project.")
+          : null,
+        active?.author
+          ? note("Saved by " + active.author.kind + " · " + date(active.createdAt))
+          : null,
         active && counts.failed
           ? note("This revision is active. Review the failed commands below.")
           : null,
@@ -470,7 +515,7 @@ module.exports = plugin.defineWindow((ctx) => {
                       ],
                     ),
                   ),
-                  ui.row(row, [
+                  ui.row({ ...row, wrap: true }, [
                     ui.button({
                       text: "Add check",
                       variant: "outline",
@@ -508,6 +553,7 @@ module.exports = plugin.defineWindow((ctx) => {
       config
         ? ui.col({ gap: 8, w: "full" }, [
             ui.button({
+              key: "verification-details",
               text: details ? "Hide profile details" : "Show profile details",
               variant: "ghost",
               pressed: details,
@@ -518,6 +564,18 @@ module.exports = plugin.defineWindow((ctx) => {
             }),
             details
               ? ui.col({ gap: 8, w: "full" }, [
+                  active.reason ? note(active.reason) : null,
+                  active.mapPreview
+                    ? note(
+                        "Repository map · " +
+                          active.mapPreview.files +
+                          " files · " +
+                          active.mapPreview.names +
+                          " names · " +
+                          active.mapPreview.tokens +
+                          " tokens",
+                      )
+                    : null,
                   note("Toolchains · " + (config.toolchains.join(", ") || "None")),
                   note("Audit · " + (config.audit === "fallow" ? "Fallow" : "Off")),
                   note("Source include · " + config.source.include.join(", ")),
@@ -557,11 +615,10 @@ module.exports = plugin.defineWindow((ctx) => {
               /** @param {{revision: number, author: string, reason: string, createdAt: number}} item */ (
                 item,
               ) =>
-                ui.settingsRow({
-                  id: "revision:" + item.revision,
-                  title: "Revision " + item.revision + " · " + date(item.createdAt),
-                  description: item.author + " · " + item.reason,
-                }),
+                ui.col({ key: "revision:" + item.revision, gap: 3, py: 6, minW: 0 }, [
+                  ui.text("Revision " + item.revision + " · " + date(item.createdAt), heading),
+                  note(item.author + " · " + item.reason),
+                ]),
             ),
             next
               ? ui.button({

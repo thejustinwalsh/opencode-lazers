@@ -609,6 +609,8 @@ test("a save proves the commands and is the active revision at once; a second sa
   expect(f.ops.verification()).toMatchObject({
     summary: { key: f.key, state: "active", revision: 2, proofCounts: { proven: 1, failed: 0 } },
     active: {
+      author: { kind: "owner" },
+      reason: "second",
       profile: { verify: [{ id: "ok", command: "true # again" }] },
       proofs: [{ key: "verify:ok", outcome: "proven" }],
     },
