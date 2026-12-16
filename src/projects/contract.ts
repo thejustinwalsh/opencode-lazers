@@ -293,6 +293,30 @@ export const Projects = Rpc.define({
       }),
       output: Outcome,
     },
+    verification: {
+      input: z.strictObject({ before: z.int().positive().optional() }),
+      output: z
+        .strictObject({
+          summary: ProjectSetupSummarySchema,
+          active: z
+            .strictObject({
+              profile: z.unknown(),
+              proofs: z.array(ProofView),
+              credentialLikeEnv: z.array(z.string()),
+            })
+            .nullable(),
+          history: z.array(
+            z.strictObject({
+              revision: z.int().positive(),
+              author: z.string(),
+              reason: z.string(),
+              createdAt: z.int(),
+            }),
+          ),
+          next: z.int().positive().nullable(),
+        })
+        .nullable(),
+    },
     /**
      * The owner's edit: validates the profile JSON, proves each command once in a native worktree
      * (this can take minutes) and saves the result as the new active revision at once.

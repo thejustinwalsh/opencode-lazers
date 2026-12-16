@@ -573,6 +573,12 @@ test("profile: a stored repository-map source filter shows as the legacy source"
 
 test("a save proves the commands and is the active revision at once; a second save supersedes it", async () => {
   const f = await profileFixture()
+  expect(f.ops.verification()).toMatchObject({
+    summary: { key: f.key, state: "no-profile" },
+    active: null,
+    history: [],
+    next: null,
+  })
   const outcome = await f.ops.saveProfile({ key: f.key, profile: goodProfile, reason: "first" })
   expect(outcome).toMatchObject({ ok: true, revision: 1 })
   if (!outcome.ok) throw new Error("unreachable")
@@ -600,6 +606,16 @@ test("a save proves the commands and is the active revision at once; a second sa
   expect(view.history.map((revision) => [revision.revision, revision.state])).toEqual([
     [1, "superseded"],
   ])
+  expect(f.ops.verification()).toMatchObject({
+    summary: { key: f.key, state: "active", revision: 2, proofCounts: { proven: 1, failed: 0 } },
+    active: {
+      profile: { verify: [{ id: "ok", command: "true # again" }] },
+      proofs: [{ key: "verify:ok", outcome: "proven" }],
+    },
+    history: [{ revision: 1, reason: "first" }],
+    next: null,
+  })
+  expect(f.ops.verification(1)?.history).toEqual([])
 })
 
 test("an invalid profile is refused with its field and stores nothing", async () => {

@@ -1,0 +1,6 @@
+id = "lazers"
+name = "LAZERS"
+version = "0.3.9"
+contract = "1.15"
+description = "Project verification for LAZERS"
+entry = "init.js"

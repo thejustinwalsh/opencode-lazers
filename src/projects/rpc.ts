@@ -63,6 +63,8 @@ import {
 } from "./agent-instructions/store.ts"
 import { projectAgentInstructionView } from "./agent-instructions/view.ts"
 
+import { projectSetupSummaryIn } from "./setup/summary.ts"
+
 type Controls = TaskRepository
 
 const refuse = (
@@ -256,6 +258,38 @@ export function projectsOperations(
   })
   return {
     profile: (key: string) => profileViewOf(repository, key),
+    verification(before?: number) {
+      const project = projectForDirectory(repository, repository.projectDirectory)
+      if (!project) return null
+      return repository.read((db) => {
+        const summary = projectSetupSummaryIn(db, { ...project, checkouts: project.paths })
+        const active = activeProfileForKey(repository, project.key)
+        const page = db
+          .query<
+            { revision: number; author: string; reason: string; createdAt: number },
+            [string, number]
+          >(
+            `SELECT revision, author_kind AS author, reason, created_at AS createdAt
+           FROM lazers_profile_revisions
+           WHERE project_key=? AND state='superseded' AND revision<?
+           ORDER BY revision DESC LIMIT 11`,
+          )
+          .all(project.key, before ?? Number.MAX_SAFE_INTEGER)
+        const history = page.slice(0, 10)
+        return {
+          summary,
+          active: active
+            ? {
+                profile: active.profile,
+                proofs: [...active.proofs.values()],
+                credentialLikeEnv: active.profile.env.filter(credentialLikeEnv),
+              }
+            : null,
+          history,
+          next: page.length > history.length ? history.at(-1)!.revision : null,
+        }
+      })
+    },
     async saveProfile(input: {
       key: string
       profile: unknown
@@ -698,6 +732,7 @@ export function registerProjects(
     claimCompletionToast: (input) => Effect.promise(() => operations.claimCompletionToast(input)),
     acknowledgeCompletionAttention: (input) =>
       Effect.promise((signal) => operations.acknowledgeCompletionAttention(input, signal)),
+    verification: ({ before }) => Effect.sync(() => operations.verification(before)),
     saveProfile: (input) =>
       Effect.tryPromise({
         try: () => operations.saveProfile(input),
