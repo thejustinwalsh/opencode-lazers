@@ -1,4 +1,4 @@
-import type { SystemOneInput } from "../../webgpu/system-one.ts"
+import type { SystemOneInput } from "../../planning/decision/system-one.ts"
 import type { Answers, Decider } from "../../planning/decision/procedure.ts"
 
 /** The longest the local model may take on one small request; the procedure's budget is wider. */

@@ -1,6 +1,6 @@
 import type { ConfiguredDecisions } from "../planning/decision/configured.ts"
 import { reviewProgression } from "../review/progression.ts"
-import { systemOneClient } from "../webgpu/system-one.ts"
+import { systemOneClient } from "../planning/decision/system-one.ts"
 import type { SelfEvaluationPacket } from "./completion-packet.ts"
 
 /**

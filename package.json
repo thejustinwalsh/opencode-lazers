@@ -42,7 +42,7 @@
     "./gui-experimental": "./dist/gui-experimental.cjs",
     "./webgpu/rpc": "./src/webgpu/rpc.ts",
     "./webgpu/contract": "./src/webgpu/contract.ts",
-    "./webgpu/system-one": "./src/webgpu/system-one.ts"
+    "./webgpu/system-one": "./src/planning/decision/system-one.ts"
   },
   "files": [
     "src",

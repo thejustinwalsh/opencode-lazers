@@ -17,8 +17,12 @@ import type { HandoffReviewDefinition } from "./checks.ts"
 import { HandoffStore, HANDOFF_REVIEW_RESERVATION_LEASE_MS } from "./store.ts"
 import { handoffReviewFingerprint as makeFingerprint } from "./review-state.ts"
 import type { HandoffReviewContext } from "./store.ts"
-import { SystemOneRequest, SystemOneAnswer, systemOneClient } from "../../webgpu/system-one.ts"
-import type { SystemOneInput, SystemOneOutput } from "../../webgpu/system-one.ts"
+import {
+  SystemOneRequest,
+  SystemOneAnswer,
+  systemOneClient,
+} from "../../planning/decision/system-one.ts"
+import type { SystemOneInput, SystemOneOutput } from "../../planning/decision/system-one.ts"
 
 const ReviewInput = z.strictObject({
   requestID: z

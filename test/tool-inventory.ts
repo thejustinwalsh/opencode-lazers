@@ -19,7 +19,7 @@ import {
   registerPlanTaskTool,
 } from "../src/planning/tools.ts"
 import { registerStackControls } from "../src/planning/stack-tool.ts"
-import { registerTaskReviewTool } from "../src/webgpu/review-tool.ts"
+import { registerTaskReviewTool } from "../src/planning/decision/review-tool.ts"
 import { TaskRepository } from "../src/storage.ts"
 import { TaskAdviceToolInput } from "../src/tasks/advice.ts"
 import { tolerantJsonSchema } from "../src/legacy-fields.ts"

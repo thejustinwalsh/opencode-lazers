@@ -1,6 +1,6 @@
 import { registerColdDispatch } from "./runner/cold-dispatch.ts"
 import { registerDispatchCache } from "./runner/dispatch-cache.ts"
-import { registerConfiguredTaskReview } from "./webgpu/review-tool.ts"
+import { registerConfiguredTaskReview } from "./planning/decision/review-tool.ts"
 import { registerDecisionTool } from "./planning/decision/tool.ts"
 import { configuredDecisions } from "./planning/decision/configured.ts"
 import { registerResearchCompletion } from "./runner/role-completion-tools.ts"

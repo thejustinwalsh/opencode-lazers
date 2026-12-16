@@ -34,8 +34,8 @@ Read the two parent handoffs, [contributor contracts](../docs/reference/contribu
 `.agents/docs/handoff.md`, `.agents/docs/task-authoring.md`, and pinned
 `.agents/docs/opencode-api.md`.
 
-- `.agents/docs/task-hardening.md`, `src/webgpu/task-review.ts` and
-  `src/webgpu/review-questions.ts` define current task review: structure first,
+- `.agents/docs/task-hardening.md`, `src/planning/decision/task-review.ts` and
+  `src/planning/decision/review-questions.ts` define current task review: structure first,
   fixed checks, focused feedback, at most three rounds including the initial
   round, equal-or-better advancement, and continuation with retained concerns.
 - `src/runner/runtime.ts` records previous-attempt identity/evidence in dispatch

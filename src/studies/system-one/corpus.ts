@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import type { SystemOneQuestion } from "../../webgpu/system-one.ts"
+import type { SystemOneQuestion } from "../../planning/decision/system-one.ts"
 import type { SystemOneStudyCase } from "./contract.ts"
 
 const binaryQuestion: SystemOneQuestion = {
