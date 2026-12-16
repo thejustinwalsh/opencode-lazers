@@ -284,6 +284,7 @@ fi`,
       expect(await detailResponse.json()).toMatchObject({
         output: {
           status: "found",
+          nativeProgress: 1,
           execution: { state: "running", handoff: { binding: { sessionID: worker } } },
         },
       })

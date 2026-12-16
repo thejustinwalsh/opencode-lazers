@@ -40,16 +40,15 @@ function renderTasksList(view, state, actions) {
 
   if (loading && items.length === 0) {
     children.push(
-      view.col({ key: "tasks-loading", w: "full", minH: 96, gap: 8, center: true }, [
+      view.col({ key: "tasks-loading", w: "full", minH: 68, gap: 8, center: true }, [
         view.loader({}),
         view.text("Loading tasks…", { size: 12, color: "text-weak" }),
       ]),
     )
   } else if (!loading && !error && items.length === 0) {
     children.push(
-      view.col({ key: "tasks-empty", w: "full", minH: 96, gap: 4, center: true }, [
-        view.text("No tasks yet", { size: 13, weight: "semibold" }),
-        view.text("Submitted tasks will appear here.", {
+      view.col({ key: "tasks-empty", w: "full", minH: 68, gap: 4, center: true }, [
+        view.text("No tasks in this view.", {
           size: 12,
           color: "text-weak",
           wrap: true,
@@ -65,8 +64,7 @@ function renderTasksList(view, state, actions) {
           focusGroup: true,
           w: "full",
           minH: 0,
-          shrink: true,
-          gap: 4,
+          gap: 2,
         },
         items.map((item) =>
           taskOption(view, item, taskIDOf(item) === selectedID, () => select(taskIDOf(item))),
@@ -91,21 +89,17 @@ function renderTasksList(view, state, actions) {
   }
 
   return view.col(
-    { key: "tasks-list", w: "full", h: "full", minW: 0, minH: 0, gap: 8, px: 12, py: 10 },
-    [
-      view.row({ key: "tasks-toolbar", w: "full", gap: 8, align: "center" }, [
-        view.text("Tasks", { size: 14, weight: "semibold", grow: 1, shrink: true }),
-        view.button({
-          key: "tasks-completed",
-          text: state.includeCompleted ? "Hide completed" : "Show completed",
-          variant: "ghost",
-          disabled: loading,
-          onPress: actions.toggleCompleted,
-        }),
-        view.button({ text: "Refresh", variant: "ghost", disabled: loading, onPress: refresh }),
-      ]),
-      view.col({ key: "tasks-scroll", w: "full", grow: 1, minH: 0, scrollY: true }, children),
-    ],
+    {
+      key: "tasks-scroll",
+      w: "full",
+      h: "full",
+      minH: 0,
+      minW: 0,
+      scrollY: true,
+      px: 8,
+      py: 4,
+    },
+    children,
   )
 }
 
@@ -133,7 +127,7 @@ function taskOption(view, item, selected, onPress) {
       direction: "row",
       w: "full",
       px: 10,
-      py: 9,
+      py: 5,
       gap: 10,
       radius: 6,
       align: "start",

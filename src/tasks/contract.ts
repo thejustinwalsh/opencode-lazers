@@ -114,6 +114,9 @@ export const NativeTaskListInput = z.strictObject({
   after: z.string().min(1).max(2_048).optional(),
   limit: z.int().min(1).max(100).default(30),
   includeCompleted: z.boolean().default(false),
+  scope: z.enum(["session", "project"]).default("project"),
+  state: TaskStateFilter.optional(),
+  search: QueryFields.search,
 })
 export type NativeTaskListInput = z.infer<typeof NativeTaskListInput>
 export const NativeTaskListOutput = z.strictObject({
@@ -201,6 +204,7 @@ export const GetOutput = z.discriminatedUnion("status", [
     reference: TaskReferenceSchema,
     disposition: TaskDispositionRecord.optional(),
     /** Native Rune controls derived from this task's current lifecycle; commands remain explicit RPCs. */
+    nativeProgress: z.int().min(0).max(4).optional(),
     availableActions: z.array(z.literal("start")).max(1).optional(),
     /** Raw node lifecycle, if planned, distinct from plan-level blocked presentation. */
     recordedState: TaskState.nullable().optional(),

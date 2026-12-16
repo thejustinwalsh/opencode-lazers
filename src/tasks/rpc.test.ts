@@ -584,6 +584,19 @@ test("Native Tasks reads are bounded, project-scoped, and use the existing read 
       items: [{ taskID: task.id }],
       next: null,
     })
+    await expect(
+      Effect.runPromise(methods.nativeList!({ sessionID: "ses-native", scope: "session" })),
+    ).resolves.toMatchObject({ items: [] })
+    await expect(
+      Effect.runPromise(
+        methods.nativeList!({ sessionID: "ses-native", scope: "project", state: "accepted" }),
+      ),
+    ).resolves.toMatchObject({ items: [] })
+    await expect(
+      Effect.runPromise(
+        methods.nativeList!({ sessionID: "ses-native", search: "plugin restarts" }),
+      ),
+    ).resolves.toMatchObject({ items: [{ taskID: task.id }] })
     expect(() => methods.nativeList!({ sessionID: "ses-native", limit: 101 })).toThrow()
     const detail = await Effect.runPromise(
       methods.nativeDetail!({ sessionID: "ses-native", taskID: task.id }),
@@ -592,8 +605,9 @@ test("Native Tasks reads are bounded, project-scoped, and use the existing read 
       status: "found",
       task: { id: task.id },
       availableActions: ["start"],
+      nativeProgress: 0,
     })
-    expect(actions).toEqual(["lz-query-tasks", "lz-get-task"])
+    expect(actions).toEqual([...Array(4).fill("lz-query-tasks"), "lz-get-task"])
     // A newly opened Desktop session can browse before a model is selected.
     const fresh = await Effect.runPromise(
       methods.nativeDetail!({ sessionID: "ses-new", taskID: task.id }),
@@ -608,7 +622,7 @@ test("Native Tasks reads are bounded, project-scoped, and use the existing read 
     await expect(
       Effect.runPromise(methods.nativeDetail!({ sessionID: "not-this-project", taskID: task.id })),
     ).rejects.toThrow("Task reads require a live session in this project")
-    expect(actions).toEqual(["lz-query-tasks", "lz-get-task", "lz-query-tasks"])
+    expect(actions).toEqual([...Array(4).fill("lz-query-tasks"), "lz-get-task", "lz-query-tasks"])
   } finally {
     repository.close()
     rmSync(directory, { recursive: true, force: true })

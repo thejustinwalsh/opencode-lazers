@@ -17,6 +17,7 @@ import type { TaskRepository } from "../storage.ts"
 import type { TaskRuntime } from "../runner/runtime.ts"
 import type { HostSession } from "../runner/host.ts"
 import { getTaskDetail, queryTaskPage } from "./stream-query.ts"
+import { taskProgress } from "./task-progress.ts"
 import { revisionPublishers } from "../database-events.ts"
 import { TaskAdviceToolInput, recordTaskAdvice } from "./advice.ts"
 import { tolerantJsonSchema } from "../legacy-fields.ts"
@@ -65,10 +66,13 @@ export function registerTaskReads(
       /** Bounded project task page for Native Rune; the query implementation is shared with tools. */
       nativeList: (input) => {
         const parsed = NativeTaskListInput.parse(input)
-        return readForSession(parsed.sessionID, "lz-query-tasks", async () => {
+        return readForSession(parsed.sessionID, "lz-query-tasks", async (actor) => {
           const page = await queryTaskPage(repository, {
             limit: parsed.limit,
             includeCompleted: parsed.includeCompleted,
+            search: parsed.search,
+            ...(parsed.state ? { state: parsed.state } : {}),
+            ...(parsed.scope === "session" ? { sessionID: actor.id } : {}),
             ...(parsed.after ? { cursor: parsed.after } : {}),
           })
           return NativeTaskListOutput.parse({
@@ -96,6 +100,12 @@ export function registerTaskReads(
           const state = detail.execution?.state ?? detail.recordedState ?? "submitted"
           const output = GetOutput.parse({
             ...detail,
+            nativeProgress: taskProgress({
+              state: detail.recordedState ?? state,
+              planState: detail.execution?.handoff?.planState,
+              attemptState: detail.attempts?.at(-1)?.state,
+              reason: detail.execution?.reason,
+            }).current,
             ...(actor.agent &&
             !actor.archived &&
             !detail.disposition &&

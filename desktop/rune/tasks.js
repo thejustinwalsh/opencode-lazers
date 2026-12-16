@@ -2,6 +2,7 @@
 /* global task */
 
 const ui = require("@opencode/ui")
+const controls = require("./tasks-controls")
 const renderTasksList = require("./tasks-list")
 const { renderTaskDetail } = require("./task-detail")
 
@@ -9,6 +10,15 @@ const { renderTaskDetail } = require("./task-detail")
 function registerTasks(ctx) {
   const { Layout, Server, Sessions, System, Tabs } = ctx.services
   const changed = ctx.CreateSignal()
+  const search = ctx.CreateEditor()
+  let scopeMode = "session"
+  let stateFilter = "open"
+  let inspectorOpen = false
+  let inspectorRatio = 0.55
+  const expandedSections = new Set()
+  let searchOpen = false
+  /** @type {number | undefined} */
+  let count
   /** @type {{ id: string, server: string, directory: string } | undefined} */
   let target
   /** @type {string | undefined} */
@@ -27,7 +37,6 @@ function registerTasks(ctx) {
   let invalidated = false
   let queued = false
   let projectDirectory = ""
-  let includeCompleted = false
 
   /** @param {NonNullable<typeof target>} scope @param {string} method @param {object} input */
   async function rpc(scope, method, input) {
@@ -61,29 +70,40 @@ function registerTasks(ctx) {
     const id = selectedID
     invalidated = false
     loading = true
-    if (id) detailError = ""
-    else listError = ""
+    listError = ""
+    if (!more) detailError = ""
     changed.Fire()
     try {
-      if (id) {
-        const result = await rpc(scope, "nativeDetail", { sessionID: scope.id, taskID: id })
-        if (version === request && !task.signal.aborted) detail = result
-      } else {
-        const result = await rpc(scope, "nativeList", {
+      const [listResult, detailResult] = await Promise.allSettled([
+        rpc(scope, "nativeList", {
           sessionID: scope.id,
-          limit: 25,
-          includeCompleted,
+          limit: more ? 25 : Math.max(25, Math.min(items.length, 100)),
+          state: stateFilter,
+          scope: scopeMode,
+          search: search.Text().trim().slice(0, 200),
           ...(more ? { after: next } : {}),
-        })
-        if (version !== request || task.signal.aborted) return
+        }),
+        id && !more ? rpc(scope, "nativeDetail", { sessionID: scope.id, taskID: id }) : undefined,
+      ])
+      if (version !== request || task.signal.aborted) return
+      if (listResult.status === "fulfilled") {
+        const result = listResult.value
         projectDirectory = result.projectDirectory
         items = more ? items.concat(result.items) : result.items
         next = result.next
+        if (!more) count = result.count
+      } else {
+        listError = String(
+          listResult.reason instanceof Error ? listResult.reason.message : listResult.reason,
+        )
       }
-    } catch (error) {
-      if (version !== request || task.signal.aborted) return
-      if (id) detailError = String(error instanceof Error ? error.message : error)
-      else listError = String(error instanceof Error ? error.message : error)
+      if (detailResult.status === "fulfilled") {
+        if (id && !more) detail = detailResult.value
+      } else {
+        detailError = String(
+          detailResult.reason instanceof Error ? detailResult.reason.message : detailResult.reason,
+        )
+      }
     } finally {
       if (version === request && !task.signal.aborted) {
         loading = false
@@ -99,6 +119,7 @@ function registerTasks(ctx) {
     selectedID = undefined
     detail = undefined
     items = []
+    count = undefined
     next = undefined
     listError = ""
     detailError = ""
@@ -131,21 +152,19 @@ function registerTasks(ctx) {
       return read()
     },
     more: () => !loading && read(true),
-    toggleCompleted() {
-      includeCompleted = !includeCompleted
-      items = []
-      next = undefined
-      return read()
-    },
     refresh: () => !loading && read(),
   }
   const detailActions = {
-    back() {
-      selectedID = undefined
-      detail = undefined
-      return read()
+    /** @param {string} section */
+    toggleSection(section) {
+      if (expandedSections.has(section)) expandedSections.delete(section)
+      else expandedSections.add(section)
+      changed.Fire()
     },
-    refresh: () => !loading && read(),
+    toggleInspector() {
+      inspectorOpen = !inspectorOpen
+      changed.Fire()
+    },
     /** @param {string} id @param {string} [directory] */
     openSession(id, directory) {
       if (target) Tabs.Open({ server: target.server, sessionId: id, directory })
@@ -198,6 +217,68 @@ function registerTasks(ctx) {
       changed.Fire()
     }
   })
+  search.Changed.Connect(() => invalidate())
+
+  function toolbar() {
+    return ui.col({ key: "tasks-toolbar", w: "full", gap: 5, px: 8, py: 5 }, [
+      ui.row({ w: "full", minW: 0, align: "center", gap: 6, wrap: true }, [
+        ui.text("Tasks", { size: 14, weight: "semibold" }),
+        count === undefined ? null : ui.text(String(count), { size: 12, color: "text-weak" }),
+        ui.col({ grow: 1, minW: 0 }),
+        ui.select({
+          key: "task-scope",
+          label: "Task scope",
+          value: scopeMode,
+          options: controls.scopes,
+          onChange: (event) => {
+            if (event.value !== "project" && event.value !== "session") return
+            scopeMode = event.value
+            selectedID = undefined
+            detail = undefined
+            return read()
+          },
+        }),
+        ui.select({
+          key: "task-state-filter",
+          label: "Task status",
+          value: stateFilter,
+          options: controls.states,
+          onChange: (event) => {
+            if (
+              typeof event.value !== "string" ||
+              !controls.states.some((option) => option.value === event.value)
+            )
+              return
+            stateFilter = event.value
+            return read()
+          },
+        }),
+        ui.button({
+          key: "task-search-toggle",
+          text: searchOpen ? "Close search" : "Search",
+          variant: "ghost",
+          size: "small",
+          onPress: () => {
+            searchOpen = !searchOpen
+            if (!searchOpen) search.SetText("")
+            changed.Fire()
+          },
+        }),
+      ]),
+      searchOpen
+        ? ui.field({
+            key: "find-tasks",
+            label: "Find tasks",
+            icon: "magnifying-glass",
+            w: "full",
+            editor: search,
+            placeholder: controls.search,
+            clearable: true,
+          })
+        : null,
+    ])
+  }
+
   ctx.AddPanel({
     id: "tasks",
     title: "Tasks",
@@ -211,21 +292,54 @@ function registerTasks(ctx) {
     },
     render: (view, props) => {
       if (props.active && target?.id !== props.sessionId) task.defer(() => activate(props))
-      return view.Memo("lazers-tasks:" + props.sessionId, changed.Version(), () =>
-        target?.id === props.sessionId && selectedID
-          ? renderTaskDetail({ detail, loading, error: detailError, pending }, detailActions)
-          : renderTasksList(
-              ui,
-              {
-                items,
-                selectedID,
-                loading: !target || loading,
-                error: listError,
-                next,
-                includeCompleted,
-              },
-              listActions,
-            ),
+      return view.Memo(
+        "lazers-tasks:" + props.sessionId,
+        String(changed.Version()) + ":" + props.height,
+        () => {
+          const list = renderTasksList(
+            ui,
+            { items, selectedID, loading: !target || loading, error: listError, next },
+            listActions,
+          )
+          const inspector = renderTaskDetail(
+            {
+              detail,
+              loading: Boolean(selectedID) && loading,
+              error: detailError,
+              pending,
+              open: inspectorOpen,
+              expandedSections,
+            },
+            detailActions,
+          )
+          const contentHeight = Math.max(150, props.height - (searchOpen ? 90 : 46))
+          return ui.col({ key: "tasks", w: "full", h: "full", minH: 0, minW: 0 }, [
+            toolbar(),
+            inspectorOpen
+              ? ui.splitPane(
+                  {
+                    key: "tasks-split",
+                    dir: "vertical",
+                    w: "full",
+                    grow: 1,
+                    minH: 0,
+                    size: contentHeight * inspectorRatio,
+                    minSize: 70,
+                    maxSize: Math.max(70, contentHeight - 100),
+                    onResize: (event) => {
+                      if (typeof event.size !== "number") return
+                      inspectorRatio = event.size / contentHeight
+                      changed.Fire()
+                    },
+                  },
+                  [list, inspector],
+                )
+              : ui.col({ w: "full", grow: 1, minH: 0 }, [
+                  ui.col({ w: "full", grow: 1, minH: 0 }, [list]),
+                  inspector,
+                ]),
+          ])
+        },
       )
     },
   })
