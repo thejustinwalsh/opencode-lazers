@@ -650,6 +650,7 @@ export function TasksSurface(props: {
           states: savedStateSelection,
           fit,
           expanded: expandedKeys,
+          selectedTaskID: () => data().selectedID ?? undefined,
           startAt: untrack(() => prefs().anchorTaskID),
         }),
       )
@@ -905,6 +906,19 @@ export function TasksSurface(props: {
   const selectedTask = () => {
     const result = visible()?.detail
     return result?.status === "found" ? result.task : undefined
+  }
+  const selectedPullRequest = () => {
+    const taskID = visible()?.selectedID
+    return taskID ? taskList()?.pullRequestLinks().get(taskID) : undefined
+  }
+  const selectedIntegration = () => {
+    const planState = facts()?.plan()?.state
+    const taskState = selectedRecordedState()
+    if (planState === "integrated" || taskState === "incorporated")
+      return "Task lifecycle · Integrated"
+    if (planState === "cleaning") return "Task lifecycle · Accepted · cleaning"
+    if (planState === "cleanup-blocked") return "Task lifecycle · Accepted · cleanup blocked"
+    if (taskState === "accepted") return "Task lifecycle · Accepted · awaiting integration"
   }
   const selectedExecution = () => {
     const detail = visible()?.detail
@@ -2464,6 +2478,41 @@ export function TasksSurface(props: {
                   tone={progress().tone}
                 />
               </Section>
+              <Show when={selectedPullRequest()}>
+                {(pr) => (
+                  <Section
+                    label="GitHub delivery"
+                    aside={
+                      <a
+                        class="lazers-tasks-link"
+                        href={pr().url}
+                        aria-label={pr().label}
+                        onClick={(event) => {
+                          event.preventDefault()
+                          ctx.system.openExternal(pr().url)
+                        }}
+                      >
+                        Open PR
+                      </a>
+                    }
+                  >
+                    <div class="lazers-tasks-delivery">
+                      <div class="lazers-tasks-delivery-status">
+                        <span class="lazers-tasks-delivery-badge" data-pr-color={pr().color}>
+                          {pr().status}
+                        </span>
+                        <span>PR #{pr().number}</span>
+                      </div>
+                      <p>{pr().detail}</p>
+                      <Show when={selectedIntegration()}>
+                        {(lifecycle) => (
+                          <span class="lazers-tasks-delivery-lifecycle">{lifecycle()}</span>
+                        )}
+                      </Show>
+                    </div>
+                  </Section>
+                )}
+              </Show>
               <StatRow stats={stats()} />
               <Show when={lane()}>
                 {(shown) => (

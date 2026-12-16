@@ -1,4 +1,5 @@
 import { copyFileSync, watch } from "node:fs"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   GITLEAKS_SERVER_ASSETS,
@@ -39,6 +40,7 @@ export const serverEntries = [
   ["src/streams/reader-worker.ts", "reader-worker.js"],
   ["src/trajectory/effort-worker.ts", "effort-worker.js"],
   ["src/retention/retention-reader-worker.ts", "retention-reader-worker.js"],
+  ["src/projects/setup/mcp-server.ts", "setup-mcp.js"],
 ] as const
 
 export const serverAssets = [
@@ -61,11 +63,11 @@ const serverAssetSources = {
   ...SYMBOLS_SERVER_ASSET_SOURCES,
 } satisfies Record<(typeof serverAssets)[number], string>
 
-export async function buildServer() {
+export async function buildServer(outdir = join(root, "dist")) {
   for (const [entry, file] of serverEntries) {
     const result = await Bun.build({
       entrypoints: [`${root}${entry}`],
-      outdir: `${root}dist`,
+      outdir,
       naming: file,
       target: "bun",
       format: "esm",
@@ -76,7 +78,7 @@ export async function buildServer() {
   }
   // The workers load these modules beside their bundles through wasmURL.
   for (const module of serverAssets)
-    copyFileSync(`${root}${serverAssetSources[module]}`, `${root}dist/${module}`)
+    copyFileSync(`${root}${serverAssetSources[module]}`, join(outdir, module))
 }
 
 if (import.meta.main) {

@@ -4,6 +4,8 @@
 
 **Read.** Call `lz-project-profile` with `mode: "show"` first: it returns the active profile, a legacy source filter if one is stored, the derived default source, the hardened install per toolchain, and whether a Fallow config exists. Then read the manifests (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, workspace files), the lockfiles, the CI workflow files, `AGENTS.md`, `CONTRIBUTING.md` and `README.md`, and the top two levels of the folder tree.
 
+**Inline setup.** When this project's MCP tools include the LAZERS setup preview, use it to show the proposed toolchains, check names, and audit choice where a review would help. Attach one focused question with clear alternatives when a decision belongs to the owner. Use the native OpenCode question form with the same choices to receive the answer. Before running a proof the owner might want to follow, call the preview with `followProof: true` and the settled proposal. That card follows the proof while visible. Use another card for a later decision or when the saved result would help. Apply the user's answer through the existing profile and repository rules tools.
+
 **Worker skills.** Call `lz-project-profile` in `skill-map` mode. Follow its instructions to classify the installed skills against the project layout you inspected and save the assignments.
 
 **Toolchains.** Declare each toolchain the project uses, in the order its commands should run. A project with two toolchains has one profile.
@@ -63,7 +65,7 @@ Save project facts in `agentInstructions` with `set`, or use
 again. Edit existing supplements and select a Verifier model in Agents →
 Assignments.
 
-**Owner.** Tell the owner the profile is active and where to edit it: Settings, LAZERS, Projects, the project, Verification. List the commands it holds.
+**Owner.** Show the saved checks and proof outcomes with the inline preview when available. The owner can draft check changes there. When the preview is unavailable, summarize the saved checks and point to Settings → LAZERS → Projects → Verification.
 
 **Fallow.** Once the profile is set, if `audit` is `fallow` and no repository config exists, call `lz-fallow-config` to suggest, then dry-run, then `lz-fallow-config-set`.
 

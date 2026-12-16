@@ -130,6 +130,21 @@ export default Plugin.define({
     const CapacitySection = setupCapacity(ctx)
     const RetentionSection = setupRetention(ctx)
     const GambitsSection = setupGambits(ctx)
+    const AdvancedSettings = () => (
+      <details class="lazers-advanced-settings">
+        <summary>Advanced settings</summary>
+        <BudgetSection />
+        <SpeedSection />
+        <GambitsSection />
+      </details>
+    )
+    ctx.add(
+      Style,
+      `
+      .lazers-advanced-settings > summary { cursor: pointer; color: var(--text-strong); padding-block: 12px; }
+      .lazers-advanced-settings[open] > summary { margin-bottom: 12px; }
+    `,
+    )
     registerProjectSetup(ctx)
     registerReviewAttention(ctx)
     ctx.add(Style, nativeBusyStyles)
@@ -190,8 +205,7 @@ export default Plugin.define({
     setupRadarPanel(ctx, { openTrajectory: openTaskTrajectory, openTask, openReview })
     setupDashboard(ctx, { trajectory: openTaskTrajectory, review: openReview, plan: openPlanning })
     const Ui = ctx.ui
-    const pageLede =
-      "Architect, tasks and panels work without local inference. Everything below is optional."
+    const pageLede = "Configure how LAZERS verifies and delivers work in your projects."
     if (ctx.app.platform !== "desktop") {
       ctx.add(SettingsPage, {
         id: pageID,
@@ -202,12 +216,10 @@ export default Plugin.define({
             title="LAZERS"
             description="Architect, tasks and panels work here. Local inference runs in OpenCode Desktop."
           >
-            <BudgetSection />
-            <SpeedSection />
             <ProjectsSection />
             <CapacitySection />
             <RetentionSection />
-            <GambitsSection />
+            <AdvancedSettings />
           </Ui.SettingsLayout>
         ),
       })
@@ -434,6 +446,9 @@ export default Plugin.define({
         })
       return (
         <Ui.SettingsLayout title="LAZERS" description={pageLede}>
+          <ProjectsSection />
+          <CapacitySection />
+          <RetentionSection />
           <div class="lazers-settings-head">
             <h2 id="lazers-local-title">Local inference</h2>
             <span role="status" title={runtimeLine().tooltip}>
@@ -590,12 +605,7 @@ export default Plugin.define({
               </Ui.Button>
             </Ui.SettingsRow>
           </Ui.SettingsSection>
-          <BudgetSection />
-          <SpeedSection />
-          <ProjectsSection />
-          <CapacitySection />
-          <RetentionSection />
-          <GambitsSection />
+          <AdvancedSettings />
           <details class="lazers-local lazers-local-diagnostics">
             <summary>
               Advanced diagnostics <span>GPU, model identity, renderer capture</span>

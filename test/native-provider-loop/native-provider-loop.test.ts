@@ -11,6 +11,7 @@ import type {} from "./native-provider-failure.scenario.ts"
 import type {} from "./native-omitted-completion.scenario.ts"
 import type {} from "./native-queue-review.scenario.ts"
 import type {} from "./native-review-wake.scenario.ts"
+import type {} from "./native-setup-mcp.scenario.ts"
 import type {} from "./native-restart.scenario.ts"
 import type {} from "./native-scheduler-support.ts"
 import type {} from "./native-scheduler.scenario.ts"
@@ -33,6 +34,7 @@ const SCENARIOS = [
   ["native omitted completion recovery", "native-omitted-completion.scenario.ts"],
   ["native restart and interrupted-attempt recovery", "native-restart.scenario.ts"],
   ["native review wake ownership across restart", "native-review-wake.scenario.ts"],
+  ["native mock model reads the setup MCP card", "native-setup-mcp.scenario.ts"],
   ["native queue review follows the current recipient", "native-queue-review.scenario.ts"],
   ["native staged verifier dispatch", "native-verifier.scenario.ts"],
   ["native target handoff survives restart", "native-target-handoff.scenario.ts"],

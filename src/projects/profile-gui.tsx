@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import type { JSX } from "solid-js"
 import { Label } from "../details/components.tsx"
 import { Projects, ProjectSetupSummarySchema } from "./contract.ts"
-import type { ProfileRevisionView, ProjectView } from "./contract.ts"
+import type { ProfileRevisionView, ProjectSetupSummary, ProjectView } from "./contract.ts"
 import { revisionViewOf } from "./overview-view.ts"
 import type { Columns } from "../streams/frame.ts"
 import { createStream, type GuiStream, type StreamsTransport } from "../streams/gui.ts"
@@ -53,6 +53,56 @@ function failureNote(proof: Proof | undefined): string | undefined {
     .join(": ")
 }
 
+type VerificationStatus = {
+  label: string
+  tone: "success" | "critical" | "neutral"
+  detail: string
+}
+
+/**
+ * Turns the stored setup summary into the small amount of context Settings needs. The proof
+ * counts are historical evidence about the saved profile; they are deliberately not presented as
+ * live task health. Keeping this derived here avoids adding another project lifecycle state.
+ */
+function verificationStatus(row: ProjectSetupSummary | undefined): VerificationStatus | undefined {
+  if (!row) return undefined
+  if (row.state === "no-profile")
+    return {
+      label: "Not set up",
+      tone: "neutral",
+      detail:
+        "No project profile is stored. Run setup from an open project session so the Architect can discover the commands this project should verify.",
+    }
+  if (row.state === "invalid-unreadable")
+    return {
+      label: "Profile unreadable",
+      tone: "critical",
+      detail: `Revision ${row.revision} cannot be read safely. Run setup again to replace the unreadable profile before dispatching work.`,
+    }
+
+  const { total, proven, failed, notRun } = row.proofCounts
+  if (failed > 0)
+    return {
+      label: `Profile active · revision ${row.revision}`,
+      tone: "critical",
+      detail: `${failed} of ${total} setup proof(s) failed${notRun ? ` and ${notRun} were not run` : ""}. This profile is active. Fix the project and run setup again.`,
+    }
+  if (total === 0 || notRun > 0)
+    return {
+      label: `Profile active · revision ${row.revision}`,
+      tone: "neutral",
+      detail:
+        total === 0
+          ? "No setup proof is recorded for this profile. Run setup again to verify it."
+          : `${proven} of ${total} setup proof(s) passed; ${notRun} were not run. Run setup again to complete verification.`,
+    }
+  return {
+    label: `Profile active · revision ${row.revision}`,
+    tone: "success",
+    detail: `${proven} setup proof(s) passed. This is recorded setup evidence, not current task health; run setup again after changing the project.`,
+  }
+}
+
 /** A stream that holds every row of its filter: the window doubles while rows remain after it. */
 function wholeList<F, C extends Columns>(
   transport: StreamsTransport,
@@ -95,6 +145,7 @@ export function VerificationGroup(props: {
     const parsed = ProjectSetupSummarySchema.safeParse(summary.items()[0])
     return parsed.success ? parsed.data : undefined
   })
+  const status = createMemo(() => verificationStatus(summaryRow()))
 
   // Three streams over the stored revisions: the active one with its document (`window: 1`), its
   // proofs, and the earlier ones. A save, a setup or an Architect revision shows when stored.
@@ -266,26 +317,21 @@ export function VerificationGroup(props: {
               <span class="lazers-projects-note">Project not found.</span>
             </Show>
             <Show when={!summary.error() && summary.loaded() && summaryRow()}>
-              {(row) => (
-                <>
-                  <span class="lazers-projects-note">
-                    {row().state === "active"
-                      ? `Active profile · revision ${row().revision}`
-                      : row().state === "no-profile"
-                        ? "No profile · setup is optional"
-                        : `Profile unreadable · revision ${row().revision}`}
-                  </span>
-                  <Show when={row().proofCounts.failed > 0}>
-                    <span class="lazers-projects-note">
-                      {row().proofCounts.failed} setup proof(s) failed
-                      {row().proofDate
-                        ? ` on ${new Date(row().proofDate!).toLocaleDateString()}`
-                        : ""}
-                      . This is historical proof, not current health.
+              <Show when={status()}>
+                {(current) => (
+                  <span class="lazers-projects-status" role="status">
+                    <span class="lazers-projects-status-line">
+                      <Label tone={current().tone}>{current().label}</Label>
+                      <Show when={summaryRow()?.proofDate}>
+                        <span class="lazers-projects-note">
+                          recorded {new Date(summaryRow()!.proofDate!).toLocaleDateString()}
+                        </span>
+                      </Show>
                     </span>
-                  </Show>
-                </>
-              )}
+                    <span class="lazers-projects-note">{current().detail}</span>
+                  </span>
+                )}
+              </Show>
             </Show>
             <details>
               <summary>Advanced profile details</summary>
@@ -375,6 +421,8 @@ export function VerificationGroup(props: {
 
 export const verificationStyles = `
 .lazers-verification-body { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--text-weak); }
+.lazers-projects-status { display:flex; flex-direction:column; gap:3px; }
+.lazers-projects-status-line { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; }
 .lazers-verification-command { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; }
 .lazers-verification-command code, .lazers-verification-change code { font-family:var(--font-family-mono, ui-monospace, monospace); color:var(--text-strong); overflow-wrap:anywhere; }
 .lazers-verification-change { font-size:12px; color:var(--text-weak); }

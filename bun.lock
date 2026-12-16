@@ -5,6 +5,7 @@
     "": {
       "name": "opencode-lazers",
       "dependencies": {
+        "@modelcontextprotocol/sdk": "1.32.2",
         "@repomix/tree-sitter-wasms": "0.1.17",
         "@tanstack/solid-virtual": "3.13.53",
         "elkjs": "0.12.1",

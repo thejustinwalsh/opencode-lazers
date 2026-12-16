@@ -1,5 +1,7 @@
 # LAZERS phase execution delivery
 
+This document preserves the original implementation sequence and proof obligations. Follow [issue #75](https://github.com/thejustinwalsh/opencode-lazers/issues/75) for current work on reconciling the remaining obligations.
+
 [Follow one task from Architect planning to Done](#one-task-from-architect-planning-to-done) · [Delivery graph](#delivery-graph) · [Execution plans](#execution-plans) · [Performance, deletion and proof](#performance-deletion-and-proof)
 
 ## What ships where

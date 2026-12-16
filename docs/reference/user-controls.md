@@ -22,7 +22,7 @@ The runtime schedules **Queued** work: it checks plan eligibility, dependencies,
 
 **Accepted** means the worker is done, not that the task is integrated. The bound Architect reviews the result and checks, then requests changes or stages and starts an integration review with `lz-integration-review`. Once started, the runtime dispatches an Auditor to review the candidate and report findings. The Architect makes the integration decision.
 
-PR Watch polls tracked PRs. The bound Architect addresses actionable feedback, investigates required checks that still fail after any configured retry, and handles review-setup problems. A human reviewer gives any required approval or updates an outstanding change request. When the current PR is ready to merge, PR Watch wakes the Architect to act on your existing authorization or ask for a missing decision. After GitHub confirms the merge, LAZERS wakes the Architect to finish the integration. Hover labels describe the PR: **Ready to merge** and **Merged** are distinct.
+PR Watch polls tracked PRs. The bound Architect addresses actionable feedback, investigates required checks that still fail after any configured retry, and handles review-setup problems. A human reviewer gives any required approval or updates an outstanding change request. When the current PR is ready to merge, PR Watch wakes the Architect to act on your existing authorization or ask for a missing decision. After GitHub confirms the merge, LAZERS wakes the Architect to finish the integration. The **GitHub delivery** section in task details links to the PR and shows its current GitHub status. **Progress** shows LAZERS integration and closeout.
 
 ## Radar and Trajectory
 
@@ -39,6 +39,8 @@ Open **Agents** from the session panel menu, or run `/lz-agents`. The `/lz-model
 The **Benchmark** view shows models matched to published scores. LAZERS checks for newer scores daily when model evidence is used. Select **Refresh benchmarks** to check immediately, update prices, and rebuild the comparison. An empty OpenRouter response keeps any previously downloaded scores.
 
 **Assignments** lists the models LAZERS runs: **Architect**, **Implementor** (with its **UI**, **Systems** and **Small task / refactoring** kinds indented beneath it) **Auditor** and **Planning agents** (one route shared by the five hidden, read-only planning agents; unset, they use the Implementor's model). Select a row to change its model, effort and whether the choice applies to all projects or this project; a kind can also apply to one task. The word at the right of a row says whose model it is: `project`, `shared`, `OpenCode` (the agent's own OpenCode setting) or `default`. An agent route applies when LAZERS starts or continues an Architect session and to every Implementor and Auditor run, and takes effect on the next session without a restart; a model you pick yourself in the composer for a session you start still applies to that session. A kind with no route of its own uses the Implementor's model. New workers use the saved route; running workers keep theirs.
+
+OpenCode's experimental **Settings → Roles** controls the native General and Explore subagents and session title generation. Use **LAZERS → Agents → Assignments** for LAZERS-managed roles and their project overrides. The **OpenCode** label identifies the native agent's configured model when LAZERS has no override.
 
 Assign a vision-capable model to **UI** for wireframes, design interpretation and first implementations from visual references. With a decision model selected, the dispatcher can choose that assignment from the task’s objective and acceptance criteria. Routine page reflow and component cleanup can use the general **Implementor** with the task’s suggested skills.
 
@@ -64,7 +66,7 @@ Every panel shows a placeholder of its layout while it first loads, and offers *
 
 ## Settings
 
-Open **Settings → LAZERS** in OpenCode Desktop. Architect, tasks and the panels work without local inference; everything on the page is optional.
+Open **Settings → LAZERS** in OpenCode Desktop. Project verification and delivery controls come first. Provider usage, token speed, and Gambits are under **Advanced settings**. Local inference is optional.
 
 In **Pull request reviews**, set the comment quiet period (60 seconds), GitHub poll interval (240 seconds), initial reviewer discovery (240 seconds), and extra wait for missing reviewers or jobs (240 seconds). These are personal defaults across projects on this OpenCode service. Save a blank field to restore its default. A zero quiet period delivers feedback on the first observation.
 
@@ -75,6 +77,8 @@ Under **Projects**, enable **Share tracked files in worktrees** for a project to
 **Comment skip confidence** defaults to 0.95. With an external decision model selected, LAZERS skips an Architect wake when the model scores the entire comment batch as informational at or above this cutoff. Leave the field blank to disable classification. Formal change requests, unresolved threads, incomplete comment text, and model failures take the usual Architect route. Ask the Architect to review recent comment decisions and recommend a range after several PRs land.
 
 Run `/lz-setup` in a project session or choose **Set up LAZERS for this project** from the command palette. Either opens an Architect session for the current project's setup. Run it again whenever you need to revise the project's checks.
+
+**Experimental setup card.** Enable **OpenCode → Settings → Experimental → MCP Apps** and add `"setupMcpApp": true` to the existing LAZERS plugin entry's `options`. This preview requires Bun on the OpenCode service machine. Architect can show one setup choice, its proposed settings and recorded proof activity inline. Answer in OpenCode's native question form. Refresh to read current status. During a visible proof, the card can keep refreshing for up to two minutes. Profile changes still go through the Architect or the Settings editor.
 
 In **Projects**, open a project's **Verification** group and edit **Profile JSON** to set the Fallow analysis budget. Set `"fallowTimeoutMs": 1800000` for 30 minutes or `"fallowTimeoutMs": null` to run until completion or cancellation. Leave the field out to use the default for each Fallow operation. This budget includes WebAssembly startup.
 

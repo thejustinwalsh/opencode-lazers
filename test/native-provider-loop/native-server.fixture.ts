@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs"
-import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { $ } from "bun"
@@ -27,6 +27,9 @@ export type NativeServerLifecycle = {
 type NativeServerOptions = {
   worktreeCopyOnWrite?: boolean | { caches: string[] }
   leadingPlugin?: string
+  /** Load the bundled plugin so companion files such as setup-mcp.js resolve beside it. */
+  compiledPlugin?: boolean
+  setupMcpApp?: boolean
   decisionProbability?: (name: string) => number
   setup?: (root: string, configDirectory: string) => Promise<void>
   remoteURL?: string
@@ -129,6 +132,18 @@ export async function withNativeServer<A>(
     globalThis.fetch = routeFetch as unknown as typeof fetch
 
     await assertPluginEntrypoints()
+    let lazersPackage = join(import.meta.dir, "entrypoints", "lazers")
+    if (fixtureOptions.compiledPlugin) {
+      const { buildServer } = await import("../../scripts/build-server.ts")
+      lazersPackage = join(state, "compiled-plugin")
+      await buildServer(lazersPackage)
+      await symlink(
+        join(import.meta.dir, "../../node_modules"),
+        join(lazersPackage, "node_modules"),
+        "dir",
+      )
+      await writeFile(join(lazersPackage, "index.ts"), 'export { default } from "./server.js"')
+    }
 
     const [{ ServerFetch }, { OpenCode }, { Effect, Exit, Scope }] = await Promise.all([
       hostSource
@@ -193,11 +208,12 @@ export async function withNativeServer<A>(
               ? [{ package: join(configDirectory, fixtureOptions.leadingPlugin) }]
               : []),
             {
-              package: join(import.meta.dir, "entrypoints", "lazers"),
+              package: lazersPackage,
               options: {
                 dataDirectory,
                 fallowReview: "off",
                 worktreeCopyOnWrite: fixtureOptions.worktreeCopyOnWrite,
+                setupMcpApp: fixtureOptions.setupMcpApp,
               },
             },
             { package: join(import.meta.dir, "entrypoints", "scripted") },

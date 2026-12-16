@@ -28,6 +28,7 @@ import {
   writeProjectAgentSupplement,
 } from "./agent-instructions/store.ts"
 import type { PackagedAgentID } from "../agents/packaged-instructions.ts"
+import { beginSetupProgress } from "./setup/progress.ts"
 
 const REPO_FALLOW_CONFIGS = [".fallowrc.json", ".fallowrc.jsonc", "fallow.toml", ".fallow.toml"]
 const KNOWN_TOOLCHAINS = ["bun", "npm", "pnpm", "yarn", "cargo"]
@@ -245,6 +246,18 @@ export function registerProfileTools(
                     stdout: "",
                     stderr: "",
                   }
+                  let progress: ReturnType<typeof beginSetupProgress> | undefined
+                  const observeSetup = (observe: () => void) => {
+                    try {
+                      observe()
+                    } catch {
+                      // The advisory snapshot cannot stop the profile proof.
+                      progress = undefined
+                    }
+                  }
+                  observeSetup(() => {
+                    progress = beginSetupProgress(repository, key, parsed.profile)
+                  })
                   running.add(status)
                   try {
                     const proof = await proveProfile({
@@ -257,6 +270,7 @@ export function registerProfileTools(
                       signal,
                       onPhase: async (phase, command) => {
                         Object.assign(status, { phase, startedAt: Date.now() })
+                        observeSetup(() => progress?.updatePhase(phase, status.startedAt))
                         if (command)
                           status.command = safeText(redactCommand(command), privacyStats(), 400)
                         else delete status.command
@@ -270,6 +284,7 @@ export function registerProfileTools(
                       },
                       onOutput: (stream, chunk) => {
                         status.lastOutputAt = Date.now()
+                        observeSetup(() => progress?.recordOutput(status.lastOutputAt))
                         const decoded = Buffer.from(chunk).toString("utf8")
                         if (pending[stream] === null && !decoded.includes("\n")) return
                         const text =
@@ -316,6 +331,7 @@ export function registerProfileTools(
                     delivery.commit()
                     return reply(output)
                   } finally {
+                    observeSetup(() => progress?.finish())
                     running.delete(status)
                   }
                 },

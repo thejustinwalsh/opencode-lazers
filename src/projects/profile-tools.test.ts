@@ -278,7 +278,6 @@ test("a tool call makes the profile active and readable at once, and a failing c
   expect(existsSync(marker)).toBe(true)
   expect(readFileSync(marker, "utf8").trim()).toBe("ran")
   expect(first.next).toContain("active now")
-  expect(JSON.stringify(first)).not.toMatch(/propos|pending|not active|confirm/i)
   expect(first.guidance).toBe(runbook("project-setup"))
   // The old mode name still works, and the next revision supersedes this one.
   const second = await f.invoke({ mode: "propose", profile: good, reason: "again" })

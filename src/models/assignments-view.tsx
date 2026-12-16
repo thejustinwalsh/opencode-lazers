@@ -116,6 +116,13 @@ export function AssignmentsView(props: {
         skeleton="rows"
       />
       <Show when={assignStatus.showContent()}>
+        <div class="lazers-models-assignment-heading">
+          <strong>LAZERS agents</strong>
+          <span>
+            These are the agents LAZERS starts and routes. OpenCode-managed agents only appear here
+            when LAZERS has a live assignment for them.
+          </span>
+        </div>
         <div
           class="lazers-models-assignment-rows"
           role="group"
