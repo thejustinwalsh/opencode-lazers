@@ -243,7 +243,7 @@ export function projectsOperations(
   ): Promise<{ key: string; code: string } | Extract<ProjectsOutcome, { ok: false }>> => {
     const session = await options.sessionOf?.(sessionID).catch(() => null)
     const key = projectKeyOfDirectory(repository, repository.projectDirectory)
-    if (!session?.agent || !key)
+    if (session?.id !== sessionID || !key)
       return {
         ok: false,
         refusal: "PROJECT_NOT_LOADED",

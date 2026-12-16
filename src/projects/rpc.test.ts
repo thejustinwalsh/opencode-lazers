@@ -649,13 +649,13 @@ test("credential-looking env names are listed with the revision", async () => {
 
 // --- setup notice ---
 
-test("setupStatus answers for this project's sessions only, and startSetup opens a prompted session", async () => {
+test("setup accepts this project’s session before an agent is selected and rejects foreign sessions", async () => {
   const f = await profileFixture()
   const calls: { method: string; input: Record<string, any> }[] = []
   const { Effect } = await import("effect")
   const ops = projectsOperations(f.repository, {
     loaded: () => [f.directory],
-    sessionOf: async (id) => (id === "mine" ? { id, agent: "architect", archived: false } : null),
+    sessionOf: async (id) => (id === "mine" ? { id, archived: false } : null),
     setupSession: {
       create: (input: any) => Effect.sync(() => void calls.push({ method: "create", input })),
       prompt: (input: any) => Effect.sync(() => void calls.push({ method: "prompt", input })),
