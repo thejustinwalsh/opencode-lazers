@@ -1,0 +1,28 @@
+---
+name: opencode-rune
+description: Build or port Native OpenCode Desktop plugin screens using the Rune host and Psychoscript, including native UI composition, scoped server RPC, and live verification.
+---
+
+# OpenCode Rune
+
+Rune is the Rust host. Desktop extensions are CommonJS Psychoscript with a `plugin.toml` and a window entry (usually `init.js`). Keep the LAZERS server plugin on its existing OpenCode SDK. Use the installed host's generated `opencode.d.ts` and matching plugin contract for node props, tokens and services. Check the Desktop docs even when current CLI plugins also use Psychoscript. Their manifests and runtime APIs serve different extension surfaces.
+
+- [Writing a Desktop plugin](https://github.com/anomalyco/opencode/blob/dev/packages/desktop/crates/opencode-plugin-spec/docs/writing-a-plugin.md)
+- [Generated Desktop API](https://github.com/anomalyco/opencode/blob/dev/packages/desktop/plugins/opencode.d.ts)
+- [LAZERS Project Verification](../../../desktop/rune/init.js)
+
+## Compose the screen
+
+Register a native contribution with `defineWindow`, and compose with `@opencode/ui`. Adopt the host's semantic colors, controls and page scroll. Make the saved result and next action easy to find. Use stable keys for rows and fields and allow command text and feedback to wrap. Check narrow and light layouts in the host. Use host-owned `CreateEditor` handles for the life of each field and keep the active draft when a save is refused. For repeated command rows, reuse editor handles without tying identity to the visible row number. The Verification pilot uses a check form for everyday edits and a separate JSON field for advanced settings.
+
+Use `view.Memo` with versions for the values the subtree reads. Native fields observe their editor handles. If a rendered label or control reads text, selection or focus from an editor, include its version where that value affects the tree. Run network work in an action, a signal, or deferred initialization. Fire redraw signals on visible changes after updating the state.
+
+## Bind project and server
+
+Use the server key and checkout directory together for `Server.RpcAsync`. Unwrap its JSON response's `output` and handle transport errors separately from a typed application refusal. Opening Settings can temporarily clear the session route. Resolve the active tab or an already-bound session through the native tab list. Fence late responses when the owner changes. Keep proof execution and persistence in the existing server methods, and page historical reads by cursor. For inline onboarding, use the standard MCP Apps web view and bridge.
+
+## Verify in Native OpenCode
+
+Record the exact Desktop and sidecar versions. Use `--plugin-dir` with the manifest folder and `--plugin-hot` when iterating. A development folder and the installed sidecar package exercise distinct loaders. Check the production package path separately before claiming installed support. The tested dev sidecar requires a package directory for a configured local plugin and resolves its server export.
+
+For live verification use a disposable Git project, the matched sidecar and a scratch app root. Launch the native window with Rune's `--inspect-socket` for tree, input and PNG evidence. Keep the check on the actual contributed screen. Observe loading, empty, refusals, editing and the persisted result. Use `snap` after async completion when an occluded window’s tree is still on an old frame. Save captures to the temp directory or launch working directory. Repeat the critical interaction with hot reload off before signing off on the window. Confirm a successful profile save via both the visible revision and the server readback.
