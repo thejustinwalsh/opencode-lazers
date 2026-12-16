@@ -7,6 +7,7 @@ import {
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js"
+import { version as packageVersion } from "../../../package.json"
 import { setupCardHTML } from "./setup-card.ts"
 import { projectSetupSummaryIn, savedSetupChecksIn } from "./summary.ts"
 import { projectSetupProgressIn, type ProjectSetupProgress } from "./progress.ts"
@@ -169,7 +170,7 @@ function proposalOf(value: unknown): SetupProposal | undefined {
 }
 
 const server = new Server(
-  { name: "lazers-setup", version: "0.3.8" },
+  { name: "lazers-setup", version: packageVersion },
   { capabilities: { resources: {}, tools: {} } },
 )
 server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [resource] }))

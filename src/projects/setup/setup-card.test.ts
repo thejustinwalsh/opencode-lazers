@@ -5,6 +5,7 @@ import {
   type HTMLInputElement,
   type HTMLTextAreaElement,
 } from "happy-dom"
+import { version as packageVersion } from "../../../package.json"
 import { setupCardHTML } from "./setup-card.ts"
 
 test("the setup card keeps each decision distinct and advances the visible proof to the saved revision", async () => {
@@ -28,7 +29,9 @@ test("the setup card keeps each decision distinct and advances the visible proof
     callback?.()
   }
   let lastRequest = ""
+  let initialize: unknown
   parent.postMessage = (message) => {
+    if (message.method === "ui/initialize") initialize = message.params
     if (message.method === "tools/call") lastRequest = message.id!
     if (message.method === "ui/notifications/size-changed") heights.push(message.params!.height!)
   }
@@ -70,6 +73,11 @@ test("the setup card keeps each decision distinct and advances the visible proof
       frame = undefined
     },
   )
+  expect(initialize).toEqual({
+    appInfo: { name: "LAZERS project verification", version: packageVersion },
+    appCapabilities: {},
+    protocolVersion: "2026-01-26",
+  })
   const incoming = (message: object) => {
     const event = new window.Event("message")
     Object.assign(event, { source: parent, data: { jsonrpc: "2.0", ...message } })

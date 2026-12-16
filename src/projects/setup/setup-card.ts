@@ -1,3 +1,4 @@
+import { version as packageVersion } from "../../../package.json"
 import { SETUP_MCP_TOOL } from "./mcp-transport.ts"
 
 /** OpenCode loads this document in its MCP Apps iframe. Project data arrives with the tool result. */
@@ -462,7 +463,7 @@ export const setupCardHTML = `<!doctype html>
   });
   initialTimer = setTimeout(() => show({}), 10000);
   send({id: "setup-card-init", method: "ui/initialize", params: {
-    appInfo: {name: "LAZERS project verification", version: "0.3.8"},
+    appInfo: {name: "LAZERS project verification", version: ${JSON.stringify(packageVersion)}},
     appCapabilities: {},
     protocolVersion: "2026-01-26"
   }});
