@@ -7,8 +7,16 @@ import { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
 import { Tool } from "@opencode/schema/tool"
 import { Tasks } from "./contract.ts"
+import {
+  GetOutput,
+  NativeTaskGetInput,
+  NativeTaskListInput,
+  NativeTaskListOutput,
+} from "./contract.ts"
 import type { TaskRepository } from "../storage.ts"
 import type { TaskRuntime } from "../runner/runtime.ts"
+import type { HostSession } from "../runner/host.ts"
+import { getTaskDetail, queryTaskPage } from "./stream-query.ts"
 import { revisionPublishers } from "../database-events.ts"
 import { TaskAdviceToolInput, recordTaskAdvice } from "./advice.ts"
 import { tolerantJsonSchema } from "../legacy-fields.ts"
@@ -28,7 +36,77 @@ export function registerTaskReads(
 ) {
   const reads = { repository }
   return Effect.gen(function* () {
+    const readForSession = <T>(
+      sessionID: string,
+      action: "lz-query-tasks" | "lz-get-task",
+      read: (actor: HostSession) => Promise<T>,
+    ) =>
+      Effect.tryPromise({
+        try: async () => {
+          const actor = await runtime.host.session(sessionID)
+          if (!actor || actor.projectID !== runtime.projectID)
+            throw new Error("Task reads require a live session in this project")
+          // A fresh native tab may have no agent selection. Its authenticated user can browse
+          // the project, while a session command still needs an observed agent and permission.
+          if (actor.agent)
+            await Effect.runPromise(
+              ctx.permission.assert({
+                sessionID: Session.ID.make(actor.id),
+                agent: Agent.ID.make(actor.agent),
+                action,
+                resources: ["*"],
+              }),
+            )
+          return read(actor)
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }).pipe(Effect.orDie)
     const rpc = yield* timedRpc(ctx.rpc).register(Tasks, {
+      /** Bounded project task page for Native Rune; the query implementation is shared with tools. */
+      nativeList: (input) => {
+        const parsed = NativeTaskListInput.parse(input)
+        return readForSession(parsed.sessionID, "lz-query-tasks", async () => {
+          const page = await queryTaskPage(repository, {
+            limit: parsed.limit,
+            includeCompleted: parsed.includeCompleted,
+            ...(parsed.after ? { cursor: parsed.after } : {}),
+          })
+          return NativeTaskListOutput.parse({
+            projectDirectory: page.projectDirectory,
+            items: page.tasks,
+            next: page.nextCursor,
+            ...(page.count !== undefined ? { count: page.count } : {}),
+            ...(page.stateCounts !== undefined ? { stateCounts: page.stateCounts } : {}),
+            serverTime: page.serverTime,
+          })
+        })
+      },
+      /** One task detail for Native Rune; the detail implementation is shared with tools. */
+      nativeDetail: (input) => {
+        const parsed = NativeTaskGetInput.parse(input)
+        return readForSession(parsed.sessionID, "lz-get-task", async (actor) => {
+          const detail = await getTaskDetail(repository, {
+            taskID: parsed.taskID,
+            ...(parsed.revision !== undefined ? { revision: parsed.revision } : {}),
+            ...(parsed.classificationRevision !== undefined
+              ? { classificationRevision: parsed.classificationRevision }
+              : {}),
+          })
+          if (detail.status !== "found") return GetOutput.parse(detail)
+          const state = detail.execution?.state ?? detail.recordedState ?? "submitted"
+          const output = GetOutput.parse({
+            ...detail,
+            ...(actor.agent &&
+            !actor.archived &&
+            !detail.disposition &&
+            (state === "submitted" || state === "queued" || state === "ready")
+              ? { availableActions: ["start"] as const }
+              : {}),
+          })
+          // The native RPC encoder rejects explicit undefined values in nested read projections.
+          return JSON.parse(JSON.stringify(output)) as typeof output
+        })
+      },
       // This explicit operator method inherits the native server-client authentication boundary.
       // Session callers still use start below, with their unchanged native permission assertion.
       startOperator: (input) =>

@@ -271,6 +271,22 @@ fi`,
       expect(database.query("SELECT state FROM runner_nodes WHERE task_id=?").get(taskID)).toEqual({
         state: "running",
       })
+      // Rune reads this while the worker is still bound. The real HTTP encoder rejects even
+      // nested optional fields with explicit undefined values.
+      const detailURL = new URL("/api/rpc/lazers.tasks/nativeDetail", fixture.endpoint)
+      detailURL.searchParams.set("location[directory]", fixture.root)
+      const detailResponse = await fetch(detailURL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { sessionID: owner.id, taskID } }),
+      })
+      expect(detailResponse.status).toBe(200)
+      expect(await detailResponse.json()).toMatchObject({
+        output: {
+          status: "found",
+          execution: { state: "running", handoff: { binding: { sessionID: worker } } },
+        },
+      })
       await lifecycle.restart()
       await client.agent.list({ location: { directory: fixture.root } })
       expect(

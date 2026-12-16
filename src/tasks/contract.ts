@@ -107,6 +107,24 @@ export const AgentQueryOutput = z.strictObject({
   serverTime: z.iso.datetime(),
 })
 export type TaskPage = z.infer<typeof AgentQueryOutput>
+
+/** The compact list request used by the Rune Tasks browser. */
+export const NativeTaskListInput = z.strictObject({
+  sessionID: z.string().min(1).max(200),
+  after: z.string().min(1).max(2_048).optional(),
+  limit: z.int().min(1).max(100).default(30),
+  includeCompleted: z.boolean().default(false),
+})
+export type NativeTaskListInput = z.infer<typeof NativeTaskListInput>
+export const NativeTaskListOutput = z.strictObject({
+  projectDirectory: z.string(),
+  items: z.array(TaskSummary).max(100),
+  next: z.string().nullable(),
+  count: z.int().nonnegative().optional(),
+  stateCounts: z.partialRecord(TaskStateFilter, z.int().nonnegative()).optional(),
+  serverTime: z.iso.datetime(),
+})
+export type NativeTaskListOutput = z.infer<typeof NativeTaskListOutput>
 const Execution = z.strictObject({
   dispatchPause: DispatchPause.optional(),
   planID: z.uuid(),
@@ -182,6 +200,8 @@ export const GetOutput = z.discriminatedUnion("status", [
       .optional(),
     reference: TaskReferenceSchema,
     disposition: TaskDispositionRecord.optional(),
+    /** Native Rune controls derived from this task's current lifecycle; commands remain explicit RPCs. */
+    availableActions: z.array(z.literal("start")).max(1).optional(),
     /** Raw node lifecycle, if planned, distinct from plan-level blocked presentation. */
     recordedState: TaskState.nullable().optional(),
     execution: Execution.optional(),
@@ -194,6 +214,13 @@ export const GetOutput = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("revision_unavailable"), revision: z.literal(1) }),
 ])
 export type TaskDetail = z.infer<typeof GetOutput>
+export const NativeTaskGetInput = z.strictObject({
+  sessionID: z.string().min(1).max(200),
+  taskID: z.union([z.uuid(), TaskReferenceSchema]),
+  revision: z.int().positive().optional(),
+  classificationRevision: z.int().nonnegative().optional(),
+})
+export type NativeTaskGetInput = z.infer<typeof NativeTaskGetInput>
 const StartInput = z.strictObject({
   taskID: z.uuid(),
   revision: z.literal(1),
@@ -238,6 +265,8 @@ export const Changed = z.strictObject({
 export const Tasks = Rpc.define({
   id: "lazers.tasks",
   methods: {
+    nativeList: { input: NativeTaskListInput, output: NativeTaskListOutput },
+    nativeDetail: { input: NativeTaskGetInput, output: GetOutput },
     startOperator: { input: OperatorStartInput, output: OperatorStartOutput },
     start: { input: StartInput, output: StartOutput },
   },

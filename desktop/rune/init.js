@@ -3,6 +3,7 @@
 
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
+const { registerTasks } = require("./tasks")
 
 const template = {
   toolchains: [],
@@ -53,6 +54,7 @@ function check(key, title, command, proof) {
 }
 
 module.exports = plugin.defineWindow((ctx) => {
+  registerTasks(ctx)
   const { I18n, Layout, Server, Sessions, Tabs } = ctx.services
   /** @param {number} timestamp */
   const date = (timestamp) => I18n.Date(timestamp, "monthDayYear")
