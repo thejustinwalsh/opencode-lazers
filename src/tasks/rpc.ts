@@ -12,11 +12,19 @@ import {
   NativeTaskGetInput,
   NativeTaskListInput,
   NativeTaskListOutput,
+  NativeTrajectoryOutput,
 } from "./contract.ts"
 import type { TaskRepository } from "../storage.ts"
 import type { TaskRuntime } from "../runner/runtime.ts"
 import type { HostSession } from "../runner/host.ts"
 import { getTaskDetail, queryTaskPage } from "./stream-query.ts"
+import { laneLayout } from "../details/lane.ts"
+import { readTrajectoryWindow } from "../trajectory/tools.ts"
+import { InspectTrajectoryInput } from "../trajectory/schema.ts"
+import { attemptLane, taskStats } from "./stats.ts"
+import { taskStateSelectionLabel } from "./state-selection.ts"
+import { criterionLine } from "./criterion.ts"
+import { taskHeading } from "./presentation.ts"
 import { taskProgress } from "./task-progress.ts"
 import { revisionPublishers } from "../database-events.ts"
 import { TaskAdviceToolInput, recordTaskAdvice } from "./advice.ts"
@@ -39,7 +47,7 @@ export function registerTaskReads(
   return Effect.gen(function* () {
     const readForSession = <T>(
       sessionID: string,
-      action: "lz-query-tasks" | "lz-get-task",
+      action: "lz-query-tasks" | "lz-get-task" | "lz-inspect-trajectory",
       read: (actor: HostSession) => Promise<T>,
     ) =>
       Effect.tryPromise({
@@ -71,13 +79,21 @@ export function registerTaskReads(
             limit: parsed.limit,
             includeCompleted: parsed.includeCompleted,
             search: parsed.search,
-            ...(parsed.state ? { state: parsed.state } : {}),
+            ...(parsed.states
+              ? { states: parsed.states }
+              : parsed.state
+                ? { state: parsed.state }
+                : {}),
             ...(parsed.scope === "session" ? { sessionID: actor.id } : {}),
             ...(parsed.after ? { cursor: parsed.after } : {}),
           })
           return NativeTaskListOutput.parse({
             projectDirectory: page.projectDirectory,
-            items: page.tasks,
+            ...(parsed.states ? { stateLabel: taskStateSelectionLabel(parsed.states) } : {}),
+            items: page.tasks.map((item) => ({
+              ...item,
+              title: taskHeading(item.objective).slice(0, 120) || item.title,
+            })),
             next: page.nextCursor,
             ...(page.count !== undefined ? { count: page.count } : {}),
             ...(page.stateCounts !== undefined ? { stateCounts: page.stateCounts } : {}),
@@ -98,14 +114,49 @@ export function registerTaskReads(
           })
           if (detail.status !== "found") return GetOutput.parse(detail)
           const state = detail.execution?.state ?? detail.recordedState ?? "submitted"
+          const attempt = detail.attempts?.at(-1)
+          const now = Date.now()
+          const lane = attemptLane(attempt, now)
+          const progress = taskProgress({
+            state: detail.recordedState ?? state,
+            planState: detail.execution?.handoff?.planState,
+            attemptState: attempt?.state,
+            reason: detail.execution?.reason,
+          })
           const output = GetOutput.parse({
             ...detail,
-            nativeProgress: taskProgress({
-              state: detail.recordedState ?? state,
-              planState: detail.execution?.handoff?.planState,
-              attemptState: detail.attempts?.at(-1)?.state,
-              reason: detail.execution?.reason,
-            }).current,
+            nativeStats: taskStats({
+              createdAt: Date.parse(detail.task.createdAt),
+              attempt,
+              now,
+              working: state === "running" || state === "verifying",
+            }),
+            ...(lane
+              ? {
+                  nativeLane: {
+                    originAt: lane.originAt,
+                    count: lane.ticks.length,
+                    segments: laneLayout(lane).map((segment) =>
+                      segment.kind === "idle"
+                        ? { kind: segment.kind, width: segment.width, label: segment.label }
+                        : {
+                            kind: segment.kind,
+                            width: segment.width,
+                            marks: segment.marks.map(({ left, failed, count, fromMs, toMs }) => ({
+                              left,
+                              failed,
+                              count,
+                              fromMs,
+                              toMs,
+                            })),
+                          },
+                    ),
+                  },
+                }
+              : {}),
+            nativeProgress: progress.current,
+            nativeProgressTone: progress.tone,
+            nativeCriteria: detail.task.proposal.acceptance.map(criterionLine),
             ...(actor.agent &&
             !actor.archived &&
             !detail.disposition &&
@@ -117,6 +168,29 @@ export function registerTaskReads(
           return JSON.parse(JSON.stringify(output)) as typeof output
         })
       },
+      nativeTrajectory: (input) =>
+        readForSession(input.sessionID, "lz-inspect-trajectory", async (actor) => {
+          const report = await readTrajectoryWindow(
+            repository.path,
+            repository.projectDirectory,
+            actor.id,
+            InspectTrajectoryInput.parse({ taskID: input.taskID, cursor: input.cursor, limit: 40 }),
+          )
+          const { events, totalEvents, nextCursor } = report.trajectory
+          return NativeTrajectoryOutput.parse({
+            rows: events.map((event) => ({
+              id: event.ref,
+              at: event.at ?? null,
+              kind: event.kind,
+              event: event.event ?? null,
+              tool: event.tool ?? null,
+              status: event.status ?? event.to_state ?? null,
+              sessionID: event.session_id ?? null,
+            })),
+            total: totalEvents,
+            next: nextCursor,
+          })
+        }),
       // This explicit operator method inherits the native server-client authentication boundary.
       // Session callers still use start below, with their unchanged native permission assertion.
       startOperator: (input) =>

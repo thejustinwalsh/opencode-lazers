@@ -5,14 +5,19 @@ const ui = require("@opencode/ui")
 const controls = require("./tasks-controls")
 const renderTasksList = require("./tasks-list")
 const { renderTaskDetail } = require("./task-detail")
+const { registerTaskTrajectory } = require("./task-trajectory")
 
 /** @param {WindowContext} ctx */
 function registerTasks(ctx) {
-  const { Layout, Server, Sessions, System, Tabs } = ctx.services
+  const { I18n, Layout, Menu, Server, Sessions, System, Tabs } = ctx.services
   const changed = ctx.CreateSignal()
   const search = ctx.CreateEditor()
   let scopeMode = "session"
-  let stateFilter = "open"
+  /** @type {string[]} */
+  let selectedStates = ["open"]
+  let selectedStateLabel = "Open"
+  /** @type {Record<string, number>} */
+  let stateCounts = {}
   let inspectorOpen = false
   let inspectorRatio = 0.55
   const expandedSections = new Set()
@@ -52,6 +57,8 @@ function registerTasks(ctx) {
     return result.json.output
   }
 
+  const openTrajectory = registerTaskTrajectory(ctx, rpc)
+
   function invalidate() {
     invalidated = true
     if (queued || pending || loading || !target) return
@@ -78,7 +85,7 @@ function registerTasks(ctx) {
         rpc(scope, "nativeList", {
           sessionID: scope.id,
           limit: more ? 25 : Math.max(25, Math.min(items.length, 100)),
-          state: stateFilter,
+          states: selectedStates,
           scope: scopeMode,
           search: search.Text().trim().slice(0, 200),
           ...(more ? { after: next } : {}),
@@ -91,7 +98,25 @@ function registerTasks(ctx) {
         projectDirectory = result.projectDirectory
         items = more ? items.concat(result.items) : result.items
         next = result.next
-        if (!more) count = result.count
+        if (!more) {
+          count = result.count
+          stateCounts = result.stateCounts ?? {}
+          selectedStateLabel = result.stateLabel ?? selectedStateLabel
+        }
+        if (!id && !more && items[0]) {
+          const first = items[0].taskID
+          selectedID = first
+          try {
+            const initialDetail = await rpc(scope, "nativeDetail", {
+              sessionID: scope.id,
+              taskID: first,
+            })
+            if (version === request && !task.signal.aborted) detail = initialDetail
+          } catch (error) {
+            if (version === request && !task.signal.aborted)
+              detailError = error instanceof Error ? error.message : String(error)
+          }
+        }
       } else {
         listError = String(
           listResult.reason instanceof Error ? listResult.reason.message : listResult.reason,
@@ -120,6 +145,7 @@ function registerTasks(ctx) {
     detail = undefined
     items = []
     count = undefined
+    stateCounts = {}
     next = undefined
     listError = ""
     detailError = ""
@@ -155,6 +181,36 @@ function registerTasks(ctx) {
     refresh: () => !loading && read(),
   }
   const detailActions = {
+    /** @param {number} at */
+    clock: (at) => I18n.Date(at, "time"),
+    async moreActions() {
+      const scope = target
+      const item = detail
+      if (!scope || item?.status !== "found") return
+      const picked = await Menu.OpenAsync({
+        anchorKey: "task-more-actions",
+        label: "More task actions",
+        items: [
+          { id: "copy", title: "Copy task reference" },
+          { id: "architect", title: "Open Architect session" },
+          ...(item.execution?.handoff?.binding.sessionID
+            ? [{ id: "worker", title: "Open worker session" }]
+            : []),
+        ],
+      })
+      if (scope !== target || item.task.id !== selectedID) return
+      if (picked === "copy") System.CopyText(item.reference)
+      const sessionId =
+        picked === "architect"
+          ? (item.architectSessionID ?? item.task.provenance.sessionID)
+          : picked === "worker"
+            ? item.execution?.handoff?.binding.sessionID
+            : null
+      if (sessionId) Tabs.Open({ server: scope.server, sessionId })
+    },
+    openTrajectory() {
+      if (target && detail?.status === "found") return openTrajectory(target, detail)
+    },
     /** @param {string} section */
     toggleSection(section) {
       if (expandedSections.has(section)) expandedSections.delete(section)
@@ -219,64 +275,113 @@ function registerTasks(ctx) {
   })
   search.Changed.Connect(() => invalidate())
 
-  function toolbar() {
-    return ui.col({ key: "tasks-toolbar", w: "full", gap: 5, px: 8, py: 5 }, [
-      ui.row({ w: "full", minW: 0, align: "center", gap: 6, wrap: true }, [
-        ui.text("Tasks", { size: 14, weight: "semibold" }),
-        count === undefined ? null : ui.text(String(count), { size: 12, color: "text-weak" }),
-        ui.col({ grow: 1, minW: 0 }),
-        ui.select({
-          key: "task-scope",
-          label: "Task scope",
-          value: scopeMode,
-          options: controls.scopes,
-          onChange: (event) => {
-            if (event.value !== "project" && event.value !== "session") return
-            scopeMode = event.value
-            selectedID = undefined
-            detail = undefined
-            return read()
-          },
-        }),
-        ui.select({
-          key: "task-state-filter",
-          label: "Task status",
-          value: stateFilter,
-          options: controls.states,
-          onChange: (event) => {
-            if (
-              typeof event.value !== "string" ||
-              !controls.states.some((option) => option.value === event.value)
-            )
-              return
-            stateFilter = event.value
-            return read()
-          },
-        }),
-        ui.button({
-          key: "task-search-toggle",
-          text: searchOpen ? "Close search" : "Search",
-          variant: "ghost",
-          size: "small",
-          onPress: () => {
-            searchOpen = !searchOpen
-            if (!searchOpen) search.SetText("")
-            changed.Fire()
-          },
-        }),
-      ]),
-      searchOpen
-        ? ui.field({
-            key: "find-tasks",
-            label: "Find tasks",
+  /** @param {number} width */
+  function toolbar(width) {
+    return ui.col(
+      { key: "tasks-toolbar", w: "full", gap: 8, px: width >= 480 ? 20 : 16, pt: 12, pb: 8 },
+      [
+        ui.row({ w: "full", minW: 0, align: "center", gap: 6, wrap: true }, [
+          ui.text("Tasks", { size: controls.metrics.heading, weight: "semibold" }),
+          count === undefined ? null : ui.text(String(count), { size: 12, color: "text-weak" }),
+          ui.col({ grow: 1, minW: 0 }),
+          ui.button({
+            key: "task-scope",
+            text: scopeMode === "session" ? "Session" : "Project",
+            icon: "chevron-down",
+            menuTrigger: true,
+            size: "small",
+            variant: "ghost",
+            onPress: async () => {
+              const current = target
+              const picked = await Menu.OpenAsync({
+                anchorKey: "task-scope",
+                label: "Task scope",
+                align: "end",
+                items: controls.scopes.map(({ value, label }) => ({
+                  id: value,
+                  title: label,
+                  checked: value === scopeMode,
+                })),
+              })
+              if (
+                current !== target ||
+                (picked !== "session" && picked !== "project") ||
+                picked === scopeMode
+              )
+                return
+              scopeMode = picked
+              selectedID = undefined
+              detail = undefined
+              return read()
+            },
+          }),
+          ui.button({
+            key: "task-state-filter",
+            label: "Task status",
+            text: selectedStateLabel,
+            icon: "chevron-down",
+            menuTrigger: true,
+            size: "small",
+            variant: "ghost",
+            onPress: async () => {
+              const current = target
+              const picked = await Menu.OpenAsync({
+                anchorKey: "task-state-filter",
+                label: "Task status",
+                align: "end",
+                minWidth: 176,
+                items: controls.groups.flatMap((group, index) => [
+                  ...(index ? [/** @type {const} */ ({ kind: "separator" })] : []),
+                  ...group.map((value) => ({
+                    id: value,
+                    title: controls.states.find((option) => option.value === value)?.label ?? value,
+                    detail:
+                      stateCounts[value] === undefined ? undefined : String(stateCounts[value]),
+                    checked:
+                      value === "all"
+                        ? selectedStates.length === 0
+                        : selectedStates.includes(value),
+                  })),
+                ]),
+              })
+              if (!picked || current !== target) return
+              selectedStates =
+                picked === "all"
+                  ? []
+                  : selectedStates.includes(picked)
+                    ? selectedStates.filter((state) => state !== picked)
+                    : [...selectedStates, picked]
+              return read()
+            },
+          }),
+          ui.iconButton({
+            key: "task-search-toggle",
+            label: searchOpen ? "Close search" : "Search tasks",
+            help: searchOpen ? "Close search" : "Search tasks",
             icon: "magnifying-glass",
-            w: "full",
-            editor: search,
-            placeholder: controls.search,
-            clearable: true,
-          })
-        : null,
-    ])
+            pressed: searchOpen,
+            variant: "ghost",
+            size: "small",
+            onPress: () => {
+              searchOpen = !searchOpen
+              if (!searchOpen) search.SetText("")
+              changed.Fire()
+            },
+          }),
+        ]),
+        searchOpen
+          ? ui.field({
+              key: "find-tasks",
+              label: "Find tasks",
+              icon: "magnifying-glass",
+              w: "full",
+              editor: search,
+              placeholder: controls.search,
+              clearable: true,
+            })
+          : null,
+      ],
+    )
   }
 
   ctx.AddPanel({
@@ -294,7 +399,7 @@ function registerTasks(ctx) {
       if (props.active && target?.id !== props.sessionId) task.defer(() => activate(props))
       return view.Memo(
         "lazers-tasks:" + props.sessionId,
-        String(changed.Version()) + ":" + props.height,
+        String(changed.Version()) + ":" + props.height + ":" + props.width,
         () => {
           const list = renderTasksList(
             ui,
@@ -309,12 +414,13 @@ function registerTasks(ctx) {
               pending,
               open: inspectorOpen,
               expandedSections,
+              width: props.width,
             },
             detailActions,
           )
           const contentHeight = Math.max(150, props.height - (searchOpen ? 90 : 46))
           return ui.col({ key: "tasks", w: "full", h: "full", minH: 0, minW: 0 }, [
-            toolbar(),
+            toolbar(props.width),
             inspectorOpen
               ? ui.splitPane(
                   {
@@ -323,12 +429,15 @@ function registerTasks(ctx) {
                     w: "full",
                     grow: 1,
                     minH: 0,
-                    size: contentHeight * inspectorRatio,
+                    size: Math.max(
+                      70,
+                      contentHeight * inspectorRatio - controls.metrics.inspectorBar,
+                    ),
                     minSize: 70,
                     maxSize: Math.max(70, contentHeight - 100),
                     onResize: (event) => {
                       if (typeof event.size !== "number") return
-                      inspectorRatio = event.size / contentHeight
+                      inspectorRatio = (event.size + controls.metrics.inspectorBar) / contentHeight
                       changed.Fire()
                     },
                   },

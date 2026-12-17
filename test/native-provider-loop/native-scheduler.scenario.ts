@@ -285,7 +285,25 @@ fi`,
         output: {
           status: "found",
           nativeProgress: 1,
+          nativeLane: {
+            count: expect.any(Number),
+            segments: expect.arrayContaining([expect.objectContaining({ kind: "active" })]),
+          },
           execution: { state: "running", handoff: { binding: { sessionID: worker } } },
+        },
+      })
+      const trajectoryURL = new URL(detailURL)
+      trajectoryURL.pathname = "/api/rpc/lazers.tasks/nativeTrajectory"
+      const trajectoryResponse = await fetch(trajectoryURL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { sessionID: owner.id, taskID } }),
+      })
+      expect(trajectoryResponse.status).toBe(200)
+      expect(await trajectoryResponse.json()).toMatchObject({
+        output: {
+          total: expect.any(Number),
+          rows: expect.arrayContaining([expect.objectContaining({ kind: "transition" })]),
         },
       })
       await lifecycle.restart()

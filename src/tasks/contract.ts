@@ -116,10 +116,12 @@ export const NativeTaskListInput = z.strictObject({
   includeCompleted: z.boolean().default(false),
   scope: z.enum(["session", "project"]).default("project"),
   state: TaskStateFilter.optional(),
+  states: QueryFields.states,
   search: QueryFields.search,
 })
 export type NativeTaskListInput = z.infer<typeof NativeTaskListInput>
 export const NativeTaskListOutput = z.strictObject({
+  stateLabel: z.string().optional(),
   projectDirectory: z.string(),
   items: z.array(TaskSummary).max(100),
   next: z.string().nullable(),
@@ -205,6 +207,37 @@ export const GetOutput = z.discriminatedUnion("status", [
     disposition: TaskDispositionRecord.optional(),
     /** Native Rune controls derived from this task's current lifecycle; commands remain explicit RPCs. */
     nativeProgress: z.int().min(0).max(4).optional(),
+    nativeProgressTone: z
+      .enum(["neutral", "interactive", "warning", "critical", "success"])
+      .optional(),
+    nativeCriteria: z.array(z.string()).optional(),
+    nativeStats: z
+      .array(z.strictObject({ label: z.string(), value: z.string().optional() }))
+      .optional(),
+    nativeLane: z
+      .strictObject({
+        originAt: z.number(),
+        count: z.number(),
+        segments: z.array(
+          z.discriminatedUnion("kind", [
+            z.strictObject({
+              kind: z.literal("active"),
+              width: z.number(),
+              marks: z.array(
+                z.strictObject({
+                  left: z.number(),
+                  failed: z.boolean(),
+                  count: z.number(),
+                  fromMs: z.number(),
+                  toMs: z.number(),
+                }),
+              ),
+            }),
+            z.strictObject({ kind: z.literal("idle"), width: z.number(), label: z.string() }),
+          ]),
+        ),
+      })
+      .optional(),
     availableActions: z.array(z.literal("start")).max(1).optional(),
     /** Raw node lifecycle, if planned, distinct from plan-level blocked presentation. */
     recordedState: TaskState.nullable().optional(),
@@ -266,11 +299,34 @@ export const Changed = z.strictObject({
   version: z.int().nonnegative(),
 })
 
+export const NativeTrajectoryInput = z.strictObject({
+  sessionID: z.string().min(1).max(200),
+  taskID: z.uuid(),
+  cursor: z.string().min(1).max(2048).optional(),
+})
+export const NativeTrajectoryOutput = z.strictObject({
+  rows: z.array(
+    z.strictObject({
+      id: z.string(),
+      at: z.number().nullable(),
+      kind: z.string(),
+      event: z.string().nullable(),
+      status: z.string().nullable(),
+      tool: z.string().nullable(),
+      sessionID: z.string().nullable(),
+    }),
+  ),
+  total: z.int().nonnegative(),
+  next: z.string().nullable(),
+})
+export type NativeTrajectoryPage = z.infer<typeof NativeTrajectoryOutput>
+
 export const Tasks = Rpc.define({
   id: "lazers.tasks",
   methods: {
     nativeList: { input: NativeTaskListInput, output: NativeTaskListOutput },
     nativeDetail: { input: NativeTaskGetInput, output: GetOutput },
+    nativeTrajectory: { input: NativeTrajectoryInput, output: NativeTrajectoryOutput },
     startOperator: { input: OperatorStartInput, output: OperatorStartOutput },
     start: { input: StartInput, output: StartOutput },
   },

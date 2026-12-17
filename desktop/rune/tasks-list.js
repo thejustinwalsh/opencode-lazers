@@ -1,5 +1,7 @@
 // @ts-check
 
+const { metrics } = require("./tasks-controls")
+
 /**
  * Render the task browser without owning its data or transport.
  *
@@ -64,7 +66,7 @@ function renderTasksList(view, state, actions) {
           focusGroup: true,
           w: "full",
           minH: 0,
-          gap: 2,
+          gap: 0,
         },
         items.map((item) =>
           taskOption(view, item, taskIDOf(item) === selectedID, () => select(taskIDOf(item))),
@@ -97,7 +99,7 @@ function renderTasksList(view, state, actions) {
       minW: 0,
       scrollY: true,
       px: 8,
-      py: 4,
+      pb: 8,
     },
     children,
   )
@@ -114,39 +116,58 @@ function taskOption(view, item, selected, onPress) {
   const status = statusView(item.status ?? item.state)
   const reference = item.reference ? String(item.reference) : ""
   const title = String(item.title || item.objective || "Untitled task")
-  const reason =
-    item.reason && (status.tone === "status-danger" || status.tone === "status-warning")
-      ? String(item.reason)
-      : ""
+  const letter =
+    item.status === "cancelled"
+      ? "minus"
+      : item.status === "accepted" || item.status === "incorporated"
+        ? "check"
+        : item.status === "failed" || item.status === "exhausted"
+          ? "close"
+          : null
   return view.option(
     {
       key: "task:" + taskID,
-      label: (reference ? reference + " · " : "") + title,
+      label: [reference, title, status.label].filter(Boolean).join(", "),
+      help: item.reason || status.label,
       selected,
       onPress,
       direction: "row",
       w: "full",
-      px: 10,
-      py: 5,
-      gap: 10,
+      h: metrics.rowHeight,
+      pl: 24,
+      pr: 8,
+      gap: metrics.rowGap,
       radius: 6,
-      align: "start",
+      align: "center",
+      fill: selected ? "surface-selected" : undefined,
       hover: "surface-hover",
       hoverTransition: "instant",
     },
     [
-      view.col({ key: "task-copy", grow: 1, shrink: true, minW: 0, gap: 3 }, [
-        view.row({ w: "full", gap: 6, align: "center" }, [
-          reference
-            ? view.text(reference, { size: 11, mono: true, color: "text-weak", shrink: true })
-            : null,
-          view.text(title, { size: 13, weight: "semibold", grow: 1, shrink: true, wrap: true }),
-        ]),
-        reason
-          ? view.text(reason, { size: 11, color: "text-weak", wrap: true, shrink: true })
-          : null,
-      ]),
-      view.text(status.label, { size: 11, weight: "semibold", color: status.tone, shrink: true }),
+      reference
+        ? view.text(reference, {
+            size: metrics.reference,
+            mono: true,
+            tabular: true,
+            color: "text-weak",
+            w: 43,
+            noWrap: true,
+          })
+        : null,
+      view.text(title, {
+        size: metrics.body,
+        color:
+          item.status === "cancelled" || item.status === "incorporated"
+            ? "text-base"
+            : "text-strong",
+        grow: 1,
+        shrink: true,
+        noWrap: true,
+      }),
+      view.col(
+        { w: 14, h: 14, radius: 7, outline: status.tone, outlineWidth: 1.25, center: true },
+        [letter ? view.icon(letter, { size: 9, color: status.tone }) : null],
+      ),
     ],
   )
 }
@@ -186,7 +207,7 @@ function statusView(value) {
       ? "status-success"
       : normalized === "failed" || normalized === "exhausted"
         ? "status-danger"
-        : normalized === "blocked" || normalized === "cancelled" || normalized === "canceled"
+        : normalized === "blocked"
           ? "status-warning"
           : normalized === "running" || normalized === "verifying" || normalized === "ready"
             ? "text-interactive"

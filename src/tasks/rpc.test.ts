@@ -597,6 +597,14 @@ test("Native Tasks reads are bounded, project-scoped, and use the existing read 
         methods.nativeList!({ sessionID: "ses-native", search: "plugin restarts" }),
       ),
     ).resolves.toMatchObject({ items: [{ taskID: task.id }] })
+    await expect(
+      Effect.runPromise(
+        methods.nativeList!({ sessionID: "ses-native", states: ["accepted", "open"] }),
+      ),
+    ).resolves.toMatchObject({ stateLabel: "Mix", items: [{ taskID: task.id }] })
+    await expect(
+      Effect.runPromise(methods.nativeList!({ sessionID: "ses-native", states: [] })),
+    ).resolves.toMatchObject({ stateLabel: "All", items: [{ taskID: task.id }] })
     expect(() => methods.nativeList!({ sessionID: "ses-native", limit: 101 })).toThrow()
     const detail = await Effect.runPromise(
       methods.nativeDetail!({ sessionID: "ses-native", taskID: task.id }),
@@ -607,7 +615,7 @@ test("Native Tasks reads are bounded, project-scoped, and use the existing read 
       availableActions: ["start"],
       nativeProgress: 0,
     })
-    expect(actions).toEqual([...Array(4).fill("lz-query-tasks"), "lz-get-task"])
+    expect(actions).toEqual([...Array(6).fill("lz-query-tasks"), "lz-get-task"])
     // A newly opened Desktop session can browse before a model is selected.
     const fresh = await Effect.runPromise(
       methods.nativeDetail!({ sessionID: "ses-new", taskID: task.id }),
@@ -622,7 +630,7 @@ test("Native Tasks reads are bounded, project-scoped, and use the existing read 
     await expect(
       Effect.runPromise(methods.nativeDetail!({ sessionID: "not-this-project", taskID: task.id })),
     ).rejects.toThrow("Task reads require a live session in this project")
-    expect(actions).toEqual([...Array(4).fill("lz-query-tasks"), "lz-get-task", "lz-query-tasks"])
+    expect(actions).toEqual([...Array(6).fill("lz-query-tasks"), "lz-get-task", "lz-query-tasks"])
   } finally {
     repository.close()
     rmSync(directory, { recursive: true, force: true })

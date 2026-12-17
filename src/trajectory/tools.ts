@@ -31,7 +31,7 @@ type ToolContext = Pick<Plugin.Context, "permission" | "tool">
  * `assistant-step` row in the paged events. `effortState` says why `effort` is null when it is:
  * `computing` (queued, not written within the read's short wait) or `not-computed`.
  */
-async function readTrajectoryWindow(
+export async function readTrajectoryWindow(
   path: string,
   projectDirectory: string,
   sessionID: string,
