@@ -206,6 +206,8 @@ export const GetOutput = z.discriminatedUnion("status", [
     reference: TaskReferenceSchema,
     disposition: TaskDispositionRecord.optional(),
     /** Native Rune controls derived from this task's current lifecycle; commands remain explicit RPCs. */
+    nativeHeading: z.string().optional(),
+    nativeMeta: z.string().optional(),
     nativeProgress: z.int().min(0).max(4).optional(),
     nativeProgressTone: z
       .enum(["neutral", "interactive", "warning", "critical", "success"])

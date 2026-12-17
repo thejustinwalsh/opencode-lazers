@@ -3,13 +3,30 @@
 
 const ui = require("@opencode/ui")
 const controls = require("./tasks-controls")
-const renderTasksList = require("./tasks-list")
-const { renderTaskDetail } = require("./task-detail")
+const { renderTasksList } = require("./tasks-list")
+const { renderTaskDetail, textControl } = require("./task-detail")
 const { registerTaskTrajectory } = require("./task-trajectory")
+
+/** Blend the same host hues as the Solid tool-call track. @param {string} interactive @param {string} critical */
+function mixTrackInk(interactive, critical) {
+  if (!/^#[0-9a-f]{8}$/i.test(interactive) || !/^#[0-9a-f]{8}$/i.test(critical))
+    return "text-interactive"
+  const color = [1, 3, 5]
+    .map((offset) =>
+      Math.round(
+        Number.parseInt(interactive.slice(offset, offset + 2), 16) * 0.58 +
+          Number.parseInt(critical.slice(offset, offset + 2), 16) * 0.42,
+      )
+        .toString(16)
+        .padStart(2, "0"),
+    )
+    .join("")
+  return /** @type {import("@opencode/ui").Color} */ ("#" + color)
+}
 
 /** @param {WindowContext} ctx */
 function registerTasks(ctx) {
-  const { I18n, Layout, Menu, Server, Sessions, System, Tabs } = ctx.services
+  const { I18n, Layout, Menu, Server, Sessions, System, Tabs, Theme } = ctx.services
   const changed = ctx.CreateSignal()
   const search = ctx.CreateEditor()
   let scopeMode = "session"
@@ -183,6 +200,8 @@ function registerTasks(ctx) {
   const detailActions = {
     /** @param {number} at */
     clock: (at) => I18n.Date(at, "time"),
+    /** @param {number} at */
+    eventDate: (at) => I18n.Date(at, "monthDayTime"),
     async moreActions() {
       const scope = target
       const item = detail
@@ -273,7 +292,14 @@ function registerTasks(ctx) {
       changed.Fire()
     }
   })
+  Theme.Changed.Connect(() => changed.Fire())
   search.Changed.Connect(() => invalidate())
+  search.KeyPressed.Connect((key) => {
+    if (key !== "Escape" || !searchOpen) return
+    searchOpen = false
+    search.SetText("")
+    changed.Fire()
+  })
 
   /** @param {number} width */
   function toolbar(width) {
@@ -284,13 +310,13 @@ function registerTasks(ctx) {
           ui.text("Tasks", { size: controls.metrics.heading, weight: "semibold" }),
           count === undefined ? null : ui.text(String(count), { size: 12, color: "text-weak" }),
           ui.col({ grow: 1, minW: 0 }),
-          ui.button({
+          textControl({
             key: "task-scope",
             text: scopeMode === "session" ? "Session" : "Project",
-            icon: "chevron-down",
+            endIcon: "chevron-down",
             menuTrigger: true,
-            size: "small",
-            variant: "ghost",
+            size: controls.metrics.body,
+            px: 6,
             onPress: async () => {
               const current = target
               const picked = await Menu.OpenAsync({
@@ -315,14 +341,14 @@ function registerTasks(ctx) {
               return read()
             },
           }),
-          ui.button({
+          textControl({
             key: "task-state-filter",
             label: "Task status",
             text: selectedStateLabel,
-            icon: "chevron-down",
+            endIcon: "chevron-down",
             menuTrigger: true,
-            size: "small",
-            variant: "ghost",
+            size: controls.metrics.body,
+            px: 6,
             onPress: async () => {
               const current = target
               const picked = await Menu.OpenAsync({
@@ -364,7 +390,8 @@ function registerTasks(ctx) {
             size: "small",
             onPress: () => {
               searchOpen = !searchOpen
-              if (!searchOpen) search.SetText("")
+              if (searchOpen) task.defer(() => search.Focus())
+              else search.SetText("")
               changed.Fire()
             },
           }),
@@ -378,6 +405,7 @@ function registerTasks(ctx) {
               editor: search,
               placeholder: controls.search,
               clearable: true,
+              keys: ["Escape"],
             })
           : null,
       ],
@@ -415,11 +443,15 @@ function registerTasks(ctx) {
               open: inspectorOpen,
               expandedSections,
               width: props.width,
+              activityInk: mixTrackInk(
+                Theme.Resolve("text-interactive"),
+                Theme.Resolve("status-danger"),
+              ),
             },
             detailActions,
           )
           const contentHeight = Math.max(150, props.height - (searchOpen ? 90 : 46))
-          return ui.col({ key: "tasks", w: "full", h: "full", minH: 0, minW: 0 }, [
+          return ui.col({ key: "tasks", w: "full", h: "full", minH: 0, minW: 0, fill: "bg-base" }, [
             toolbar(props.width),
             inspectorOpen
               ? ui.splitPane(

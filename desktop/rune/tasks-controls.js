@@ -63,6 +63,11 @@ module.exports = {
     ["all"],
   ],
   metrics: {
+    idleWidth: 20,
+    meta: 12,
+    disclosureHeight: 28,
+    disclosureText: 12.5,
+    inspectorIcon: 16,
     inspectorBar: 32,
     heading: 13,
     title: 14.5,

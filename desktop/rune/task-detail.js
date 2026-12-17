@@ -2,10 +2,11 @@
 
 const ui = require("@opencode/ui")
 const controls = require("./tasks-controls")
+const { statusGlyph } = require("./tasks-list")
 
 /** @typedef {import("../../src/tasks/contract").TaskDetail} TaskDetail */
 /** @typedef {Extract<TaskDetail, {status: "found"}>} FoundTask */
-/** @typedef {{toggleInspector: () => void, toggleSection: (section: string) => void, openSession: (id: string) => void, clock: (at: number) => string, openTrajectory: () => void, moreActions: () => void, openPullRequest: (url: string) => void, start: () => void}} Actions */
+/** @typedef {{toggleInspector: () => void, toggleSection: (section: string) => void, openSession: (id: string) => void, clock: (at: number) => string, eventDate: (at: number) => string, openTrajectory: () => void, moreActions: () => void, openPullRequest: (url: string) => void, start: () => void}} Actions */
 
 const label = Object.freeze(/** @type {const} */ ({ size: 12, color: "text-weak", wrap: true }))
 const body = Object.freeze(/** @type {const} */ ({ size: 13, wrap: true, shrink: true }))
@@ -18,6 +19,40 @@ const row = Object.freeze(
 const detailGroup = Object.freeze(
   /** @type {const} */ ({ w: "full", minW: 0, gap: controls.metrics.sectionGap }),
 )
+
+/** @param {{key: string, text: string, label?: string, startIcon?: string, endIcon?: string, menuTrigger?: boolean, grow?: number, h?: number, px?: number, size?: number, color?: import("@opencode/ui").Color, onPress: () => void}} props */
+function textControl(props) {
+  return ui.row(
+    {
+      key: props.key,
+      role: "button",
+      label: props.label ?? props.text,
+      focusable: true,
+      cursor: "pointer",
+      h: props.h ?? 26,
+      px: props.px ?? 0,
+      gap: 5,
+      align: "center",
+      grow: props.grow,
+      minW: 0,
+      onPress: props.onPress,
+      menuTrigger: props.menuTrigger,
+      hover: "surface-hover",
+      radius: 4,
+    },
+    [
+      props.startIcon ? ui.icon(props.startIcon, { size: 10, color: "icon-weak" }) : null,
+      ui.text(props.text, {
+        size: props.size ?? 12,
+        color: props.color ?? "text-weak",
+        shrink: true,
+        grow: props.grow,
+        noWrap: true,
+      }),
+      props.endIcon ? ui.icon(props.endIcon, { size: 10, color: "icon-weak" }) : null,
+    ],
+  )
+}
 
 /** @param {string} value */
 function humanize(value) {
@@ -112,7 +147,7 @@ function checks(detail) {
             color: tone(run?.outcome ?? ""),
           }),
         ]),
-        ui.text(check.command, { ...label, mono: true, shrink: true }),
+        ui.code({ content: check.command, language: "bash", w: "full", wrap: true, maxLines: 5 }),
       ])
     }),
     ...evidence
@@ -154,22 +189,31 @@ function attempts(detail) {
   )
 }
 
-/** @param {NonNullable<FoundTask["nativeLane"]>} lane @param {number} width @param {Actions} actions */
-function activityLane(lane, width, actions) {
-  const trackWidth = Math.max(80, width - 32)
+/** @param {NonNullable<FoundTask["nativeLane"]>} lane @param {number} width @param {import("@opencode/ui").Color} ink @param {Actions} actions */
+function activityLane(lane, width, ink, actions) {
+  const trackWidth = Math.max(0, width - 32)
+  const idleWidth = controls.metrics.idleWidth
+  const activeWidth = Math.max(
+    0,
+    trackWidth - lane.segments.filter((segment) => segment.kind === "idle").length * idleWidth,
+  )
+  const activeWeight =
+    lane.segments.reduce(
+      (sum, segment) => sum + (segment.kind === "active" ? segment.width : 0),
+      0,
+    ) || 1
   return ui.col({ key: "task-activity", w: "full", minW: 0, gap: 5 }, [
-    ui.row(row, [
+    ui.row({ ...row, h: 18 }, [
       ui.text("Activity", {
         ...label,
         size: controls.metrics.sectionLabel,
         weight: "regular",
         grow: 1,
       }),
-      ui.button({
+      textControl({
         text: "Open in Trajectory",
         key: "activity-trajectory",
-        variant: "ghost",
-        size: "small",
+        h: 18,
         onPress: actions.openTrajectory,
       }),
     ]),
@@ -184,20 +228,26 @@ function activityLane(lane, width, actions) {
         align: "center",
       },
       lane.segments.map((segment, index) => {
-        const part = (segment.width * trackWidth) / 100
         if (segment.kind === "idle")
-          return ui.col(
-            {
-              key: "idle:" + index,
-              w: part,
-              h: 22,
-              center: true,
-              radius: 3,
-              fill: "surface-1",
-              help: segment.label,
-            },
-            [ui.text(segment.label, { ...label, size: 9, noWrap: true })],
-          )
+          return ui.col({
+            key: "idle:" + index,
+            w: idleWidth,
+            h: "full",
+            label: segment.label,
+            help: segment.label,
+            focusable: true,
+            angle: 135,
+            gradient: [
+              "surface-1",
+              "border-base",
+              "surface-1",
+              "border-base",
+              "surface-1",
+              "border-base",
+              "surface-1",
+            ],
+          })
+        const part = (segment.width * activeWidth) / activeWeight
         return ui.col({ key: "active:" + index, w: part, h: 22 }, [
           ...segment.marks.map((mark, i) => {
             const start = actions.clock(lane.originAt + mark.fromMs)
@@ -223,7 +273,7 @@ function activityLane(lane, width, actions) {
                   w: controls.metrics.tickWidth,
                   h: mark.failed ? 16 : controls.metrics.tickHeight,
                   radius: 1,
-                  fill: mark.failed ? "status-danger" : "text-interactive",
+                  fill: mark.failed ? "status-danger" : ink,
                 }),
               ],
             )
@@ -234,7 +284,7 @@ function activityLane(lane, width, actions) {
   ])
 }
 
-/** @param {{detail?: TaskDetail, loading: boolean, error: string, pending: boolean, open: boolean, expandedSections: Set<string>, width: number}} state @param {Actions} actions */
+/** @param {{detail?: TaskDetail, loading: boolean, error: string, pending: boolean, open: boolean, expandedSections: Set<string>, width: number, activityInk: import("@opencode/ui").Color}} state @param {Actions} actions */
 function renderTaskDetail(state, actions) {
   const detail = state.detail
   const task = detail?.status === "found" ? detail : null
@@ -268,23 +318,114 @@ function renderTaskDetail(state, actions) {
       : [],
     Checks: task && proposal?.verification.length ? [checks(task)] : [],
     Guidance: proposal
-      ? [...proposal.constraints, ...proposal.exclusions, ...proposal.assumptions].map((line) =>
-          ui.text(line, body),
-        )
+      ? [
+          ...(task?.nativeHeading && proposal.objective.trim() !== task.nativeHeading
+            ? [section("objective", "Objective", [ui.text(proposal.objective, body)])]
+            : []),
+          ...(proposal.guidance
+            ? [section("advice", "Advice", [ui.text(proposal.guidance, body)])]
+            : []),
+          ...Object.entries({
+            Constraints: proposal.constraints,
+            Assumptions: proposal.assumptions,
+            Context: proposal.context.map((entry) => entry.reference),
+          })
+            .filter(([, entries]) => entries.length)
+            .map(([key, entries]) =>
+              section(
+                key,
+                key,
+                entries.map((entry) => ui.text(entry, body)),
+              ),
+            ),
+          ui.text(
+            [
+              "Risk " + proposal.requirements.risk,
+              ...proposal.requirements.capabilities,
+              ...proposal.requirements.skills,
+            ].join(" · "),
+            label,
+          ),
+        ]
       : [],
     History: task
       ? [
-          ...(task.activity?.slice(0, 25).map((event) => ui.text(humanize(event.event), label)) ??
-            []),
+          ...((task.activity?.length ?? 0) > 25
+            ? [ui.text("Showing the latest 25 of " + task.activity?.length, label)]
+            : []),
+          ...(task.activity?.slice(-25).map((event) => {
+            const key = "history:" + event.id
+            const expanded = state.expandedSections.has(key)
+            return ui.col({ key, w: "full", minW: 0, gap: 4 }, [
+              ui.row({ w: "full", minW: 0, gap: 8, align: "center" }, [
+                textControl({
+                  key: key + ":toggle",
+                  text: humanize(event.event.toLowerCase()),
+                  grow: 1,
+                  startIcon: expanded ? "chevron-down" : "chevron-right",
+                  onPress: () => actions.toggleSection(key),
+                }),
+                ui.text(actions.eventDate(event.createdAt), label),
+              ]),
+              expanded
+                ? ui.code({
+                    content: event.payload,
+                    language: "json",
+                    w: "full",
+                    wrap: true,
+                    maxLines: 8,
+                  })
+                : null,
+            ])
+          }) ?? []),
           attempts(task),
         ]
       : [],
     Identifiers: task
       ? [
-          ui.text(task.task.id, { ...label, mono: true }),
-          task.execution ? ui.text(task.execution.planID, { ...label, mono: true }) : null,
+          ...Object.entries({
+            Task: task.task.id,
+            Plan: task.execution?.planID,
+            Attempt: task.attempts?.at(-1)?.id,
+            "Worker session": task.execution?.handoff?.binding.sessionID,
+            Session: task.task.provenance.sessionID,
+            Artifact: task.attempts?.at(-1)?.artifact,
+            Repository: task.task.provenance.projectDirectory,
+            Workspace:
+              task.task.provenance.workspaceDirectory === task.task.provenance.projectDirectory
+                ? undefined
+                : task.task.provenance.workspaceDirectory,
+            Created: actions.eventDate(Date.parse(task.task.createdAt)),
+          }).flatMap(([key, value]) =>
+            value
+              ? [
+                  ui.row({ ...row, key, align: "start" }, [
+                    ui.text(key, { ...label, w: 94 }),
+                    ui.text(value, { ...body, mono: true, grow: 1 }),
+                  ]),
+                ]
+              : [],
+          ),
           sessions(task, actions),
           acceptedResult?.summary ? ui.text(acceptedResult.summary, body) : null,
+          textControl({
+            key: "toggle:Specification",
+            text: "Specification",
+            size: controls.metrics.disclosureText,
+            startIcon: state.expandedSections.has("Specification")
+              ? "chevron-down"
+              : "chevron-right",
+            onPress: () => actions.toggleSection("Specification"),
+          }),
+          state.expandedSections.has("Specification")
+            ? ui.code({
+                key: "task-specification",
+                content: JSON.stringify(task.task, null, 2),
+                language: "json",
+                w: "full",
+                maxLines: 16,
+              })
+            : null,
         ]
       : [],
   }
@@ -319,14 +460,27 @@ function renderTaskDetail(state, actions) {
             onPress: actions.toggleInspector,
           }),
           task ? ui.text(task.reference, { ...label, mono: true }) : null,
-          task ? ui.text(status, { ...label, color: tone(workflow) }) : null,
-          ui.text(task?.task.proposal.objective ?? "Select a task", {
-            ...label,
-            grow: 1,
-            shrink: true,
-            noWrap: true,
-            color: "text-base",
-          }),
+          task
+            ? ui.col({ w: controls.metrics.inspectorIcon + 6, center: true }, [
+                statusGlyph(ui, workflow),
+              ])
+            : null,
+          task
+            ? ui.text(status, {
+                ...label,
+                color: workflow === "cancelled" ? "text-weak" : tone(workflow),
+              })
+            : null,
+          ui.text(
+            task ? "· " + (task.nativeHeading ?? task.task.proposal.objective) : "No task selected",
+            {
+              ...label,
+              grow: 1,
+              shrink: true,
+              noWrap: true,
+              color: "text-base",
+            },
+          ),
           task?.availableActions?.includes("start")
             ? ui.button({
                 key: "start-task",
@@ -337,13 +491,12 @@ function renderTaskDetail(state, actions) {
                 onPress: actions.start,
               })
             : null,
-          task
+          task && !task.availableActions?.includes("start")
             ? state.width >= 440
-              ? ui.button({
+              ? textControl({
                   key: "task-open-trajectory",
                   text: "Open in Trajectory",
-                  variant: "ghost",
-                  size: "small",
+                  px: 4,
                   onPress: actions.openTrajectory,
                 })
               : ui.iconButton({
@@ -356,15 +509,26 @@ function renderTaskDetail(state, actions) {
                 })
             : null,
           task
-            ? ui.iconButton({
-                key: "task-more-actions",
-                label: "More task actions",
-                icon: "more-horizontal",
-                variant: "ghost",
-                size: "small",
-                menuTrigger: true,
-                onPress: actions.moreActions,
-              })
+            ? ui.row(
+                {
+                  key: "task-more-actions",
+                  label: "More task actions",
+                  role: "button",
+                  focusable: true,
+                  w: 24,
+                  h: 24,
+                  gap: 2,
+                  center: true,
+                  hover: "surface-hover",
+                  radius: 4,
+                  cursor: "pointer",
+                  menuTrigger: true,
+                  onPress: actions.moreActions,
+                },
+                [0, 1, 2].map((index) =>
+                  ui.col({ key: "dot:" + index, w: 2, h: 2, radius: 1, fill: "icon-weak" }),
+                ),
+              )
             : null,
         ],
       ),
@@ -386,7 +550,13 @@ function renderTaskDetail(state, actions) {
               detail && !task ? ui.text("Task details are unavailable.", label) : null,
               task
                 ? ui.col({ w: "full", minW: 0, gap: 8 }, [
-                    ui.text(task.task.proposal.objective, title),
+                    ui.text(task.nativeHeading ?? task.task.proposal.objective, {
+                      ...title,
+                      maxLines: 2,
+                    }),
+                    task.nativeMeta
+                      ? ui.text(task.nativeMeta, { ...label, size: controls.metrics.meta })
+                      : null,
                     task.execution?.reason ? ui.text(task.execution.reason, label) : null,
                   ])
                 : null,
@@ -457,7 +627,9 @@ function renderTaskDetail(state, actions) {
                     ui.divider(),
                   ])
                 : null,
-              task?.nativeLane ? activityLane(task.nativeLane, state.width, actions) : null,
+              task?.nativeLane
+                ? activityLane(task.nativeLane, state.width, state.activityInk, actions)
+                : null,
               task?.task.proposal.acceptance.length
                 ? section(
                     "acceptance",
@@ -468,15 +640,17 @@ function renderTaskDetail(state, actions) {
                       return ui.col({ key, w: "full", minW: 0, gap: 4 }, [
                         ui.row({ w: "full", minW: 0, gap: 8, align: "center" }, [
                           ui.col({ w: 14, h: 14, radius: 3, outline: "border-base" }),
-                          ui.button({
+                          textControl({
+                            key: key + ":toggle",
                             label:
                               (task.nativeCriteria?.[index] ?? item.id) +
                               (expanded ? ": hide full text" : ": show full text"),
                             text: task.nativeCriteria?.[index] ?? item.assertion,
-                            icon: expanded ? "chevron-down" : "chevron-right",
-                            variant: "ghost",
-                            size: "small",
+                            endIcon: expanded ? "chevron-down" : "chevron-right",
+                            size: controls.metrics.body,
+                            color: "text-base",
                             grow: 1,
+                            h: controls.metrics.disclosureHeight,
                             onPress: () => actions.toggleSection(key),
                           }),
                         ]),
@@ -485,32 +659,40 @@ function renderTaskDetail(state, actions) {
                     }),
                   )
                 : null,
-              ...controls.disclosures.flatMap((name) => {
-                const content = sections[/** @type {keyof typeof sections} */ (name)]
-                if (!content?.length) return []
-                const expanded = state.expandedSections.has(name)
-                return [
-                  ui.col({ key: "disclosure:" + name, w: "full", minW: 0, gap: 6 }, [
-                    ui.button({
-                      text:
-                        name +
-                        (name === "Scope" || name === "History" || name === "Checks"
-                          ? " · " +
-                            (name === "Checks"
-                              ? (proposal?.verification.length ?? 0)
-                              : name === "History"
-                                ? (task?.activity?.length ?? 0)
-                                : content.length)
-                          : ""),
-                      icon: expanded ? "chevron-down" : "chevron-right",
-                      size: "small",
-                      variant: "ghost",
-                      onPress: () => actions.toggleSection(name),
+              task
+                ? ui.col({ key: "task-disclosures", w: "full", minW: 0 }, [
+                    ui.divider(),
+                    ...controls.disclosures.flatMap((name) => {
+                      const content = sections[/** @type {keyof typeof sections} */ (name)]
+                      if (!content?.length) return []
+                      const expanded = state.expandedSections.has(name)
+                      const count =
+                        name === "Checks"
+                          ? proposal?.verification.length
+                          : name === "History"
+                            ? task.activity?.length
+                            : name === "Scope"
+                              ? content.length
+                              : undefined
+                      return [
+                        ui.col({ key: "disclosure:" + name, w: "full", minW: 0 }, [
+                          textControl({
+                            key: "toggle:" + name,
+                            text: name + (count ? " · " + count : ""),
+                            startIcon: expanded ? "chevron-down" : "chevron-right",
+                            size: controls.metrics.disclosureText,
+                            h: controls.metrics.disclosureHeight,
+                            color: "text-base",
+                            onPress: () => actions.toggleSection(name),
+                          }),
+                          expanded
+                            ? ui.col({ w: "full", minW: 0, gap: 6, pl: 18, pt: 4, pb: 8 }, content)
+                            : null,
+                        ]),
+                      ]
                     }),
-                    ...(expanded ? content : []),
-                  ]),
-                ]
-              }),
+                  ])
+                : null,
             ],
           )
         : null,
@@ -518,4 +700,4 @@ function renderTaskDetail(state, actions) {
   )
 }
 
-module.exports = { renderTaskDetail }
+module.exports = { renderTaskDetail, textControl }

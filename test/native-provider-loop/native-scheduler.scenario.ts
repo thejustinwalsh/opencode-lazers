@@ -285,6 +285,7 @@ fi`,
         output: {
           status: "found",
           nativeProgress: 1,
+          nativeMeta: expect.stringMatching(/step 1$/),
           nativeLane: {
             count: expect.any(Number),
             segments: expect.arrayContaining([expect.objectContaining({ kind: "active" })]),

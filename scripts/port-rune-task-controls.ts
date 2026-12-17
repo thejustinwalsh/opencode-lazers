@@ -25,7 +25,18 @@ function measure(selector: string, property: string) {
 const detailsPane = await Bun.file(new URL("../src/details-pane.ts", import.meta.url)).text()
 const inspectorBar = Number(detailsPane.match(/const DETAILS_HEADER_HEIGHT = (\d+)/)?.[1])
 if (!Number.isFinite(inspectorBar)) throw new Error("Missing the Solid details pane header height")
+const idleWidth = Number(
+  (await Bun.file(new URL("../src/details/components.tsx", import.meta.url)).text()).match(
+    /const IDLE_PX = (\d+)/,
+  )?.[1],
+)
+if (!Number.isFinite(idleWidth)) throw new Error("Missing the Solid activity lane idle width")
 const metrics = {
+  idleWidth,
+  meta: measure(".lazers-tasks-detail > .lazers-tasks-meta", "font-size"),
+  disclosureHeight: measure(".lazers-kit-disclosure-toggle", "height"),
+  disclosureText: measure(".lazers-kit-disclosure-toggle", "font-size"),
+  inspectorIcon: measure(".lazers-tasks-inspector-icon", "width"),
   inspectorBar,
   heading: measure(".lazers-tasks-header h2", "font-size"),
   title: measure(".lazers-tasks-detail > .lazers-tasks-title", "font-size"),

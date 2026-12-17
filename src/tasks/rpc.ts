@@ -114,6 +114,23 @@ export function registerTaskReads(
           })
           if (detail.status !== "found") return GetOutput.parse(detail)
           const state = detail.execution?.state ?? detail.recordedState ?? "submitted"
+          const execution = detail.execution
+          const plan = execution
+            ? repository.read((db) =>
+                db
+                  .query<
+                    { title: string | null; priority: number | null; ordinal: number | null },
+                    [string, string, string]
+                  >(
+                    `SELECT p.title, p.priority, t.ordinal
+             FROM task_schedule_plans p
+             LEFT JOIN task_schedule t
+               ON t.project_directory = p.project_directory AND t.plan_id = p.plan_id AND t.task_id = ?
+             WHERE p.project_directory = ? AND p.plan_id = ?`,
+                  )
+                  .get(detail.task.id, repository.projectDirectory, execution.planID),
+              )
+            : null
           const attempt = detail.attempts?.at(-1)
           const now = Date.now()
           const lane = attemptLane(attempt, now)
@@ -125,6 +142,18 @@ export function registerTaskReads(
           })
           const output = GetOutput.parse({
             ...detail,
+            nativeHeading: taskHeading(detail.task.proposal.objective),
+            ...(plan && execution
+              ? {
+                  nativeMeta: [
+                    plan.priority && plan.priority > 0 ? "Priority " + plan.priority : "",
+                    plan.title || "Plan " + execution.planID.slice(0, 8),
+                    plan.ordinal === null ? "" : "step " + (plan.ordinal + 1),
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
+                }
+              : {}),
             nativeStats: taskStats({
               createdAt: Date.parse(detail.task.createdAt),
               attempt,

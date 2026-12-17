@@ -116,14 +116,6 @@ function taskOption(view, item, selected, onPress) {
   const status = statusView(item.status ?? item.state)
   const reference = item.reference ? String(item.reference) : ""
   const title = String(item.title || item.objective || "Untitled task")
-  const letter =
-    item.status === "cancelled"
-      ? "minus"
-      : item.status === "accepted" || item.status === "incorporated"
-        ? "check"
-        : item.status === "failed" || item.status === "exhausted"
-          ? "close"
-          : null
   return view.option(
     {
       key: "task:" + taskID,
@@ -134,7 +126,7 @@ function taskOption(view, item, selected, onPress) {
       direction: "row",
       w: "full",
       h: metrics.rowHeight,
-      pl: 24,
+      pl: 30,
       pr: 8,
       gap: metrics.rowGap,
       radius: 6,
@@ -164,11 +156,25 @@ function taskOption(view, item, selected, onPress) {
         shrink: true,
         noWrap: true,
       }),
-      view.col(
-        { w: 14, h: 14, radius: 7, outline: status.tone, outlineWidth: 1.25, center: true },
-        [letter ? view.icon(letter, { size: 9, color: status.tone }) : null],
-      ),
+      statusGlyph(view, item.status ?? item.state),
     ],
+  )
+}
+
+/** @param {typeof import("@opencode/ui")} view @param {string | undefined} state */
+function statusGlyph(view, state) {
+  const status = statusView(state)
+  const icon =
+    state === "cancelled"
+      ? "minus"
+      : state === "accepted" || state === "incorporated"
+        ? "check"
+        : state === "failed" || state === "exhausted"
+          ? "close"
+          : null
+  return view.col(
+    { w: 14, h: 14, radius: 7, border: status.tone, borderWidth: 1.25, center: true },
+    [icon ? view.icon(icon, { size: 10, color: status.tone }) : null],
   )
 }
 
@@ -217,4 +223,4 @@ function statusView(value) {
 
 /** @typedef {{taskID?: string, id?: string, reference?: string, title?: string, objective?: string, status?: string, state?: string, reason?: string | null}} TaskListItem */
 
-module.exports = renderTasksList
+module.exports = { renderTasksList, statusGlyph }
