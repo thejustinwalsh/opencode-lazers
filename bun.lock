@@ -5,9 +5,9 @@
     "": {
       "name": "opencode-lazers",
       "dependencies": {
-        "@statelyai/inspect": "0.7.2",
         "@modelcontextprotocol/sdk": "1.32.2",
         "@repomix/tree-sitter-wasms": "0.1.17",
+        "@statelyai/inspect": "0.7.2",
         "@tanstack/solid-virtual": "3.13.53",
         "elkjs": "0.12.1",
         "repomix": "1.18.1",
@@ -20,6 +20,7 @@
       },
       "devDependencies": {
         "@ai-sdk/provider": "3.0.8",
+        "@antithesishq/bombadil": "0.9.0",
         "@opencode/ai": "2.5.1",
         "@opencode/client": "2.5.1",
         "@opencode/plugin": "2.5.1",
@@ -52,6 +53,8 @@
     "@ai-sdk/provider-utils": ["@ai-sdk/provider-utils@5.0.86", "", { "dependencies": { "@ai-sdk/provider": "4.0.39", "@standard-schema/spec": "^1.1.0", "@workflow/serde": "4.1.0", "eventsource-parser": "^3.1.1" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-mni1RnIiyLdXGdsZJz5Zq3XyOx4MjeO7oaWfjrNIA2984zdDv44HBNBXjh294dLZ4BV3p9yKqJrC7vBDP5elBQ=="],
 
     "@anthropic-ai/sdk": ["@anthropic-ai/sdk@0.71.2", "", { "dependencies": { "json-schema-to-ts": "^3.1.1" }, "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["zod"], "bin": { "anthropic-ai-sdk": "bin/cli" } }, "sha512-TGNDEUuEstk/DKu0/TflXAEt+p+p/WhTlFzEnoosvbaDU2LTjm42igSdlL0VijrKpWejtOKxX0b8A7uc+XiSAQ=="],
+
+    "@antithesishq/bombadil": ["@antithesishq/bombadil@0.9.0", "", { "bin": { "bombadil": "bin/bombadil.js" } }, "sha512-y1AYo/0XdtvEsvRjrffNGDgFPc3+yr0RiAON7aoPkGLUa75bIZqkSYbMCGkvTUOZQlX2t1wXA5nLnFpaQl9X9w=="],
 
     "@anycable/core": ["@anycable/core@0.9.2", "", { "dependencies": { "nanoevents": "^7.0.1" } }, "sha512-x5ZXDcW/N4cxWl93CnbHs/u7qq4793jS2kNPWm+duPrXlrva+ml2ZGT7X9tuOBKzyIHf60zWCdIK7TUgMPAwXA=="],
 

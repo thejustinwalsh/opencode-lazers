@@ -45,14 +45,24 @@ jobs:
         run: |
           bun_version="$(node -p 'require("./package.json").packageManager.replace(/^bun@/, "")')"
           npm install --prefix "$RUNNER_TEMP/lazers-bun" --no-audit --no-fund "bun@$bun_version"
-          echo "$RUNNER_TEMP/lazers-bun/node_modules/.bin" >> "$GITHUB_PATH"
+          launcher="$RUNNER_TEMP/lazers-bun/node_modules/.bin/bun"
+          install -Dm755 "$("$launcher" -p 'process.execPath')" "$RUNNER_TEMP/lazers-bin/bun"
+          echo "$RUNNER_TEMP/lazers-bin" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
+      - name: Install website test dependencies
+        working-directory: website
+        run: bun install --frozen-lockfile
       - run: bun run verify
       - run: git diff --exit-code
-      - run: bun run test src/webgpu src/radar/packaging.test.ts scripts/native-binary-check.test.ts
-      - name: Test release tooling
-        if: hashFiles('scripts/release-notes.test.ts') != ''
-        run: bun run test scripts/release-notes.test.ts scripts/code-review-package/review-package-files.test.ts
+      - name: Run project tests
+        env:
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/lazers-test.gitconfig
+        run: |
+          git config --global user.name "LAZERS CI"
+          git config --global user.email ci@example.invalid
+          bun run test --parallel=4
+      - name: Explore dispatch and recovery properties
+        run: bun run test:dispatch-properties
       - name: Prepare release changelog
         env:
           RELEASE_TAG: ${{ inputs.version || github.ref_name }}
@@ -67,7 +77,7 @@ jobs:
       - name: Build and smoke-install the release package
         env:
           RELEASE_TAG: ${{ inputs.version || github.ref_name }}
-        run: bun run package:release "$RELEASE_TAG" release release/CHANGELOG.md
+        run: bun run package:release "$RELEASE_TAG" release release/CHANGELOG.md --rune
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: opencode-lazers

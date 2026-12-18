@@ -20,7 +20,7 @@ For preparation without publication, stop before creating a tag. After setting
 the manifest and notes, run:
 
 ```sh
-bun run package:release v0.3.0 .cache/release-qualification-0.3.0
+bun run package:release v0.4.0 .cache/release-qualification-0.4.0 --rune
 ```
 
 The existing packer builds server/GUI, stages the pinned dependencies, packs and
@@ -29,8 +29,10 @@ installed producer/upgrade contracts. It writes `qualification.json` beside the
 archive, including installed test output; a failed run records failure and does
 not deliver a newly qualified archive. Use a fresh output directory per run:
 the packer refuses to reuse an existing archive or receipt.
-Neither a successful pack nor the receipt qualifies live Desktop/audio behavior.
+Neither a successful pack nor the receipt qualifies live Desktop behavior.
 Record those observations separately before a release decision.
+
+Run `bun run test:dispatch-properties` to explore public runtime commands, lost prompt acknowledgements, cancellation, pauses and restarts with Bombadil’s terminal driver. The fixture uses the production runtime, real Git and SQLite, with a controlled OpenCode host. It prints independent state and dispatch invariants and saves a replayable failure trace. The regular suite also exhausts delivery reservation combinations and runs fixed fault/restart scenarios.
 
 1. Integrate the intended changes. Set `package.json` to the release version.
 2. Write human-facing notes in `docs/releases/VERSION.md` or the matching `CHANGELOG.md` section. The workflow falls back to grouped Git history when neither exists.
