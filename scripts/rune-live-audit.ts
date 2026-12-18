@@ -8,7 +8,15 @@ type NativeTree = {
   revision: number
   idle: boolean
   tree: {
-    elements: { key?: string; role?: string; label?: string; rect?: number[] }[]
+    elements: {
+      key?: string
+      role?: string
+      label?: string
+      text?: string
+      rect?: number[]
+      layerOpacity?: number
+      inert?: boolean
+    }[]
     warnings?: string[]
     viewport: number[]
   }
@@ -39,10 +47,19 @@ function inspect<T>(socket: string, method: string, params: object = {}): Promis
   })
 }
 
-const [socket, destination, panelKey] = process.argv.slice(2)
+const [socket, destination, panelKey, ...expected] = process.argv.slice(2)
 if (!socket || !destination || !panelKey)
-  throw new Error("Usage: bun scripts/rune-live-audit.ts INSPECT_SOCKET OUTPUT_DIR PANEL_KEY")
+  throw new Error(
+    "Usage: bun scripts/rune-live-audit.ts INSPECT_SOCKET OUTPUT_DIR PANEL_KEY [EXPECTED_VISIBLE_KEY_OR_LABEL ...]",
+  )
 await mkdir(destination, { recursive: true })
+// The panel transition may still be presenting the previous frame. Start the sample
+// only after the initial animation settles; bound the wait for actively updating surfaces.
+for (let attempt = 0; attempt < 12; attempt++) {
+  const sample = await inspect<NativeTree>(socket, "tree")
+  if (sample.idle) break
+  await Bun.sleep(250)
+}
 const samples: NativeTree[] = []
 for (let i = 0; i < 4; i++) {
   const sample = await inspect<NativeTree>(socket, "tree")
@@ -53,8 +70,29 @@ for (let i = 0; i < 4; i++) {
 }
 const first = samples[0]!
 const last = samples.at(-1)!
+const [width = 0, height = 0] = last.tree.viewport
+const visible = last.tree.elements.filter(({ rect, layerOpacity, inert }) => {
+  if (!rect || inert || layerOpacity === 0) return false
+  const [x = 0, y = 0, w = 0, h = 0] = rect
+  return w > 0 && h > 0 && x < width && y < height && x + w > 0 && y + h > 0
+})
+const missing = expected.filter(
+  (value) =>
+    !visible.some((node) => node.key === value || node.label === value || node.text === value),
+)
+const renderErrors = visible
+  .flatMap(({ text, label }) => [text, label])
+  .filter((value): value is string =>
+    Boolean(
+      value &&
+      /stopped drawing|settings failed to render|stopped after a script error/i.test(value),
+    ),
+  )
 const summary = {
   panel: panelKey,
+  expected,
+  missing,
+  renderErrors,
   seconds: 3,
   frameDelta: last.frame - first.frame,
   revisionDelta: last.revision - first.revision,
@@ -69,3 +107,5 @@ await Bun.write(join(destination, "audit.json"), JSON.stringify(summary, null, 2
 if (!last.idle) throw new Error("The last native frame is still animating; repeat once settled")
 await inspect(socket, "snap", { path: join(destination, "screen.png") })
 console.log(JSON.stringify(summary, null, 2))
+if (missing.length || renderErrors.length)
+  throw new Error(`Native surface verification failed: ${[...missing, ...renderErrors].join(", ")}`)

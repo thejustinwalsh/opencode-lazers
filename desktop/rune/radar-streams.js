@@ -9,7 +9,7 @@ const sources = require("./radar-sources")
  * emits changed events without rows, so a matching event schedules one coalesced read.
  *
  * @param {WindowContext} ctx
- * @param {{visible?: () => boolean}=} [options]
+ * @param {{visible?: () => boolean, columns?: Record<string, Record<string, string>>}=} [options]
  */
 function createRadarStreamManager(ctx, options = {}) {
   const { Server } = ctx.services
@@ -27,21 +27,30 @@ function createRadarStreamManager(ctx, options = {}) {
       request.source,
       request.filter,
       request.window,
+      request.order ?? null,
+      request.anchor ?? null,
       request.viewKey ?? null,
     ])
   }
 
   /** @param {string} base64 */
-  function bytesOf(base64) {
+  async function bytesOf(base64) {
     const binary = atob(base64)
     const bytes = new Uint8Array(binary.length)
-    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+    let started = Date.now()
+    for (let index = 0; index < binary.length; index++) {
+      bytes[index] = binary.charCodeAt(index)
+      if (index % 4096 === 4095 && Date.now() - started > 16) {
+        await task.wait()
+        started = Date.now()
+      }
+    }
     return bytes
   }
 
   /** @param {any} frame @param {Record<string,string>} columns */
-  function decodeFrame(frame, columns) {
-    const bytes = bytesOf(frame.data)
+  async function decodeFrame(frame, columns) {
+    const bytes = await bytesOf(frame.data)
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     const count = view.getUint32(0, true)
     const names = Object.keys(columns)
@@ -49,6 +58,7 @@ function createRadarStreamManager(ctx, options = {}) {
     const align = (value) => (value + 7) & ~7
     /** @type {any[]} */
     const rows = []
+    let started = Date.now()
     for (let rowIndex = 0; rowIndex < count; rowIndex++) {
       const base = view.getUint32(32 + rowIndex * 4, true)
       const slots = align(Math.ceil(names.length / 8))
@@ -79,6 +89,10 @@ function createRadarStreamManager(ctx, options = {}) {
         }
       }
       rows.push(row)
+      if (Date.now() - started > 16) {
+        await task.wait()
+        started = Date.now()
+      }
     }
     return rows
   }
@@ -95,10 +109,14 @@ function createRadarStreamManager(ctx, options = {}) {
           stream: lease.id,
           source,
           filter,
-          order: source === "radar.workload" || source === "radar.scheduler" ? "key" : "recent",
+          order:
+            lease.request.order ??
+            (source === "radar.workload" || source === "radar.scheduler" ? "key" : "recent"),
           window,
         }
     if (!lease.opened && operatorTarget) input.target = operatorTarget
+    if (!lease.opened && (lease.anchor ?? lease.request.anchor))
+      input.anchor = lease.anchor ?? lease.request.anchor
     const result = await Server.RpcAsync("lazers.streams", method, input, {
       server: scope.server,
       directory: scope.directory,
@@ -109,6 +127,7 @@ function createRadarStreamManager(ctx, options = {}) {
       if (recover && unknown) {
         lease.id = newID()
         lease.opened = false
+        lease.lastSeq = undefined
         return requestFrame(lease, false)
       }
       throw new Error(result.error || "Radar stream is unavailable.")
@@ -123,9 +142,17 @@ function createRadarStreamManager(ctx, options = {}) {
       return []
     }
     lease.opened = true
+    lease.anchor = result.json.output.anchor ?? lease.request.anchor
     lease.lastTouch = Date.now()
-    const columnSet = /** @type {any} */ (sources.columns)
-    lease.rows = decodeFrame(result.json.output, columnSet[source])
+    const seq = result.json.output.seq
+    if (typeof seq === "number" && seq === lease.lastSeq) return lease.rows
+    const columnSet = /** @type {Record<string, Record<string, string>>} */ (
+      options.columns ?? sources.columns
+    )
+    const decoded = await decodeFrame(result.json.output, columnSet[source])
+    if (lease.retired || leases.get(lease.key) !== lease) return []
+    lease.rows = decoded
+    lease.lastSeq = seq
     return lease.rows
   }
 
@@ -175,8 +202,9 @@ function createRadarStreamManager(ctx, options = {}) {
       lease.readQueued = false
       if (disposed || lease.retired || leases.get(lease.key) !== lease) return
       try {
+        const previous = lease.rows
         const rows = await read(lease.request)
-        if (!disposed && !lease.retired && leases.get(lease.key) === lease)
+        if (rows !== previous && !disposed && !lease.retired && leases.get(lease.key) === lease)
           lease.onChange?.(rows, lease.request.source, lease.request)
       } catch {
         /* the panel's next bounded refresh will surface the failure */
@@ -224,20 +252,28 @@ function createRadarStreamManager(ctx, options = {}) {
     }
     task.delay(20, () => keepAlive(generation))
   }
-  function closeAll() {
-    for (const lease of leases.values()) {
-      lease.retired = true
-      const { scope } = lease.request
-      void Server.RpcAsync(
-        "lazers.streams",
-        "close",
-        { stream: lease.id },
-        { server: scope.server, directory: scope.directory, timeout: 5 },
-      ).catch(() => {})
+  /** @param {any} request */
+  function close(request) {
+    const key = keyOf(request)
+    const lease = leases.get(key)
+    if (!lease) return
+    lease.retired = true
+    leases.delete(key)
+    const { scope } = lease.request
+    void Server.RpcAsync(
+      "lazers.streams",
+      "close",
+      { stream: lease.id },
+      { server: scope.server, directory: scope.directory, timeout: 5 },
+    ).catch(() => {})
+    if (leases.size === 0) {
+      keepAliveStarted = false
+      keepAliveGeneration++
     }
-    leases.clear()
-    keepAliveStarted = false
-    keepAliveGeneration++
+  }
+
+  function closeAll() {
+    for (const lease of leases.values()) close(lease.request)
   }
 
   function dispose() {
@@ -248,7 +284,7 @@ function createRadarStreamManager(ctx, options = {}) {
 
   task.signal.addEventListener("abort", dispose, { once: true })
 
-  return { read, closeAll, dispose }
+  return { read, close, closeAll, dispose }
 }
 
 module.exports = { createRadarStreamManager, sources }

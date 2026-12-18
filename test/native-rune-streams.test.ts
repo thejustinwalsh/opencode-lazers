@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import { createRequire } from "node:module"
+import { frameSize, writeFrame } from "../src/streams/frame.ts"
+import { modelBenchmarkColumns } from "../src/streams/sources/models-ref.ts"
 
 const require = createRequire(import.meta.url)
 
@@ -29,6 +31,28 @@ test("retiring a native Radar lease fences queued stream changes", async () => {
           }),
           async RpcAsync(_namespace: string, method: string, input: Record<string, unknown>) {
             calls.push({ method, input })
+            if (input.source === "models.benchmark") {
+              const row = [
+                1,
+                "/fixture",
+                2,
+                0,
+                "point",
+                "Model",
+                62.5,
+                false,
+                { price: { blended: 0.5 } },
+              ]
+              const frame = new ArrayBuffer(frameSize(modelBenchmarkColumns, [row]))
+              writeFrame(
+                frame,
+                0,
+                modelBenchmarkColumns,
+                { revision: 1, count: 1, before: 0, after: 0 },
+                [row],
+              )
+              return { ok: true, json: { output: { data: Buffer.from(frame).toString("base64") } } }
+            }
             return {
               ok: true,
               json: { output: { seq: 1, data: Buffer.alloc(32).toString("base64") } },
@@ -57,6 +81,25 @@ test("retiring a native Radar lease fences queued stream changes", async () => {
     await scheduled[0]!()
     expect(calls.map((call) => call.method)).toEqual(["open", "close"])
     expect(updates).toBe(0)
+
+    const { columns } = require("../desktop/rune/models-sources.js")
+    const models = createRadarStreamManager(ctx, { columns })
+    const points = await models.read({ ...request, source: "models.benchmark", order: "chart" })
+    expect(calls.at(-1)?.input.order).toBe("chart")
+    expect(points).toEqual([
+      {
+        id: 1,
+        project_directory: "/fixture",
+        view_id: 2,
+        ord: 0,
+        kind: "point",
+        label: "Model",
+        score: 62.5,
+        observed: false,
+        detail: { price: { blended: 0.5 } },
+      },
+    ])
+    models.closeAll()
   } finally {
     controller.abort()
     if (original === undefined) delete runtime.task

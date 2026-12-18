@@ -15,7 +15,7 @@ const radarMetrics = require("./ui-metrics").radar
  * @param {{openTask?: (scope: {id: string, server: string, directory: string}, taskID: string) => void}} [options]
  */
 function registerRadar(ctx, options = {}) {
-  const { Layout, Server, Sessions, Tabs, Theme } = ctx.services
+  const { Layout, Menu, Sessions, Tabs, Theme } = ctx.services
   const changed = ctx.CreateSignal()
   const streams = createRadarStreamManager(ctx, {
     visible: () => {
@@ -26,27 +26,23 @@ function registerRadar(ctx, options = {}) {
   })
   /** @type {{id: string, server: string, directory: string} | undefined} */
   let target
-  /** @type {any[]} */
-  let items = []
-  /** @type {Record<string, number>} */
-  let counts = {}
-  /** @type {import("../../src/tasks/contract").TaskDetail | undefined} */
-  let selected
   /** @type {string | undefined} */
   let selectedID
+  /** @type {string | undefined} */
+  let selectedSessionID
   let error = ""
   let loading = false
   let request = 0
   let scopeMode = "project"
-  let panelWidth = 0
+  let radarView = "monitor"
+  let flowTab = "feed"
+  let monitorTab = "calls"
   /** @type {any} */
   let live = {
     sessions: [],
     assignments: [],
     calls: [],
-    journal: [],
-    workload: undefined,
-    scheduler: undefined,
+    planEvents: [],
   }
 
   async function read() {
@@ -59,105 +55,57 @@ function registerRadar(ctx, options = {}) {
     try {
       const filter = { scope: { kind: scopeMode, sessionID: scope.id } }
       const onStreamChange = (/** @type {any[]} */ rows, /** @type {string} */ source) => {
-        if (target !== scope) return
+        if (target !== scope || current !== request) return
         if (source === "radar.sessions") live.sessions = rows
         else if (source === "radar.assignments") live.assignments = rows
         else if (source === "radar.nativeCalls") live.calls = rows
-        else if (source === "radar.journal") live.journal = rows
-        else if (source === "radar.workload") live.workload = rows[0]
-        else if (source === "radar.scheduler") live.scheduler = rows[0]
-        const assignments = live.assignments
-        items = assignments.map((/** @type {any} */ item) => ({
-          taskID: item.task_id,
-          reference: item.reference,
-          title: item.title,
-          status: item.node_state,
-          recordedState: item.state,
-        }))
-        counts = {
-          open: live.workload?.queued ?? 0,
-          running: assignments.filter((/** @type {any} */ item) =>
-            ["preparing", "running", "verifying"].includes(item.state),
-          ).length,
-          review: assignments.filter((/** @type {any} */ item) => item.state === "review").length,
-          failed: live.workload?.failed ?? 0,
-          integrated: assignments.filter((/** @type {any} */ item) =>
-            ["integrated", "incorporated"].includes(item.node_state),
-          ).length,
-        }
+        else if (source === "radar.planEvents") live.planEvents = rows
         changed.Fire()
       }
-      const [sessions, assignments, calls, journal, workload, scheduler] = await Promise.all([
-        streams.read(
-          { scope, source: "radar.sessions", filter, window: 60, viewKey: panelWidth },
-          onStreamChange,
-        ),
-        streams.read(
-          { scope, source: "radar.assignments", filter, window: 60, viewKey: panelWidth },
-          onStreamChange,
-        ),
+      const [sessions, assignments, calls] = await Promise.all([
+        streams.read({ scope, source: "radar.sessions", filter, window: 60 }, onStreamChange),
+        streams.read({ scope, source: "radar.assignments", filter, window: 60 }, onStreamChange),
         streams.read(
           {
             scope,
             source: "radar.nativeCalls",
-            filter: { ...filter, sessionID: scope.id },
+            filter: { ...filter, sessionID: selectedSessionID || scope.id },
             window: 80,
-            viewKey: panelWidth,
           },
           onStreamChange,
         ),
-        streams.read(
-          { scope, source: "radar.journal", filter, window: 60, viewKey: panelWidth },
-          onStreamChange,
-        ),
-        streams.read(
-          { scope, source: "radar.workload", filter, window: 1, viewKey: panelWidth },
-          onStreamChange,
-        ),
-        streams.read(
-          { scope, source: "radar.scheduler", filter, window: 1, viewKey: panelWidth },
-          onStreamChange,
-        ),
       ])
+      /** @type {any[]} */
+      let planEvents = []
+      const selectedAssignment = /** @type {any[]} */ (assignments).find(
+        (/** @type {any} */ item) => item.task_id === selectedID && item.plan_id,
+      )
+      if (selectedAssignment) {
+        planEvents = await streams.read(
+          {
+            scope,
+            source: "radar.planEvents",
+            filter: {
+              ...filter,
+              planID: selectedAssignment.plan_id,
+              taskID: selectedAssignment.task_id,
+            },
+            window: 80,
+          },
+          onStreamChange,
+        )
+      }
       if (current !== request || task.signal.aborted) return
       live = {
         sessions,
         assignments,
         calls,
-        journal,
-        workload: workload[0],
-        scheduler: scheduler[0],
+        planEvents,
       }
-      items = /** @type {any[]} */ (assignments).map((/** @type {any} */ item) => ({
-        taskID: item.task_id,
-        reference: item.reference,
-        title: item.title,
-        status: item.node_state,
-        recordedState: item.state,
-      }))
-      counts = {
-        open: live.workload?.queued ?? 0,
-        running: /** @type {any[]} */ (assignments).filter((/** @type {any} */ item) =>
-          ["preparing", "running", "verifying"].includes(item.state),
-        ).length,
-        review: /** @type {any[]} */ (assignments).filter(
-          (/** @type {any} */ item) => item.state === "review",
-        ).length,
-        failed: live.workload?.failed ?? 0,
-        integrated: /** @type {any[]} */ (assignments).filter((/** @type {any} */ item) =>
-          ["integrated", "incorporated"].includes(item.node_state),
-        ).length,
-      }
-      if (selectedID) {
-        const detail = await Server.RpcAsync(
-          "lazers.tasks",
-          "nativeDetail",
-          { sessionID: scope.id, taskID: selectedID },
-          { server: scope.server, directory: scope.directory, timeout: 12 },
-        )
-        if (current === request && detail.ok && detail.json && "output" in detail.json)
-          selected = detail.json.output
-      }
+      if (selectedID)
+        selectedSessionID = /** @type {any[]} */ (assignments).find(
+          (/** @type {any} */ item) => item.task_id === selectedID,
+        )?.session_id
     } catch (cause) {
       if (current === request && !task.signal.aborted)
         error = cause instanceof Error ? cause.message : String(cause)
@@ -173,10 +121,8 @@ function registerRadar(ctx, options = {}) {
     request++
     streams.closeAll()
     target = undefined
-    items = []
-    counts = {}
-    selected = undefined
     selectedID = undefined
+    selectedSessionID = undefined
     error = ""
     loading = false
   }
@@ -199,13 +145,36 @@ function registerRadar(ctx, options = {}) {
   /** @param {string} id */
   function select(id) {
     selectedID = id
-    selected = undefined
+    selectedSessionID = live.assignments.find(
+      (/** @type {any} */ item) => item.task_id === id,
+    )?.session_id
+    streams.closeAll()
     void read()
   }
 
-  function openTasks() {
-    if (target && selectedID && options.openTask) return options.openTask(target, selectedID)
-    Layout.OpenPanel("tasks")
+  /** @param {string} id */
+  function selectSession(id) {
+    selectedSessionID = id
+    selectedID = undefined
+    streams.closeAll()
+    void read()
+  }
+
+  async function chooseScope() {
+    const picked = await Menu.OpenAsync({
+      anchorKey: "radar-scope",
+      label: "Radar scope",
+      items: [
+        { id: "session", title: "This session", checked: scopeMode === "session" },
+        { id: "project", title: "Project", checked: scopeMode === "project" },
+        { id: "all", title: "Project · all sessions", checked: scopeMode === "all" },
+      ],
+    })
+    if (picked !== "session" && picked !== "project" && picked !== "all") return
+    if (picked === scopeMode) return
+    streams.closeAll()
+    scopeMode = picked
+    void read()
   }
 
   /** @param {string} id */
@@ -237,199 +206,46 @@ function registerRadar(ctx, options = {}) {
       if (target?.id === props.sessionId) clear()
     },
     render: (view, props) => {
-      panelWidth = props.width
       if (props.active && target?.id !== props.sessionId) task.defer(() => activate(props))
-      return view.Memo("lazers-radar:" + props.sessionId, String(changed.Version()), () => {
-        const states = [
-          ["Open", counts.open ?? 0, "text-strong"],
-          ["Running", counts.running ?? counts.implementing ?? 0, "status-info"],
-          ["Review", counts.review ?? counts.accepted ?? 0, "status-warning"],
-          ["Failed", counts.failed ?? counts.exhausted ?? 0, "status-danger"],
-          ["Integrated", counts.integrated ?? counts.incorporated ?? 0, "status-success"],
-        ]
-        return ui.col({ key: "radar", w: "full", h: "full", minH: 0, minW: 0, fill: "bg-base" }, [
-          ui.row(
-            { key: "radar-head", w: "full", px: 18, pt: 14, pb: 10, gap: 8, align: "center" },
-            [
-              ui.col({ grow: 1, minW: 0, gap: 2 }, [
-                ui.text("Radar", { size: radarMetrics.body, weight: "semibold" }),
-                ui.text("Project activity", { size: radarMetrics.note, color: "text-weak" }),
-              ]),
-              ui.button({
-                text: "Refresh",
-                variant: "ghost",
-                disabled: loading,
-                onPress: () => void read(),
-              }),
-              ui.button({
-                text: scopeMode === "project" ? "Project" : "Session",
-                variant: "ghost",
-                onPress: () => {
-                  streams.closeAll()
-                  scopeMode = scopeMode === "project" ? "session" : "project"
-                  void read()
-                },
-              }),
-              ui.button({ text: "Tasks", variant: "outline", onPress: openTasks }),
-            ],
-          ),
-          error
-            ? ui.col(
-                {
-                  key: "radar-error",
-                  mx: 16,
-                  mb: 10,
-                  px: 10,
-                  py: 10,
-                  gap: 6,
-                  radius: 6,
-                  fill: "surface-1",
-                },
-                [
-                  ui.text("Radar could not load", {
-                    size: 13,
-                    weight: "semibold",
-                    color: "status-danger",
-                  }),
-                  ui.text(error, { size: 12, color: "text-weak", wrap: true, shrink: true }),
-                  ui.button({ text: "Retry", variant: "outline", onPress: () => void read() }),
-                ],
-              )
-            : null,
-          ui.row(
-            { key: "radar-stats", w: "full", px: 16, pb: 12, gap: 6, wrap: true },
-            states.map(([label, value, color]) =>
-              ui.col(
-                {
-                  key: "stat-" + label,
-                  grow: 1,
-                  minW: 74,
-                  px: 9,
-                  py: 9,
-                  gap: 3,
-                  radius: 6,
-                  fill: "surface-1",
-                },
-                [
-                  ui.text(String(value), {
-                    size: 18,
-                    weight: "semibold",
-                    color: /** @type {import("@opencode/ui").Color} */ (color),
-                  }),
-                  ui.text(label, { size: 11, color: "text-weak" }),
-                ],
-              ),
-            ),
-          ),
-          ui.text("Recent project tasks", {
-            key: "radar-section",
-            size: 12,
-            color: "text-weak",
-            px: 18,
-            pb: 6,
+      return view.Memo(
+        "lazers-radar:" + props.sessionId,
+        String(changed.Version()) + ":" + props.width,
+        () =>
+          renderRadar(ui, {
+            live,
+            loading,
+            error,
+            scopeMode,
+            selectedID,
+            selectedSessionID,
+            onView: (/** @type {string} */ mode) => {
+              radarView = mode
+              changed.Fire()
+            },
+            viewMode: radarView,
+            flowTab,
+            monitorTab,
+            onMonitorTab: (/** @type {string} */ tab) => {
+              monitorTab = tab
+              changed.Fire()
+            },
+            onRefresh: () => void read(),
+            onScope: () => void chooseScope(),
+            onSelect: select,
+            onSelectSession: selectSession,
+            onFlowTab: (/** @type {string} */ tab) => {
+              flowTab = tab
+              changed.Fire()
+            },
+            onOpenTask: (/** @type {string} */ taskID) => {
+              if (target && options.openTask) options.openTask(target, taskID)
+              else Layout.OpenPanel("tasks")
+            },
+            onOpenSession: openSession,
+            openTask: options.openTask,
+            target,
           }),
-          live.sessions.length > 0
-            ? ui.col({ key: "radar-sessions", w: "full", px: 16, pb: 10, gap: 4 }, [
-                ui.text(scopeMode === "project" ? "Live sessions" : "Current session", {
-                  size: 11,
-                  color: "text-weak",
-                }),
-                ...live.sessions
-                  .slice(0, 8)
-                  .map((/** @type {any} */ session) => sessionRow(session)),
-              ])
-            : null,
-          items.length === 0 && !loading
-            ? ui.col({ key: "radar-empty", grow: 1, center: true, gap: 6 }, [
-                ui.text("No recorded task activity", { size: 13, color: "text-weak" }),
-                ui.text("Dispatch work from the Tasks panel.", { size: 12, color: "text-weak" }),
-              ])
-            : ui.listbox(
-                {
-                  key: "radar-list",
-                  label: "Recent project tasks",
-                  focusGroup: true,
-                  w: "full",
-                  grow: 1,
-                  minH: 0,
-                  gap: 0,
-                },
-                items
-                  .slice(0, 100)
-                  .map((item) =>
-                    radarRow(item, selectedID === taskID(item), () => select(taskID(item))),
-                  ),
-              ),
-          selected && selected.status === "found"
-            ? ui.col(
-                {
-                  key: "radar-selection",
-                  w: "full",
-                  px: 16,
-                  py: 10,
-                  gap: 6,
-                  border: "border-weak",
-                  borderWidth: 1,
-                  fill: "surface-1",
-                },
-                [
-                  ui.text(selected.task.provenance.sessionID, {
-                    size: 12,
-                    mono: true,
-                    color: "text-weak",
-                  }),
-                  ui.text(selected.task.proposal.objective, {
-                    size: 13,
-                    weight: "semibold",
-                    wrap: true,
-                    shrink: true,
-                  }),
-                  target && selectedID && options.openTask
-                    ? ui.button({ text: "Open task", variant: "outline", onPress: openTasks })
-                    : null,
-                  /** @type {any} */ (selected).architectSessionID
-                    ? ui.button({
-                        text: "Open Architect session",
-                        variant: "ghost",
-                        onPress: () =>
-                          openSession(/** @type {any} */ (selected).architectSessionID),
-                      })
-                    : null,
-                ],
-              )
-            : null,
-          live.journal.length > 0
-            ? ui.col(
-                { key: "radar-activity", w: "full", px: 16, py: 10, gap: 4, fill: "surface-1" },
-                [
-                  ...live.journal.slice(0, 12).map((/** @type {any} */ event) =>
-                    ui.row(
-                      {
-                        key: "journal:" + String(event.change_id),
-                        w: "full",
-                        gap: 8,
-                        align: "center",
-                      },
-                      [
-                        ui.text(event.change_kind || event.source_kind || "update", {
-                          size: 11,
-                          grow: 1,
-                          shrink: true,
-                          noWrap: true,
-                        }),
-                        ui.text(event.status || "observed", {
-                          size: 11,
-                          color: event.status === "failed" ? "status-danger" : "text-weak",
-                          noWrap: true,
-                        }),
-                      ],
-                    ),
-                  ),
-                ],
-              )
-            : null,
-        ])
-      })
+      )
     },
   })
   ctx.AddCommand({ id: "radar", title: "LAZERS: Radar", run: () => Layout.OpenPanel("radar") })
@@ -447,81 +263,826 @@ function registerRadar(ctx, options = {}) {
   }
 }
 
-/** @param {import("../../src/tasks/contract").TaskSummary} item */
-function taskID(item) {
-  return String(item.taskID)
+/** @param {typeof ui} view @param {any} state */
+function renderRadar(view, state) {
+  const live = state.live
+  const sessions = Array.isArray(live.sessions) ? live.sessions : []
+  const assignments = Array.isArray(live.assignments) ? live.assignments : []
+  const calls = Array.isArray(live.calls) ? live.calls : []
+  const planEvents = Array.isArray(live.planEvents) ? live.planEvents : []
+  const activeStates = [
+    "preparing",
+    "running",
+    "verifying",
+    "review",
+    "blocked",
+    "held",
+    "queued",
+    "accepted",
+  ]
+  const visibleSessions = sessions.filter((/** @type {any} */ session) => {
+    if (session.archived) return false
+    if (state.scopeMode === "session") return session.session_id === state.target?.id
+    if (state.scopeMode === "all") return true
+    const assignment = assignments.find(
+      (/** @type {any} */ item) => item.session_id === session.session_id,
+    )
+    return (
+      session.session_id === state.target?.id ||
+      session.busy ||
+      session.pending_input ||
+      session.pending_permissions > 0 ||
+      session.pending_forms > 0 ||
+      activeStates.includes(assignment?.state)
+    )
+  })
+  const visibleSessionIDs = new Set(
+    visibleSessions.map((/** @type {any} */ session) => session.session_id),
+  )
+  const visibleAssignments = assignments.filter(
+    (/** @type {any} */ item) =>
+      visibleSessionIDs.has(item.session_id) || item.task_id === state.selectedID,
+  )
+  const selectedTask = visibleAssignments.find(
+    (/** @type {any} */ item) => item.task_id === state.selectedID,
+  )
+  const connection = state.error ? "Offline" : state.loading ? "Reconnecting" : "Live"
+  const connectionTone = state.error
+    ? "status-danger"
+    : state.loading
+      ? "status-warning"
+      : "status-success"
+  const header = view.row(
+    {
+      key: "radar-header",
+      w: "full",
+      wrap: true,
+      px: 16,
+      py: 8,
+      gap: 6,
+      align: "center",
+      border: "border-weak",
+      borderWidth: 1,
+    },
+    [
+      view.text("Radar", { size: radarMetrics.body, weight: "semibold" }),
+      view.row({ grow: 1, minW: 0, gap: 2, align: "center" }, [
+        ...["monitor", "map", "flow"].map((/** @type {string} */ mode) =>
+          view.button({
+            key: "view:" + mode,
+            text: mode[0].toUpperCase() + mode.slice(1),
+            variant: state.viewMode === mode ? "outline" : "ghost",
+            h: 26,
+            onPress: () => state.onView(mode),
+          }),
+        ),
+      ]),
+      view.row({ gap: 4, align: "center" }, [
+        view.col({ w: 7, h: 7, radius: 4, fill: connectionTone }),
+        view.text(connection, { size: 11, color: connectionTone }),
+      ]),
+      view.button({
+        key: "radar-scope",
+        text:
+          state.scopeMode === "session"
+            ? "This session"
+            : state.scopeMode === "all"
+              ? "Project · all sessions"
+              : "Project",
+        variant: "ghost",
+        h: radarMetrics.pickerHeight,
+        onPress: state.onScope,
+      }),
+      view.button({
+        text: "Refresh",
+        variant: "ghost",
+        h: 26,
+        disabled: state.loading,
+        onPress: state.onRefresh,
+      }),
+    ],
+  )
+  const content = state.error
+    ? view.col({ key: "radar-error", grow: 1, center: true, gap: 8, px: 20 }, [
+        view.text("Radar could not load", { size: 13, weight: "semibold", color: "status-danger" }),
+        view.text(state.error, { size: 12, color: "text-weak", wrap: true, shrink: true }),
+        view.button({ text: "Retry", variant: "outline", onPress: state.onRefresh }),
+      ])
+    : state.viewMode === "map"
+      ? renderRadarMap(view, visibleSessions, visibleAssignments, state)
+      : state.viewMode === "flow"
+        ? renderRadarFlow(view, selectedTask, visibleAssignments, visibleSessions, {
+            ...state,
+            planEvents,
+          })
+        : renderRadarMonitor(view, visibleSessions, visibleAssignments, calls, state)
+  return view.col({ key: "radar", w: "full", h: "full", minH: 0, minW: 0, fill: "bg-base" }, [
+    header,
+    content,
+  ])
 }
 
 /** @param {any} session */
-function sessionRow(session) {
-  const state = session.pending_input
-    ? "Needs input"
-    : session.pending_permissions > 0 || session.pending_forms > 0
-      ? "Waiting"
+function radarRole(session) {
+  const raw = String(session.role || session.agent || "session")
+  const lower = raw.toLowerCase()
+  if (lower.includes("architect")) return { label: "Architect", icon: "brain" }
+  if (lower.includes("review") || lower.includes("audit") || lower.includes("verif"))
+    return { label: "Reviewer", icon: "glasses" }
+  if (
+    lower.includes("implement") ||
+    lower.includes("build") ||
+    lower.includes("code") ||
+    lower === "worker"
+  )
+    return { label: "Worker", icon: "code-slash" }
+  return { label: raw.charAt(0).toUpperCase() + raw.slice(1), icon: "bubble-5" }
+}
+
+/** @param {typeof ui} view @param {any[]} sessions @param {any[]} assignments @param {any[]} calls @param {any} state */
+function renderRadarMonitor(view, sessions, assignments, calls, state) {
+  const rows = sessions.slice(0, 60).map((/** @type {any} */ session) => {
+    const assignment = assignments.find(
+      (/** @type {any} */ item) => item.session_id === session.session_id,
+    )
+    const role = radarRole(session)
+    const title = session.title || ""
+    const model =
+      session.route_model ||
+      (assignment?.model && (assignment.model.model || assignment.model.name)) ||
+      ""
+    const when = session.pending_input
+      ? "Needs input"
       : session.busy
         ? "Running"
         : session.outcome || "Idle"
-  const color =
-    state === "Running" ? "status-info" : state === "Needs input" ? "status-warning" : "text-weak"
-  return ui.row(
-    { key: "session:" + String(session.session_id), w: "full", gap: 8, py: 3, align: "center" },
+    const tone = session.pending_input
+      ? "status-warning"
+      : session.busy
+        ? "status-info"
+        : "text-weak"
+    return view.row(
+      {
+        key: "monitor:" + session.session_id,
+        w: "full",
+        minH: radarMetrics.sessionHeight,
+        px: 10,
+        gap: 8,
+        radius: radarMetrics.sessionRadius,
+        align: "center",
+        fill: state.selectedSessionID === session.session_id ? "surface-selected" : undefined,
+        hover: "surface-hover",
+        onPress: () =>
+          assignment?.task_id
+            ? state.onSelect(assignment.task_id)
+            : state.onSelectSession(session.session_id),
+      },
+      [
+        view.icon(role.icon, {
+          w: radarMetrics.sessionIcon,
+          h: radarMetrics.sessionIcon,
+          color: tone,
+        }),
+        view.col({ grow: 1, minW: 0, gap: 1 }, [
+          view.row({ w: "full", gap: 5, align: "center" }, [
+            view.text(role.label, {
+              size: radarMetrics.sessionRole,
+              weight: "semibold",
+              color: "text-base",
+              noWrap: true,
+            }),
+            title
+              ? view.text(title, {
+                  size: radarMetrics.sessionModel,
+                  color: "text-weak",
+                  noWrap: true,
+                  shrink: true,
+                })
+              : null,
+          ]),
+          assignment
+            ? view.text(assignment.reference || assignment.task_id, {
+                size: radarMetrics.sessionModel,
+                color: "text-weak",
+                noWrap: true,
+                shrink: true,
+              })
+            : null,
+        ]),
+        view.text([model, when].filter(Boolean).join(" · "), {
+          size: radarMetrics.sessionWhen,
+          color: tone,
+          noWrap: true,
+        }),
+      ],
+    )
+  })
+  const selectedAssignment = assignments.find(
+    (/** @type {any} */ item) =>
+      item.task_id === state.selectedID || item.session_id === state.selectedSessionID,
+  )
+  const selectedSession = sessions.find(
+    (/** @type {any} */ item) => item.session_id === state.selectedSessionID,
+  )
+  const selectedCalls = state.selectedSessionID
+    ? calls
+        .filter((/** @type {any} */ call) => call.session_id === state.selectedSessionID)
+        .slice(0, 8)
+    : []
+  const files = [
+    ...new Set(
+      calls
+        .filter(
+          (/** @type {any} */ call) =>
+            call.session_id === state.selectedSessionID &&
+            /^(read|view|edit|write|multiedit)$/i.test(call.tool || "") &&
+            call.detail,
+        )
+        .map((/** @type {any} */ call) => String(call.detail)),
+    ),
+  ]
+  const inspector = selectedSession
+    ? view.col(
+        {
+          key: "monitor-inspector",
+          w: "full",
+          maxH: 220,
+          scrollY: true,
+          px: 12,
+          py: 9,
+          gap: 4,
+          border: "border-weak",
+          borderWidth: 1,
+          fill: "surface-1",
+        },
+        [
+          view.row({ w: "full", gap: 8, align: "center" }, [
+            view.text(selectedAssignment?.reference || radarRole(selectedSession).label, {
+              size: radarMetrics.nodeTitle,
+              mono: Boolean(selectedAssignment),
+              color: "text-base",
+              grow: 1,
+            }),
+            view.text(selectedSession.busy ? "Running" : selectedSession.outcome || "Idle", {
+              size: radarMetrics.nodeSub,
+              color: selectedSession.busy ? "status-info" : "text-weak",
+            }),
+            view.button({
+              text: "Open session",
+              variant: "ghost",
+              h: radarMetrics.pickerHeight,
+              onPress: () => state.onOpenSession(selectedSession.session_id),
+            }),
+            selectedAssignment && state.openTask
+              ? view.button({
+                  text: "Open task",
+                  variant: "ghost",
+                  h: radarMetrics.pickerHeight,
+                  onPress: () => state.onOpenTask(selectedAssignment.task_id),
+                })
+              : null,
+          ]),
+          view.text(
+            selectedAssignment?.title || selectedSession.route_model || selectedSession.title || "",
+            { size: radarMetrics.body, color: "text-weak", noWrap: true, shrink: true },
+          ),
+          view.row({ gap: 4, align: "center" }, [
+            view.button({
+              key: "radar-monitor-calls",
+              text: "Calls",
+              variant: state.monitorTab === "calls" ? "outline" : "ghost",
+              h: radarMetrics.inspectorTab,
+              onPress: () => state.onMonitorTab("calls"),
+            }),
+            view.button({
+              key: "radar-monitor-files",
+              text: `Files (${files.length})`,
+              variant: state.monitorTab === "files" ? "outline" : "ghost",
+              h: radarMetrics.inspectorTab,
+              onPress: () => state.onMonitorTab("files"),
+            }),
+          ]),
+          state.monitorTab === "files"
+            ? view.col(
+                { gap: 3 },
+                files.length
+                  ? files.slice(0, 20).map((file) =>
+                      view.text(file, {
+                        key: file,
+                        size: radarMetrics.note,
+                        mono: true,
+                        wrap: true,
+                        shrink: true,
+                      }),
+                    )
+                  : [
+                      view.text("No files recorded in this activity window", {
+                        size: radarMetrics.note,
+                        color: "text-weak",
+                      }),
+                    ],
+              )
+            : selectedCalls.length
+              ? view.col(
+                  { w: "full", gap: 2 },
+                  selectedCalls.map((/** @type {any} */ call) =>
+                    view.row({ key: "call:" + call.id, w: "full", gap: 8, align: "center" }, [
+                      view.text(call.tool || "Tool", {
+                        size: radarMetrics.sessionModel,
+                        color: "text-weak",
+                        w: 90,
+                        noWrap: true,
+                      }),
+                      view.text(call.detail || call.status || "observed", {
+                        size: radarMetrics.sessionModel,
+                        grow: 1,
+                        shrink: true,
+                        noWrap: true,
+                      }),
+                      view.text(call.status || "", {
+                        size: radarMetrics.sessionModel,
+                        color: call.status === "failed" ? "status-danger" : "text-weak",
+                        noWrap: true,
+                      }),
+                    ]),
+                  ),
+                )
+              : null,
+        ],
+      )
+    : view.col(
+        {
+          key: "monitor-inspector-empty",
+          w: "full",
+          minH: radarMetrics.inspectorTab,
+          px: 12,
+          py: 7,
+          justify: "center",
+        },
+        [view.text("No session selected", { size: radarMetrics.note, color: "text-weak" })],
+      )
+  return view.col(
+    {
+      key: "monitor",
+      w: "full",
+      grow: 1,
+      minH: 0,
+      px: 12,
+      py: 10,
+      gap: radarMetrics.activityGap,
+    },
     [
-      ui.col({ w: 7, h: 7, radius: 4, fill: color }),
-      ui.text(session.title || session.agent || session.session_id, {
-        size: 12,
-        grow: 1,
-        shrink: true,
-        noWrap: true,
-      }),
-      ui.text(state, { size: 11, color, noWrap: true }),
+      view.col(
+        {
+          key: "monitor-list",
+          w: "full",
+          grow: 1,
+          minH: 0,
+          scrollY: true,
+          gap: radarMetrics.activityGap,
+        },
+        rows.length
+          ? rows
+          : [
+              view.col({ grow: 1, center: true, gap: 6 }, [
+                view.text("No tracked sessions", { size: radarMetrics.body, color: "text-weak" }),
+                view.text("Radar will show workers when runtime activity is recorded.", {
+                  size: radarMetrics.note,
+                  color: "text-weak",
+                }),
+              ]),
+            ],
+      ),
+      inspector,
     ],
   )
 }
 
-/** @param {import("../../src/tasks/contract").TaskSummary} item @param {boolean} selected @param {() => void} onPress */
-function radarRow(item, selected, onPress) {
-  const state = String(item.status ?? item.recordedState ?? "unknown")
-  const tone = ["integrated", "incorporated", "accepted"].includes(state)
-    ? "status-success"
-    : ["failed", "exhausted", "cancelled"].includes(state)
-      ? "status-danger"
-      : ["review", "verifying", "blocked"].includes(state)
-        ? "status-warning"
-        : "text-weak"
-  return ui.option(
-    {
-      key: "radar-task:" + taskID(item),
-      label: String(item.title || item.objective || taskID(item)),
-      selected,
-      onPress,
-      direction: "row",
-      w: "full",
-      minH: 38,
-      pl: 18,
-      pr: 12,
-      gap: 8,
-      align: "center",
-      fill: selected ? "surface-selected" : undefined,
-      hover: "surface-hover",
-      hoverTransition: "instant",
-    },
-    [
-      ui.text(item.reference ? String(item.reference) : "", {
-        size: 11,
-        mono: true,
-        color: "text-weak",
-        w: 44,
-        noWrap: true,
-      }),
-      ui.text(String(item.title || item.objective || "Untitled task"), {
-        size: 12,
-        grow: 1,
-        shrink: true,
-        noWrap: true,
-      }),
-      ui.text(state, { size: 11, color: tone, noWrap: true }),
-    ],
+/** @param {typeof ui} view @param {any[]} sessions @param {any[]} assignments @param {any} state */
+function renderRadarMap(view, sessions, assignments, state) {
+  const architects = sessions.filter(
+    (/** @type {any} */ session) =>
+      session.role === "architect" ||
+      String(session.agent || "")
+        .toLowerCase()
+        .includes("architect"),
   )
+  /** @type {Array<[string, any[]]>} */
+  const groups = [
+    [
+      "Runtime",
+      assignments.filter((/** @type {any} */ item) =>
+        ["preparing", "running"].includes(item.state),
+      ),
+    ],
+    ["Checks", assignments.filter((/** @type {any} */ item) => item.state === "verifying")],
+    [
+      "Waiting",
+      assignments.filter((/** @type {any} */ item) =>
+        ["blocked", "held", "queued"].includes(item.state),
+      ),
+    ],
+  ]
+  /** @param {string} key @param {string} title @param {string | undefined} sub @param {any} tone @param {(() => void) | undefined} [onPress] */
+  const node = (key, title, sub, tone, onPress) =>
+    view.col(
+      {
+        key,
+        w: 140,
+        minH: 50,
+        maxW: 140,
+        px: 10,
+        py: 8,
+        gap: 2,
+        radius: 7,
+        border: tone,
+        borderWidth: 1,
+        fill: "surface-1",
+        align: "start",
+        onPress,
+      },
+      [
+        view.text(title, {
+          size: radarMetrics.nodeTitle,
+          weight: "semibold",
+          wrap: true,
+          shrink: true,
+        }),
+        sub
+          ? view.text(sub, {
+              size: radarMetrics.nodeSub,
+              color: "text-weak",
+              wrap: true,
+              shrink: true,
+            })
+          : null,
+      ],
+    )
+  /** @param {string} key */
+  const connector = (key) => view.col({ key, w: 1, h: 14, fill: "border-weak" })
+  const children = []
+  children.push(node("map:you", "You", "Current project scope", "border-weak"))
+  if (architects[0])
+    children.push(
+      connector("edge:you-architect"),
+      node(
+        "map:architect",
+        "Architect",
+        architects[0].busy ? "Running" : "Idle",
+        architects[0].busy ? "status-info" : "border-weak",
+        () => state.onOpenSession(architects[0].session_id),
+      ),
+    )
+  for (const [label, rows] of groups) {
+    if (!rows.length) continue
+    children.push(
+      connector("edge:" + label),
+      node(
+        "map:" + label,
+        label,
+        rows.length + " tracked",
+        rows.some((/** @type {any} */ item) => item.state === "running")
+          ? "status-info"
+          : "border-weak",
+      ),
+    )
+    const branches = rows
+      .slice(0, 8)
+      .map((/** @type {any} */ row) =>
+        view.col({ key: "branch:" + row.task_id, align: "center", gap: 4 }, [
+          connector("line:" + row.task_id),
+          node(
+            "map-task:" + row.task_id,
+            row.reference || row.title || row.task_id,
+            row.state || row.node_state || "",
+            row.state === "failed" ? "status-danger" : "border-weak",
+            () => state.onSelect(row.task_id),
+          ),
+        ]),
+      )
+    children.push(
+      view.col({ key: "rail:" + label, w: "full", maxW: 420, gap: 0 }, [
+        view.col({ w: "full", h: 1, fill: "border-weak" }),
+        view.row({ w: "full", gap: 8, wrap: true, justify: "center", align: "start" }, branches),
+      ]),
+    )
+  }
+  const selected = assignments.find((/** @type {any} */ item) => item.task_id === state.selectedID)
+  if (selected)
+    children.push(
+      view.col(
+        {
+          key: "map-inspector",
+          w: "full",
+          maxW: 420,
+          mt: 8,
+          px: 12,
+          py: 8,
+          gap: 3,
+          border: "border-weak",
+          borderWidth: 1,
+          fill: "surface-1",
+        },
+        [
+          view.row({ w: "full", gap: 8, align: "center" }, [
+            view.text(selected.reference || selected.task_id, {
+              size: radarMetrics.nodeTitle,
+              mono: true,
+              grow: 1,
+            }),
+            view.text(selected.state || selected.node_state || "", {
+              size: radarMetrics.nodeSub,
+              color: "text-weak",
+            }),
+            state.openTask
+              ? view.button({
+                  text: "Open task",
+                  variant: "ghost",
+                  h: radarMetrics.pickerHeight,
+                  onPress: () => state.onOpenTask(selected.task_id),
+                })
+              : null,
+          ]),
+          view.text(selected.title || "", {
+            size: radarMetrics.note,
+            color: "text-weak",
+            noWrap: true,
+            shrink: true,
+          }),
+        ],
+      ),
+    )
+  return view.col(
+    {
+      key: "map",
+      w: "full",
+      grow: 1,
+      minH: 0,
+      scrollY: true,
+      px: 24,
+      py: 14,
+      gap: 4,
+      align: "center",
+    },
+    children.length
+      ? children
+      : [
+          view.col({ grow: 1, center: true }, [
+            view.text("No mapped activity", { size: radarMetrics.body, color: "text-weak" }),
+          ]),
+        ],
+  )
+}
+
+/** @param {typeof ui} view @param {any} selectedTask @param {any[]} assignments @param {any[]} sessions @param {any} state */
+function renderRadarFlow(view, selectedTask, assignments, sessions, state) {
+  const task =
+    selectedTask ||
+    assignments.find((/** @type {any} */ item) => item.session_id === state.selectedSessionID) ||
+    assignments[0]
+  const session =
+    sessions.find(
+      (/** @type {any} */ item) =>
+        item.session_id === (task?.session_id || state.selectedSessionID),
+    ) || sessions[0]
+  if (!session && !task)
+    return view.col({ key: "flow-empty", grow: 1, center: true, gap: 6 }, [
+      view.text("No tracked sessions", { size: radarMetrics.body, color: "text-weak" }),
+      view.text("Flow will show recorded sessions and model activity.", {
+        size: radarMetrics.note,
+        color: "text-weak",
+      }),
+    ])
+  const current =
+    task?.state || task?.node_state || (session?.busy ? "running" : session?.outcome || "idle")
+  const events = task && Array.isArray(state.planEvents) ? state.planEvents : []
+  const model =
+    task && typeof task.model === "string"
+      ? task.model
+      : task?.model?.model || task?.model?.name || session?.route_model || "Model not recorded"
+  const sessionID = task?.session_id || session?.session_id
+  const calls = Array.isArray(state.live?.calls)
+    ? state.live.calls
+        .filter((/** @type {any} */ call) => call.session_id === sessionID)
+        .slice(0, 12)
+    : []
+  const feed =
+    state.flowTab === "models"
+      ? [
+          view.row({ key: "model-row", w: "full", gap: 8, align: "center" }, [
+            view.text(model, { size: radarMetrics.body, grow: 1, noWrap: true, shrink: true }),
+            view.text((task?.tool_count ?? calls.length) + " calls", {
+              size: radarMetrics.note,
+              color: "text-weak",
+            }),
+          ]),
+        ]
+      : calls.length
+        ? calls.map((/** @type {any} */ call) =>
+            view.row({ key: "flow-call:" + call.id, w: "full", gap: 8, align: "center" }, [
+              view.text(call.tool || "Tool", {
+                size: radarMetrics.sessionModel,
+                color: "text-weak",
+                w: 90,
+                noWrap: true,
+              }),
+              view.text(call.detail || call.status || "observed", {
+                size: radarMetrics.sessionModel,
+                grow: 1,
+                shrink: true,
+                noWrap: true,
+              }),
+              view.text(call.status || "", {
+                size: radarMetrics.sessionModel,
+                color: call.status === "failed" ? "status-danger" : "text-weak",
+                noWrap: true,
+              }),
+            ]),
+          )
+        : [
+            view.text("No tool activity recorded in this window.", {
+              size: radarMetrics.note,
+              color: "text-weak",
+            }),
+          ]
+  const flowRows = sessions.map((/** @type {any} */ item) => {
+    const assignment = assignments.find(
+      (/** @type {any} */ candidate) => candidate.session_id === item.session_id,
+    )
+    const role = radarRole(item)
+    const itemModel =
+      typeof assignment?.model === "string"
+        ? assignment.model
+        : assignment?.model?.model ||
+          assignment?.model?.name ||
+          item.route_model ||
+          "Model not recorded"
+    const itemState =
+      assignment?.state ||
+      assignment?.node_state ||
+      (item.busy ? "running" : item.outcome || "idle")
+    return view.row(
+      { key: "flow-session:" + item.session_id, w: "full", gap: 10, align: "center" },
+      [
+        view.col(
+          {
+            w: "45%",
+            minH: 58,
+            px: 10,
+            py: 8,
+            gap: 2,
+            radius: 7,
+            border: state.selectedSessionID === item.session_id ? "status-info" : "border-weak",
+            borderWidth: 1,
+            fill: state.selectedSessionID === item.session_id ? "surface-selected" : "surface-1",
+            onPress: () =>
+              assignment?.task_id
+                ? state.onSelect(assignment.task_id)
+                : state.onSelectSession(item.session_id),
+          },
+          [
+            view.row({ w: "full", gap: 5, align: "center" }, [
+              view.icon(role.icon, {
+                size: radarMetrics.sessionIcon,
+                color: item.busy ? "status-info" : "icon-weak",
+              }),
+              view.text(role.label, {
+                size: radarMetrics.sessionRole,
+                weight: "semibold",
+                noWrap: true,
+              }),
+              item.title
+                ? view.text(item.title, {
+                    size: radarMetrics.sessionModel,
+                    color: "text-weak",
+                    noWrap: true,
+                    shrink: true,
+                  })
+                : null,
+            ]),
+            view.text(assignment?.reference || item.session_id, {
+              size: radarMetrics.sessionModel,
+              color: "text-weak",
+              noWrap: true,
+              shrink: true,
+            }),
+            view.text(itemState, {
+              size: radarMetrics.sessionWhen,
+              color: itemState === "failed" ? "status-danger" : "text-weak",
+              noWrap: true,
+            }),
+          ],
+        ),
+        view.col({ w: 24, h: 1, fill: "border-weak" }),
+        view.col({ grow: 1, minW: 0, gap: 3 }, [
+          view.text("MODELS", {
+            size: radarMetrics.nodeSub,
+            color: "text-weak",
+            weight: "semibold",
+          }),
+          view.text(itemModel, {
+            size: radarMetrics.body,
+            color: "text-base",
+            noWrap: true,
+            shrink: true,
+          }),
+        ]),
+      ],
+    )
+  })
+  return view.col({ key: "flow", w: "full", grow: 1, minH: 0, px: 16, py: 14, gap: 8 }, [
+    view.col(
+      { key: "flow-graph", w: "full", grow: 1, minH: 0, scrollY: true, gap: 8 },
+      flowRows.length
+        ? flowRows
+        : [
+            view.col({ grow: 1, center: true }, [
+              view.text("No tracked sessions", { size: radarMetrics.body, color: "text-weak" }),
+            ]),
+          ],
+    ),
+    view.row(
+      { w: "full", gap: 2, border: "border-weak", borderWidth: 1, px: 2, py: 2, align: "center" },
+      [
+        view.button({
+          text: "Feed",
+          variant: state.flowTab === "feed" ? "outline" : "ghost",
+          h: radarMetrics.inspectorTab,
+          onPress: () => state.onFlowTab("feed"),
+        }),
+        view.button({
+          text: "Models",
+          variant: state.flowTab === "models" ? "outline" : "ghost",
+          h: radarMetrics.inspectorTab,
+          onPress: () => state.onFlowTab("models"),
+        }),
+        view.text(current, { size: radarMetrics.note, color: "text-weak", grow: 1 }),
+      ],
+    ),
+    view.col(
+      {
+        key: "flow-inspector",
+        w: "full",
+        maxH: 180,
+        minH: radarMetrics.inspectorTab,
+        scrollY: true,
+        gap: 3,
+      },
+      [
+        ...feed,
+        events.length
+          ? view.col({ key: "flow-events", w: "full", gap: 3 }, [
+              view.text("Observed transitions", { size: radarMetrics.note, color: "text-weak" }),
+              ...events.slice(-12).map((/** @type {any} */ event) =>
+                view.row({ key: "event:" + event.id, w: "full", gap: 6, align: "center" }, [
+                  view.text(event.from_state || "·", {
+                    size: radarMetrics.sessionModel,
+                    color: "text-weak",
+                    noWrap: true,
+                  }),
+                  view.col({ w: 14, h: 1, fill: "border-weak" }),
+                  view.text(event.to_state || event.event || "·", {
+                    size: radarMetrics.sessionModel,
+                    grow: 1,
+                    shrink: true,
+                    noWrap: true,
+                  }),
+                  view.text(event.event || "", {
+                    size: radarMetrics.nodeSub,
+                    color: "text-weak",
+                    noWrap: true,
+                  }),
+                ]),
+              ),
+            ])
+          : null,
+        view.row({ w: "full", gap: 8, align: "center" }, [
+          view.text(sessionID || "", {
+            size: radarMetrics.sessionModel,
+            mono: true,
+            color: "text-weak",
+            grow: 1,
+          }),
+          task?.artifact
+            ? view.text("Artifact " + task.artifact, {
+                size: radarMetrics.nodeSub,
+                mono: true,
+                color: "text-weak",
+                noWrap: true,
+              })
+            : null,
+          task && state.openTask
+            ? view.button({
+                text: "Open task",
+                variant: "ghost",
+                h: radarMetrics.pickerHeight,
+                onPress: () => state.onOpenTask(task.task_id),
+              })
+            : null,
+        ]),
+      ],
+    ),
+  ])
 }
 
 module.exports = { registerRadar }

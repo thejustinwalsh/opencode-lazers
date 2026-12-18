@@ -6,6 +6,8 @@ import {
   radarWorkloadColumns,
   radarSchedulerColumns,
   radarJournalColumns,
+  radarPlanEventColumns,
+  radarNodeColumns,
   RADAR_SOURCES,
 } from "../src/streams/sources/radar-ref.ts"
 import { writeRuneGeneratedFile } from "./rune-generated-file.ts"
@@ -17,6 +19,8 @@ const columns = {
   [RADAR_SOURCES.workload]: radarWorkloadColumns,
   [RADAR_SOURCES.scheduler]: radarSchedulerColumns,
   [RADAR_SOURCES.journal]: radarJournalColumns,
+  [RADAR_SOURCES.planEvents]: radarPlanEventColumns,
+  [RADAR_SOURCES.nodes]: radarNodeColumns,
 }
 await writeRuneGeneratedFile(
   fileURLToPath(new URL("../desktop/rune/radar-sources.js", import.meta.url)),

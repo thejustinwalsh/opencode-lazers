@@ -154,13 +154,16 @@ export function formatAxisMoney(value: number) {
   return `$${Math.round(value * 100) / 100 === value ? value.toFixed(2) : value.toFixed(3)}`
 }
 
-const compactTokens = new Intl.NumberFormat("en-US", {
-  notation: "compact",
-  compactDisplay: "short",
-  maximumFractionDigits: 1,
-})
+/** Keep axes compact in both the browser and Rune's JavaScript runtime. */
 export function formatAxisTokens(value: number) {
-  return compactTokens.format(value)
+  const units = ["", "K", "M", "B", "T"]
+  let index = 0
+  let amount = value
+  while (index < units.length - 1 && Math.abs(amount) >= 999.95) {
+    amount /= 1000
+    index++
+  }
+  return `${Number(amount.toFixed(1))}${units[index]}`
 }
 
 export type ChartDatum = {
