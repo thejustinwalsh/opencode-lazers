@@ -71,6 +71,7 @@ import { moduleGeneration } from "./generation.ts"
 import { LruMap, SESSION_MEMO_ENTRIES } from "./process-shared.ts"
 import { acquireCore } from "./registry.ts"
 import type { CoreHandle } from "./registry.ts"
+import { XStateInspectorManager } from "../runner/xstate-inspector-manager.ts"
 
 /** Construction counters, process-wide. Tests compare adapters against core constructions. */
 const countersKey = Symbol.for("lazers.core.counters.v1")
@@ -83,6 +84,7 @@ const built = (name: string) => {
 }
 
 export type LazersCore = {
+  readonly inspector: XStateInspectorManager
   readonly workerAgentSetup: WorkerAgentWorktreeSetup
   readonly repository: TaskRepository
   readonly runnerStore: RunnerStore
@@ -156,6 +158,10 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     hardTimeoutMs: info.options.verificationHardTimeoutMs,
   })
   const repository = new TaskRepository(taskDatabasePath(dataDirectory), info.projectDirectory)
+  const inspector = new XStateInspectorManager({
+    databasePath: repository.path,
+    projectDirectory: repository.projectDirectory,
+  })
   const delegatedAgentProjectKey = projectKeyFor(info.projectDirectory).then(
     (identity) => identity.key,
   )
@@ -526,6 +532,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   const registration = scheduler
 
   const core: LazersCore = {
+    inspector,
     workerAgentSetup,
     repository,
     runnerStore,
@@ -544,6 +551,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   }
   const releaseFallowAnalyzer = acquireFallowAnalyzer()
   const disposeCore = async () => {
+    inspector.dispose()
     scheduler = undefined
     unbindHostRuntime()
     displayBackfill.stop()

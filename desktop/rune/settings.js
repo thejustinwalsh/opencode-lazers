@@ -16,7 +16,7 @@ const row = Object.freeze({ w: "full", minW: 0, gap: 8, align: "center", wrap: t
  * @param {WindowContext} ctx
  */
 function registerSettings(ctx) {
-  const { Dialog, Layout, Server, Sessions, Tabs } = ctx.services
+  const { Dialog, Layout, Server, Sessions, System, Tabs } = ctx.services
   const changed = ctx.CreateSignal()
   /** @type {{id: string, serverId: string, directory: string} | undefined} */
   let session
@@ -33,19 +33,26 @@ function registerSettings(ctx) {
   let capacity
   /** @type {any} */
   let globalCapacity
+  /** @type {any} */
+  let inspectorStatus
+  let inspectorTaskReference = ""
+  let inspectorRelayURL = ""
   let selectedProjectKey = ""
   let error = ""
   let notice = ""
   let busy = ""
   let request = 0
   let used = false
-  /** @type {{session?: {id: string, serverId: string, directory: string}, selectedProjectKey?: string} | undefined} */
+  let developerUsed = false
+  /** @type {{session?: {id: string, serverId: string, directory: string}, selectedProjectKey?: string, inspectorTaskReference?: string, inspectorRelayURL?: string} | undefined} */
   let hot
 
   ctx.BindHotState(
     () => ({
       ...(session ? { session: { ...session } } : {}),
       selectedProjectKey,
+      inspectorTaskReference,
+      inspectorRelayURL,
     }),
     (state) => {
       hot = state
@@ -87,6 +94,27 @@ function registerSettings(ctx) {
     return result?.ok ? result.status : undefined
   }
 
+  /** @param {NonNullable<typeof session>} target */
+  async function refreshInspector(target) {
+    try {
+      const result = await rpc(target, "lazers.inspector", "status", { sessionID: target.id })
+      if (target !== session || task.signal.aborted) return
+      inspectorStatus = result
+      if (typeof result?.taskRef === "string" && !inspectorTaskReference)
+        inspectorTaskReference = result.taskRef
+      if (typeof result?.relayURL === "string" && !inspectorRelayURL)
+        inspectorRelayURL = result.relayURL
+    } catch (cause) {
+      if (target !== session || task.signal.aborted) return
+      inspectorStatus = {
+        enabled: false,
+        taskRef: inspectorTaskReference || null,
+        relayURL: inspectorRelayURL || null,
+        error: String(cause instanceof Error ? cause.message : cause),
+      }
+    }
+  }
+
   /** @param {string} key */
   async function selectProject(key) {
     selectedProjectKey = key
@@ -117,6 +145,8 @@ function registerSettings(ctx) {
       retention = retained
       if (retained.autoDays) retentionDays = retained.autoDays
       models = assignments
+      if (developerUsed) await refreshInspector(target)
+      if (token !== request || task.signal.aborted || target !== session) return
       if (
         !selectedProjectKey ||
         !projects.projects.some((/** @type {any} */ item) => item.key === selectedProjectKey)
@@ -152,6 +182,7 @@ function registerSettings(ctx) {
     data = undefined
     retention = undefined
     retentionPreview = undefined
+    inspectorStatus = undefined
     models = undefined
     capacity = undefined
     globalCapacity = undefined
@@ -159,8 +190,11 @@ function registerSettings(ctx) {
     notice = ""
     busy = ""
     selectedProjectKey = hot?.selectedProjectKey || ""
+    inspectorTaskReference = hot?.inspectorTaskReference || ""
+    inspectorRelayURL = hot?.inspectorRelayURL || ""
     changed.Fire()
-    if (next) void refresh()
+    if (next && used) void refresh()
+    else if (next && developerUsed) void refreshInspector(next).then(() => changed.Fire())
   }
 
   /** @param {string} namespace @param {string} method @param {object} input @param {string} label */
@@ -1299,6 +1333,203 @@ function registerSettings(ctx) {
     ])
   }
 
+  /** @param {string} raw */
+  function inspectorBridgeURL(raw) {
+    if (!/^wss?:\/\/[^/\s?#]+[^\s]*$/i.test(raw)) return undefined
+    return raw.replace(/^wss:/i, "https:").replace(/^ws:/i, "http:")
+  }
+
+  async function startInspector() {
+    const target = session
+    const taskReference = inspectorTaskReference.trim()
+    const relayURL = inspectorRelayURL.trim()
+    if (!target || !taskReference) {
+      error = "Enter a task ID or task reference before starting the watcher."
+      changed.Fire()
+      return
+    }
+    if (!inspectorBridgeURL(relayURL)) {
+      error = "Relay URL must use ws:// or wss://."
+      changed.Fire()
+      return
+    }
+    if (busy || !Server.CanWrite()) return
+    busy = "inspector"
+    error = ""
+    notice = ""
+    changed.Fire()
+    try {
+      const result = await rpc(
+        target,
+        "lazers.inspector",
+        "start",
+        { sessionID: target.id, taskReference, relayURL },
+        30,
+      )
+      if (target !== session || task.signal.aborted) return
+      inspectorStatus = result
+      notice = result?.enabled ? "Stately watcher started." : ""
+      await refreshInspector(target)
+    } catch (cause) {
+      error = String(cause instanceof Error ? cause.message : cause)
+    } finally {
+      if (target === session && !task.signal.aborted) {
+        busy = ""
+        changed.Fire()
+      }
+    }
+  }
+
+  async function stopInspector() {
+    const target = session
+    if (!target || busy || !Server.CanWrite()) return
+    busy = "inspector"
+    error = ""
+    notice = ""
+    changed.Fire()
+    try {
+      const result = await rpc(target, "lazers.inspector", "stop", { sessionID: target.id }, 30)
+      if (target !== session || task.signal.aborted) return
+      inspectorStatus = result
+      notice = "Stately watcher stopped."
+      await refreshInspector(target)
+    } catch (cause) {
+      error = String(cause instanceof Error ? cause.message : cause)
+    } finally {
+      if (target === session && !task.signal.aborted) {
+        busy = ""
+        changed.Fire()
+      }
+    }
+  }
+
+  /** @param {any} view */
+  function developerView(view) {
+    const status = inspectorStatus || {}
+    const enabled = status.enabled === true
+    const taskReference = enabled ? status.taskRef || status.taskReference : inspectorTaskReference
+    const relayURL = enabled ? status.relayURL : inspectorRelayURL
+    const bridgeURL = inspectorBridgeURL(relayURL)
+    const description =
+      status.error ||
+      (status.connection === "connecting"
+        ? "Connecting to relay…"
+        : status.connection === "running"
+          ? "Connected · watching task"
+          : "Stopped")
+    return view.col({ key: "developer-section", w: "full", gap: 8 }, [
+      view.row(row, [
+        view.text("Developer", { size: 13, weight: "semibold" }),
+        view.box({ grow: 1 }),
+        view.button({
+          text: "Refresh status",
+          variant: "ghost",
+          disabled: Boolean(busy),
+          onPress: async () => {
+            if (session) await refreshInspector(session)
+            changed.Fire()
+          },
+        }),
+      ]),
+      view.text(
+        "Monitor task state transitions in Stately. Only machine state and event data is sent.",
+        muted,
+      ),
+      view.settingsList({ key: "developer-inspector-settings" }, [
+        view.settingsRow(
+          {
+            id: "stately-watcher",
+            title: "Stately watcher",
+            description,
+          },
+          view.switch({
+            key: "stately-watcher-switch",
+            label: "Enable Stately watcher",
+            checked: enabled,
+            disabled: Boolean(busy) || !session || !Server.CanWrite(),
+            onChange: (/** @type {any} */ event) =>
+              event?.checked === true ? void startInspector() : void stopInspector(),
+          }),
+        ),
+        view.settingsRow(
+          {
+            id: "stately-task",
+            title: "Task to inspect",
+            description: "Use a durable task ID or an unambiguous task reference.",
+          },
+          view.button({
+            text: taskReference || "Choose task…",
+            variant: "outline",
+            disabled: Boolean(busy) || enabled,
+            onPress: async () => {
+              const value = await Dialog.PromptAsync({
+                title: "Task to inspect",
+                initial: taskReference,
+                placeholder: "PROJ-20 or task UUID",
+              })
+              if (value === null || value === undefined) return
+              inspectorTaskReference = value.trim()
+              changed.Fire()
+            },
+          }),
+        ),
+        view.settingsRow(
+          {
+            id: "stately-relay",
+            title: "Relay WebSocket",
+            description: "The ws:// or wss:// endpoint used by the watcher.",
+          },
+          view.button({
+            text: relayURL || "Not configured",
+            variant: "outline",
+            disabled: Boolean(busy) || enabled,
+            onPress: async () => {
+              const value = await Dialog.PromptAsync({
+                title: "Stately relay WebSocket",
+                initial: relayURL,
+                placeholder: "wss://lazers-stately.localhost:1355",
+              })
+              if (value === null || value === undefined) return
+              inspectorRelayURL = value.trim()
+              error = inspectorBridgeURL(inspectorRelayURL)
+                ? ""
+                : "Relay URL must use ws:// or wss://."
+              changed.Fire()
+            },
+          }),
+        ),
+        view.settingsRow(
+          {
+            id: "stately-open",
+            title: "Open Stately Inspector",
+            description: bridgeURL
+              ? "Opens the HTTP(S) bridge derived from the configured WebSocket relay."
+              : "Enter a valid ws:// or wss:// relay URL first.",
+          },
+          view.button({
+            text: "Open Inspector",
+            variant: "ghost",
+            disabled: !bridgeURL,
+            onPress: () => {
+              if (bridgeURL) System.OpenExternal(bridgeURL)
+            },
+          }),
+        ),
+      ]),
+      view.col({ key: "stately-help", gap: 3, px: 10, py: 8, radius: 5, fill: "surface-1" }, [
+        view.text("Start the relay if the watcher reports it is unavailable", {
+          size: 12,
+          weight: "semibold",
+        }),
+        view.text("bunx --package opencode-lazers lazers-stately", {
+          ...muted,
+          mono: true,
+        }),
+        view.text("Then set the relay WebSocket above and enable the watcher again.", muted),
+      ]),
+    ])
+  }
+
   /** @param {any} view */
   function render(view) {
     const projects = data?.projects || []
@@ -1384,7 +1615,7 @@ function registerSettings(ctx) {
   }
 
   Sessions.RoutedChanged.Connect(() => {
-    if (used) useSession(selectedSession())
+    if (used || developerUsed) useSession(selectedSession())
   })
 
   ctx.AddSettingsPage({
@@ -1395,10 +1626,69 @@ function registerSettings(ctx) {
     render: (view) => {
       if (!used) {
         used = true
-        task.defer(() => useSession(selectedSession()))
+        task.defer(() => {
+          const next = selectedSession()
+          if (
+            session &&
+            next &&
+            session.id === next.id &&
+            session.serverId === next.serverId &&
+            session.directory === next.directory
+          )
+            void refresh()
+          else useSession(next)
+        })
       }
       return view.Memo("lazers-settings", String(changed.Version()), () => render(ui))
     },
+  })
+  ctx.AddSettingsPage({
+    id: "developer",
+    title: "LAZERS Developer",
+    description: "Connect Stately to inspect live task state transitions.",
+    icon: "code",
+    render: (view) => {
+      if (!developerUsed) {
+        developerUsed = true
+        task.defer(() => {
+          const next = selectedSession()
+          if (
+            next &&
+            session?.id === next.id &&
+            session.serverId === next.serverId &&
+            session.directory === next.directory
+          )
+            void refreshInspector(next).then(() => changed.Fire())
+          else useSession(next)
+        })
+      }
+      return view.Memo("lazers-developer", String(changed.Version()), () =>
+        ui.col(
+          {
+            key: "lazers-developer-settings",
+            w: "full",
+            h: "full",
+            minW: 0,
+            minH: 0,
+            scrollY: true,
+            px: 20,
+            py: 16,
+            gap: 12,
+          },
+          [
+            !session ? ui.text("Open a project session to monitor its tasks.", muted) : null,
+            error ? ui.text(error, { ...muted, color: "status-danger" }) : null,
+            notice ? ui.text(notice, { ...muted, color: "status-success" }) : null,
+            developerView(ui),
+          ],
+        ),
+      )
+    },
+  })
+  ctx.AddCommand({
+    id: "lazers-developer",
+    title: "LAZERS: Developer settings",
+    run: () => Layout.OpenSettings("developer"),
   })
   ctx.AddCommand({
     id: "lazers-settings",

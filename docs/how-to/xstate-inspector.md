@@ -5,19 +5,27 @@ completion, task-phase and integration-review rows and sends only IDs, states, m
 failure counters and transition types to Stately. Authored packets, check output, prompts and
 credentials stay out of the inspector stream.
 
-Install dependencies, then start the relay in one terminal.
+From an installed LAZERS package, start a relay with `bunx --package opencode-lazers lazers-stately`.
+
+In a development checkout, start the same relay through Portless in one terminal.
 
 ```sh
 portless run --name lazers-stately -- bun scripts/xstate-inspector-server.ts
 ```
 
-Open the **Visualiser bridge** URL printed by the relay first. In another terminal, paste the **Watch a task** command printed by the relay and replace `PROJ-20` with the task reference from Tasks. If you refresh the browser, restart the watcher to resend the current actors and their machine definitions.
+In native OpenCode, open **Settings → LAZERS Developer**. Enter the task reference or UUID and the
+**Watcher WebSocket** printed by the relay, then enable the Stately watcher. Select **Open Inspector**
+to view its statechart. Disabling the switch stops monitoring that task. The relay can run on a
+different machine when its matching WebSocket and browser URLs are reachable by the server and viewer.
+
+For CLI inspection, open the **Visualiser bridge** then run the **Watch a task** command printed by
+the relay. The bridge replays a bounded history for viewers that connect after the watcher.
 
 The default database is the same `taskDatabasePath()` used by the plugin: `$XDG_DATA_HOME` when
 set, otherwise `$HOME/.local/share`, followed by `opencode/plugins/lazers/tasks.sqlite`. Pass
 `--db` when inspecting a service with an explicit `dataDirectory`.
 
-The bridge embeds Stately’s visualizer and uses the relay’s loopback WebSocket. For a single snapshot without a relay, run `bun scripts/xstate-inspect-task.ts --task PROJ-20 --once`. The watcher sends machine definitions, IDs, event names and counters to the visualizer. Its payload excludes authored packets, prompts and check output.
+The bridge embeds Stately’s visualizer and uses a same-origin WebSocket. For a single snapshot without a relay, run `bun scripts/xstate-inspect-task.ts --task PROJ-20 --once`. The watcher sends machine definitions, IDs, event names and counters to the visualizer. Its payload excludes authored packets, prompts and check output.
 
 The watcher reconstructs the machines from the latest durable rows when it starts. It creates
 these actors from the runtime definitions:

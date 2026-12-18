@@ -84,7 +84,13 @@ import {
 } from "./models/server.ts"
 import { registerManagedUsageTools } from "./managed-usage/tools.ts"
 import { startHeapSampler } from "./diagnostics/heap-sampler.ts"
-import { sectionAsync, sectionEffect, stallProbe, timedHooks } from "./diagnostics/stall-probe.ts"
+import {
+  sectionAsync,
+  sectionEffect,
+  stallProbe,
+  timedHooks,
+  timedRpc,
+} from "./diagnostics/stall-probe.ts"
 import { loadLazersCore } from "./core/load.ts"
 import { nativeEventSubscriptions } from "./core/event-hub.ts"
 import { guidanceLedgerFor, runbook } from "./guidance/index.ts"
@@ -105,6 +111,7 @@ import { registerReadReviewTool } from "./code-review/discussions/read-tool.ts"
 import { registerGambitBuilder } from "./gambits/register.ts"
 import { registerGambits } from "./gambits/rpc.ts"
 import { registerSetupMcp } from "./projects/setup/mcp-transport.ts"
+import { Inspector } from "./runner/xstate-inspector-contract.ts"
 
 /**
  * Per-location adapter. OpenCode boots this once per location, so it only registers
@@ -156,6 +163,45 @@ export default Plugin.define({
       yield* core.workerAgentSetup.register(ctx)
       const { repository, runtime, progress } = core
       const projectID = ctx.location.project.id
+      yield* sectionEffect("setup:Inspector", () =>
+        timedRpc(ctx.rpc)
+          .register(Inspector, {
+            status: (input) =>
+              Effect.promise(async () => {
+                await authorizeRead(
+                  ctx,
+                  { sessionID: input.sessionID },
+                  projectID,
+                  repository.projectDirectory,
+                  "read",
+                )
+                return { ...core.inspector.status(), sessionID: input.sessionID }
+              }),
+            start: (input) =>
+              Effect.promise(async () => {
+                await authorizeRead(
+                  ctx,
+                  { sessionID: input.sessionID },
+                  projectID,
+                  repository.projectDirectory,
+                  "read",
+                )
+                return core.inspector.start(input)
+              }),
+            stop: (input) =>
+              Effect.promise(async () => {
+                await authorizeRead(
+                  ctx,
+                  { sessionID: input.sessionID },
+                  projectID,
+                  repository.projectDirectory,
+                  "read",
+                )
+                return core.inspector.stop()
+              }),
+          })
+          .pipe(Effect.orDie, Effect.asVoid),
+      )
       const projectKey =
         projectKeyOfDirectory(repository, repository.projectDirectory) ??
         (yield* Effect.promise(() => projectKeyFor(repository.projectDirectory))).key
