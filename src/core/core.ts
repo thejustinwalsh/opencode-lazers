@@ -43,7 +43,7 @@ import { nativeContextPermission } from "../context/tools.ts"
 import { configuredAccess, createPriceSourceSettingsStore } from "../models/server.ts"
 import { marketObservationBasis, readDecisionPriceState } from "../models/price-state.ts"
 import { projectKeyFor, registerProject } from "../project-key.ts"
-import { spendCeilingFor } from "../projects/settings.ts"
+import { globalSettings, spendCeilingFor } from "../projects/settings.ts"
 import { startProgressDisplayBackfill } from "../progress/display-backfill.ts"
 import { ProgressRecorder } from "../progress/recorder.ts"
 import { nativeHost } from "../runner/native.ts"
@@ -161,6 +161,8 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   const inspector = new XStateInspectorManager({
     databasePath: repository.path,
     projectDirectory: repository.projectDirectory,
+    enabled: globalSettings(repository).developerMode,
+    generation: info.generation ?? moduleGeneration(),
   })
   const delegatedAgentProjectKey = projectKeyFor(info.projectDirectory).then(
     (identity) => identity.key,

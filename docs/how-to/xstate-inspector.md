@@ -1,25 +1,34 @@
-# Inspecting a routed task
+# Inspecting LAZERS state machines
 
-LAZERS exposes an opt-in developer inspector for one durable task. It reads the task's routed
-completion, task-phase and integration-review rows and sends only IDs, states, machine snapshots,
-failure counters and transition types to Stately. Authored packets, check output, prompts and
-credentials stay out of the inspector stream.
+In native OpenCode, open **Settings → LAZERS Developer**, enable **Developer mode**, then
+select **Open Inspector**. LAZERS starts its own inspection endpoint and discovers the XState
+machine definitions and observable persisted instances in the service's active projects. There
+is no task or relay configuration required. Developer mode is a saved service-wide preference;
+disabling it closes the endpoint and stops its database observation.
 
-From an installed LAZERS package, start a relay with `bunx --package opencode-lazers lazers-stately`.
+The browser's discovery catalog distinguishes machine definitions from persisted instances.
+LAZERS uses pure XState transitions over durable SQL state, so these instances are read-only
+observations of the real state machines, not a second runtime executing the machines. The
+catalog includes definitions that have no current instance. State-bearing tables without an
+authoritative event journal are shown from their current persisted state; event names are not
+invented for them. No authored prompts, check output, or credentials are sent to Stately.
 
-In a development checkout, start the same relay through Portless in one terminal.
+The inspection endpoint binds to loopback by default and advertises a private URL. In a
+proxied development environment, `LAZERS_DEVELOPER_PORT` and `LAZERS_DEVELOPER_URL` can supply
+the listener port and externally accessible HTTPS origin. The viewer uses that same origin
+for its WebSocket. The URL changes whenever the endpoint restarts.
+
+## Task-specific command-line inspection
+
+For headless debugging, the existing standalone helper can still inspect one routed task.
+Start the optional relay in a repository checkout with:
 
 ```sh
 portless run --name lazers-stately -- bun scripts/xstate-inspector-server.ts
 ```
 
-In native OpenCode, open **Settings → LAZERS Developer**. Enter the task reference or UUID and the
-**Watcher WebSocket** printed by the relay, then enable the Stately watcher. Select **Open Inspector**
-to view its statechart. Disabling the switch stops monitoring that task. The relay can run on a
-different machine when its matching WebSocket and browser URLs are reachable by the server and viewer.
-
-For CLI inspection, open the **Visualiser bridge** then run the **Watch a task** command printed by
-the relay. The bridge replays a bounded history for viewers that connect after the watcher.
+Open the **Visualiser bridge** URL, then use the **Watch a task** command printed by the relay.
+The bridge replays a bounded history for viewers that connect after the watcher.
 
 The default database is the same `taskDatabasePath()` used by the plugin: `$XDG_DATA_HOME` when
 set, otherwise `$HOME/.local/share`, followed by `opencode/plugins/lazers/tasks.sqlite`. Pass

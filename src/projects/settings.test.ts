@@ -156,6 +156,7 @@ test("a database written before structured values reads unchanged", () => {
     put.run("k", "spendCeilingTokens", "null")
   })
   expect(globalSettings(repo)).toEqual({
+    developerMode: false,
     globalSlots: 4,
     rootSlots: null,
     reviewPollSeconds: 240,

@@ -46,7 +46,7 @@ import {
   registerPlanningTools,
 } from "./planning/tools.ts"
 import { PlanningStore } from "./planning/store.ts"
-import { projectKeyOfDirectory, projectSettings } from "./projects/settings.ts"
+import { projectKeyOfDirectory, projectSettings, setGlobalSetting } from "./projects/settings.ts"
 import { worktreeCopyOnWriteOption } from "./projects/setting-schemas.ts"
 import { nativeCopyOnWriteGitStrategy } from "./runner/native-worktree-strategy.ts"
 import { projectKeyFor } from "./project-key.ts"
@@ -175,7 +175,7 @@ export default Plugin.define({
                   repository.projectDirectory,
                   "read",
                 )
-                return { ...core.inspector.status(), sessionID: input.sessionID }
+                return core.inspector.status()
               }),
             start: (input) =>
               Effect.promise(async () => {
@@ -186,7 +186,9 @@ export default Plugin.define({
                   repository.projectDirectory,
                   "read",
                 )
-                return core.inspector.start(input)
+                const status = await core.inspector.start()
+                if (status.enabled) setGlobalSetting(repository, "developerMode", true)
+                return status
               }),
             stop: (input) =>
               Effect.promise(async () => {
@@ -197,6 +199,7 @@ export default Plugin.define({
                   repository.projectDirectory,
                   "read",
                 )
+                setGlobalSetting(repository, "developerMode", false)
                 return core.inspector.stop()
               }),
           })
