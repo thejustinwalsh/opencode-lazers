@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite"
+import { planJoin } from "./identity-read.ts"
 
 /**
  * Tables which contain authoritative, persisted machine edges.  This is deliberately smaller
@@ -180,7 +181,7 @@ export function readInspectionEvents(
     const rows = db
       .query<{ id: number; taskID: string; payload: string }, (string | number)[]>(
         `SELECT t.id,t.task_id AS taskID,t.payload
-         FROM runner_transitions t JOIN runner_plans p ON p.id=t.plan_id
+         FROM runner_transitions t JOIN runner_plans p ON ${planJoin(db, "runner_transitions", "t", "p.id")}
          WHERE t.id>? AND t.event='ROUTED_COMPLETION_TRANSITION'
            AND json_valid(t.payload)
            AND t.task_id=json_extract(t.payload,'$.taskIDs[0]')
@@ -193,7 +194,7 @@ export function readInspectionEvents(
       next.routedCompletions =
         db
           .query<{ id: number | null }, (string | number)[]>(
-            `SELECT MAX(t.id) AS id FROM runner_transitions t JOIN runner_plans p ON p.id=t.plan_id
+            `SELECT MAX(t.id) AS id FROM runner_transitions t JOIN runner_plans p ON ${planJoin(db, "runner_transitions", "t", "p.id")}
              WHERE t.id>? AND t.event='ROUTED_COMPLETION_TRANSITION'
                AND json_valid(t.payload)
                AND t.task_id=json_extract(t.payload,'$.taskIDs[0]')
@@ -205,7 +206,7 @@ export function readInspectionEvents(
       more =
         db
           .query<{ one: number }, (string | number)[]>(
-            `SELECT 1 AS one FROM runner_transitions t JOIN runner_plans p ON p.id=t.plan_id
+            `SELECT 1 AS one FROM runner_transitions t JOIN runner_plans p ON ${planJoin(db, "runner_transitions", "t", "p.id")}
              WHERE t.id>? AND t.event='ROUTED_COMPLETION_TRANSITION'
                AND json_valid(t.payload)
                AND t.task_id=json_extract(t.payload,'$.taskIDs[0]')
