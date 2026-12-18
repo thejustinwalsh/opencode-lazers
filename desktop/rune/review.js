@@ -9,7 +9,7 @@ const body = Object.freeze({ size: metrics.body, wrap: true, shrink: true })
 const row = Object.freeze({ w: "full", minW: 0, gap: 8, align: "center", wrap: true })
 
 /** @typedef {{ id: string, server: string, directory: string }} ReviewScope */
-/** @typedef {{ projectDirectory?: string, taskID: string, reference?: string, request?: { mode?: string, planID?: string }, pinned?: boolean }} ReviewOpen */
+/** @typedef {{ projectDirectory?: string, taskID: string, reference?: string, request?: { mode?: string, planID?: string, attemptID?: string, file?: string }, pinned?: boolean }} ReviewOpen */
 
 /** @param {WindowContext} ctx @returns {(session: ReviewScope|any, open: ReviewOpen) => void} */
 function registerReview(ctx) {
@@ -40,6 +40,10 @@ function registerReview(ctx) {
   /** @type {any} */
   let diffDocument
   let taskID = ""
+  /** A Radar file handoff to select after the comparison is populated. */
+  let requestedFile = ""
+  let requestedAttemptID = ""
+  let requestedFileError = ""
   let mode = "task"
   let busy = false
   let error = ""
@@ -64,6 +68,9 @@ function registerReview(ctx) {
     }
     taskID = String(open.taskID)
     mode = open.request?.mode ?? "task"
+    requestedFile = open.request?.file ? String(open.request.file) : ""
+    requestedAttemptID = open.request?.attemptID ?? ""
+    requestedFileError = ""
     selectedFile = undefined
     source = undefined
     sourceBySide = {}
@@ -114,9 +121,34 @@ function registerReview(ctx) {
         .map((result) => [result.side, result.nextPath]),
     )
     filesTruncated = fileCursors.size > 0
-    const rowsBySide = new Map(sideResults.map((result) => [result.side, result.files ?? []]))
+    const exactSideResults = requestedFile
+      ? await Promise.all(
+          (comparison.sides ?? []).map((/** @type {string} */ side) =>
+            rpc("files", {
+              sessionID: reviewTarget.id,
+              comparisonID: comparison.identity.comparisonID,
+              side,
+              changedOnly: true,
+              path: requestedFile,
+              limit: 1,
+            }),
+          ),
+        )
+      : []
+    if (target !== reviewTarget || task.signal.aborted) return
+    const allSideResults = [...sideResults, ...exactSideResults]
+    const rowsBySide = new Map()
+    for (const result of allSideResults)
+      rowsBySide.set(result.side, [...(rowsBySide.get(result.side) ?? []), ...(result.files ?? [])])
     const primarySide = rowsBySide.has("head") ? "head" : comparison.sides?.[0]
-    const primaryRows = primarySide ? (rowsBySide.get(primarySide) ?? []) : []
+    /** @type {any[]} */
+    const primaryRows = primarySide
+      ? [
+          ...new Map(
+            (rowsBySide.get(primarySide) ?? []).map((/** @type {any} */ row) => [row.path, row]),
+          ).values(),
+        ]
+      : []
     const byPath = new Map()
     for (const result of sideResults)
       for (const file of /** @type {any[]} */ (result.files ?? [])) {
@@ -130,7 +162,16 @@ function registerReview(ctx) {
         }
         byPath.set(file.path, current)
       }
-    files = primaryRows.map((/** @type {any} */ file) => byPath.get(file.path) ?? file)
+    const requestedRow = requestedFile
+      ? allSideResults
+          .flatMap((result) => result.files ?? [])
+          .find((/** @type {any} */ file) => file.path === requestedFile)
+      : undefined
+    const visibleRows =
+      requestedRow && !primaryRows.some((file) => file.path === requestedFile)
+        ? [...primaryRows, requestedRow]
+        : primaryRows
+    files = visibleRows.map((/** @type {any} */ file) => byPath.get(file.path) ?? file)
     findings =
       (
         await rpc("findings", {
@@ -140,7 +181,13 @@ function registerReview(ctx) {
         })
       ).findings ?? []
     if (target !== reviewTarget || task.signal.aborted) return
-    selectedFile = files[0]
+    selectedFile = requestedFile
+      ? files.find((/** @type {any} */ file) => file.path === requestedFile)
+      : files[0]
+    requestedFileError =
+      requestedFile && !selectedFile
+        ? `Requested file “${requestedFile}” is not in this comparison.`
+        : ""
     source = undefined
     diffDocument = undefined
     if (selectedFile) await loadSource(selectedFile)
@@ -211,7 +258,8 @@ function registerReview(ctx) {
       const artifacts = revisions.filter((/** @type {any} */ item) => item.artifactRevision)
       /** @type {any} */
       const input = { sessionID: reviewTarget.id, taskID, mode }
-      if (mode === "attempt" && artifacts.at(-1)) input.attemptID = artifacts.at(-1).attemptID
+      if (mode === "attempt") input.attemptID = requestedAttemptID || artifacts.at(-1)?.attemptID
+      if (mode === "live" && requestedAttemptID) input.attemptID = requestedAttemptID
       if (mode === "since" && artifacts.length > 1) {
         input.baseAttemptID = artifacts.at(-2).attemptID
         input.headAttemptID = artifacts.at(-1).attemptID
@@ -221,7 +269,7 @@ function registerReview(ctx) {
         if (!planID) throw new Error("This task has no plan comparison available.")
         input.planID = planID
       }
-      if ((mode === "attempt" || mode === "since") && !artifacts.length)
+      if ((mode === "attempt" && !input.attemptID) || (mode === "since" && !artifacts.length))
         throw new Error("This task has no attempt with recorded work yet.")
       await populateComparison(await rpc("resolve", input))
       const integrationsResult = await Server.RpcAsync(
@@ -331,6 +379,7 @@ function registerReview(ctx) {
     })
     if (picked && picked !== mode) {
       mode = picked
+      requestedAttemptID = ""
       void load()
     }
   }
@@ -647,7 +696,10 @@ function registerReview(ctx) {
                     color: "text-weak",
                     wrap: true,
                   })
-                : view.text("Select a changed file", muted),
+                : view.text(
+                    requestedFileError || "Select a changed file",
+                    requestedFileError ? { ...muted, color: "status-danger" } : muted,
+                  ),
               diffDocument
                 ? view.diffView({
                     key: "review-native-diff",

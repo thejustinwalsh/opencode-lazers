@@ -8,6 +8,13 @@ const sources = require("./radar-sources")
  * operator scope, source and filter. Reads reuse its stream until the host expires it. The host
  * emits changed events without rows, so a matching event schedules one coalesced read.
  *
+ * ```
+ * read(request) ─► open (first) ─► frame ─► rows, before, after
+ *        changed event ─► 0.12 s ─► read ─► onChange(rows)
+ *        every 20 s ─► touch ─► not alive ─► reopen at the same anchor
+ *        events reconnect ─► read every lease once (events are live-only)
+ * ```
+ *
  * @param {WindowContext} ctx
  * @param {{visible?: () => boolean, columns?: Record<string, Record<string, string>>}=} [options]
  */
@@ -33,8 +40,16 @@ function createRadarStreamManager(ctx, options = {}) {
     ])
   }
 
-  /** @param {string} base64 */
+  /**
+   * The frame's bytes. Rune's engine decodes base64 itself in well under a millisecond; indexing
+   * the decoded string a byte at a time costs it tens of milliseconds for a small frame and
+   * grows with the square of the frame, so that loop is only for a host without the built-in.
+   * @param {string} base64
+   */
   async function bytesOf(base64) {
+    const decode = /** @type {any} */ (Uint8Array).fromBase64
+    if (typeof decode === "function")
+      return /** @type {Uint8Array} */ (decode.call(Uint8Array, base64))
     const binary = atob(base64)
     const bytes = new Uint8Array(binary.length)
     let started = Date.now()
@@ -47,6 +62,10 @@ function createRadarStreamManager(ctx, options = {}) {
     }
     return bytes
   }
+  const text = new TextDecoder()
+
+  /** `-1` is the frame's "more": rows remain, uncounted. @param {number} value */
+  const edge = (value) => (value < 0 ? "more" : value)
 
   /** @param {any} frame @param {Record<string,string>} columns */
   async function decodeFrame(frame, columns) {
@@ -78,13 +97,11 @@ function createRadarStreamManager(ctx, options = {}) {
         else {
           const offset = view.getUint32(slot, true)
           const length = view.getUint32(slot + 4, true)
-          const text = new TextDecoder().decode(
-            bytes.subarray(base + offset, base + offset + length),
-          )
+          const cell = text.decode(bytes.subarray(base + offset, base + offset + length))
           try {
-            row[name] = type === "json" ? JSON.parse(text) : text
+            row[name] = type === "json" ? JSON.parse(cell) : cell
           } catch {
-            row[name] = text
+            row[name] = cell
           }
         }
       }
@@ -94,17 +111,42 @@ function createRadarStreamManager(ctx, options = {}) {
         started = Date.now()
       }
     }
-    return rows
+    return {
+      rows,
+      before: edge(view.getFloat64(16, true)),
+      after: edge(view.getFloat64(24, true)),
+    }
   }
 
-  /** @param {any} lease @param {boolean} recover */
-  async function requestFrame(lease, recover = true) {
+  /**
+   * The columns of a frame: a one-row window also carries the source's detail columns.
+   * @param {string} source @param {number} window
+   */
+  function columnsOf(source, window) {
+    const columnSet = /** @type {Record<string, Record<string, string>>} */ (
+      options.columns ?? sources.columns
+    )
+    const detail = /** @type {Record<string, Record<string, string>>} */ (sources.details)[source]
+    return window === 1 && detail && !options.columns
+      ? { ...columnSet[source], ...detail }
+      : columnSet[source]
+  }
+
+  /** @param {any} lease */
+  const current = (lease) => !lease.retired && leases.get(lease.key) === lease
+
+  /** @param {any} lease @param {{method: string, input: any}=} move @param {boolean} recover */
+  async function requestFrame(lease, move, recover = true) {
     if (options.visible && !options.visible()) return []
     const { scope, source, filter, window, operatorTarget } = lease.request
-    const method = lease.opened ? "read" : operatorTarget ? "openOperator" : "open"
+    const method = lease.opened
+      ? (move?.method ?? "read")
+      : operatorTarget
+        ? "openOperator"
+        : "open"
     /** @type {any} */
     const input = lease.opened
-      ? { stream: lease.id }
+      ? { stream: lease.id, ...(move?.input ?? {}) }
       : {
           stream: lease.id,
           source,
@@ -123,16 +165,18 @@ function createRadarStreamManager(ctx, options = {}) {
       timeout: 12,
     })
     if (!result.ok || !result.json || !("output" in result.json)) {
-      const unknown = /unknown_stream|not found|expired/i.test(String(result.error || ""))
-      if (recover && unknown) {
+      const unknown = /unknown_stream|not found|expired|is not open/i.test(
+        String(result.error || ""),
+      )
+      if (recover && unknown && current(lease)) {
         lease.id = newID()
         lease.opened = false
         lease.lastSeq = undefined
-        return requestFrame(lease, false)
+        return requestFrame(lease, undefined, false)
       }
       throw new Error(result.error || "Radar stream is unavailable.")
     }
-    if (lease.retired || leases.get(lease.key) !== lease) {
+    if (!current(lease)) {
       await Server.RpcAsync(
         "lazers.streams",
         "close",
@@ -144,20 +188,35 @@ function createRadarStreamManager(ctx, options = {}) {
     lease.opened = true
     lease.anchor = result.json.output.anchor ?? lease.request.anchor
     lease.lastTouch = Date.now()
+    lease.error = undefined
     const seq = result.json.output.seq
     if (typeof seq === "number" && seq === lease.lastSeq) return lease.rows
-    const columnSet = /** @type {Record<string, Record<string, string>>} */ (
-      options.columns ?? sources.columns
-    )
-    const decoded = await decodeFrame(result.json.output, columnSet[source])
-    if (lease.retired || leases.get(lease.key) !== lease) return []
-    lease.rows = decoded
+    const decoded = await decodeFrame(result.json.output, columnsOf(source, window))
+    if (!current(lease)) return []
+    lease.rows = decoded.rows
+    lease.before = decoded.before
+    lease.after = decoded.after
+    lease.loaded = true
     lease.lastSeq = seq
     return lease.rows
   }
 
   function newID() {
     return "rune-radar-" + Date.now().toString(36) + Math.random().toString(36).slice(2)
+  }
+
+  /** @param {any} lease @param {{method: string, input: any}=} move */
+  function pull(lease, move) {
+    if (lease.pending) return lease.pending
+    lease.pending = requestFrame(lease, move)
+      .catch((/** @type {unknown} */ cause) => {
+        if (current(lease)) lease.error = cause instanceof Error ? cause : new Error(String(cause))
+        throw cause
+      })
+      .finally(() => {
+        lease.pending = undefined
+      })
+    return lease.pending
   }
 
   /** @param {any} request @param {((rows: any[], source: string, request: any) => void)=} onChange */
@@ -174,6 +233,10 @@ function createRadarStreamManager(ctx, options = {}) {
         key,
         request,
         rows: [],
+        before: 0,
+        after: 0,
+        loaded: false,
+        error: undefined,
         lastTouch: 0,
         pending: undefined,
         onChange,
@@ -187,27 +250,26 @@ function createRadarStreamManager(ctx, options = {}) {
       const generation = ++keepAliveGeneration
       task.delay(20, () => keepAlive(generation))
     }
-    if (lease.pending) return lease.pending
-    lease.pending = requestFrame(lease).finally(() => {
-      lease.pending = undefined
-    })
-    return lease.pending
+    return pull(lease)
   }
 
   /** @param {any} lease */
   function schedule(lease) {
-    if (lease.readQueued || disposed || lease.retired || leases.get(lease.key) !== lease) return
+    if (lease.readQueued || disposed || !current(lease)) return
     lease.readQueued = true
     task.delay(0.12, async () => {
       lease.readQueued = false
-      if (disposed || lease.retired || leases.get(lease.key) !== lease) return
+      if (disposed || !current(lease)) return
+      const previous = lease.rows
+      const failed = lease.error
       try {
-        const previous = lease.rows
         const rows = await read(lease.request)
-        if (rows !== previous && !disposed && !lease.retired && leases.get(lease.key) === lease)
+        if ((rows !== previous || failed) && !disposed && current(lease))
           lease.onChange?.(rows, lease.request.source, lease.request)
       } catch {
-        /* the panel's next bounded refresh will surface the failure */
+        // The lease keeps its last rows and records the failure; its owner reads both.
+        if (!disposed && current(lease))
+          lease.onChange?.(lease.rows, lease.request.source, lease.request)
       }
     })
   }
@@ -221,6 +283,11 @@ function createRadarStreamManager(ctx, options = {}) {
         continue
       schedule(lease)
     }
+  })
+  // Events are live-only: after the connection returns every lease may have missed a change.
+  Server.Connected?.Connect((/** @type {boolean} */ up) => {
+    if (disposed || !up) return
+    for (const lease of leases.values()) if (lease.opened) schedule(lease)
   })
 
   /** @param {number} generation */
@@ -236,6 +303,11 @@ function createRadarStreamManager(ctx, options = {}) {
     }
     const now = Date.now()
     for (const lease of leases.values()) {
+      // A lease whose open failed tries again here, as the Solid client does on its lease tick.
+      if (!lease.opened) {
+        if (lease.error) schedule(lease)
+        continue
+      }
       if (now - lease.lastTouch < 20_000) continue
       const { scope } = lease.request
       void Server.RpcAsync(
@@ -245,8 +317,17 @@ function createRadarStreamManager(ctx, options = {}) {
         { server: scope.server, directory: scope.directory, timeout: 5 },
       )
         .then((result) => {
-          if (result.ok) lease.lastTouch = Date.now()
-          else schedule(lease)
+          if (!current(lease)) return
+          // The server answers a lapsed or unknown lease with `alive: false`: reopen it where it was.
+          if (result.ok && result.json?.output?.alive !== false) lease.lastTouch = Date.now()
+          else {
+            if (result.ok) {
+              lease.id = newID()
+              lease.opened = false
+              lease.lastSeq = undefined
+            }
+            schedule(lease)
+          }
         })
         .catch(() => schedule(lease))
     }
@@ -273,7 +354,50 @@ function createRadarStreamManager(ctx, options = {}) {
   }
 
   function closeAll() {
-    for (const lease of leases.values()) close(lease.request)
+    for (const lease of [...leases.values()]) close(lease.request)
+  }
+
+  /** @param {(request: any) => boolean} predicate */
+  function closeWhere(predicate) {
+    for (const lease of [...leases.values()]) {
+      if (predicate(lease.request)) close(lease.request)
+    }
+  }
+
+  /**
+   * What a lease holds now: its rows, the rows outside its window and its last failure.
+   * @param {any} request
+   * @returns {{rows: any[], before: number | "more", after: number | "more", loaded: boolean, error: Error | undefined} | undefined}
+   */
+  function info(request) {
+    const lease = leases.get(keyOf(request))
+    return lease
+      ? {
+          rows: lease.rows,
+          before: lease.before,
+          after: lease.after,
+          loaded: lease.loaded,
+          error: lease.error,
+        }
+      : undefined
+  }
+
+  /**
+   * Move an open lease's window; its owner hears the new rows through `onChange`.
+   * @param {any} request @param {{method: string, input: any}} step
+   */
+  async function move(request, step) {
+    const lease = leases.get(keyOf(request))
+    if (!lease?.opened || disposed) return
+    try {
+      if (lease.pending) await lease.pending.catch(() => {})
+      if (!current(lease)) return
+      await pull(lease, step)
+    } catch {
+      // Recorded on the lease.
+    }
+    if (!disposed && current(lease))
+      lease.onChange?.(lease.rows, lease.request.source, lease.request)
   }
 
   function dispose() {
@@ -284,7 +408,18 @@ function createRadarStreamManager(ctx, options = {}) {
 
   task.signal.addEventListener("abort", dispose, { once: true })
 
-  return { read, close, closeAll, dispose }
+  return {
+    read,
+    close,
+    closeAll,
+    closeWhere,
+    info,
+    /** @param {any} request @param {number} delta */
+    slide: (request, delta) => move(request, { method: "slide", input: { delta } }),
+    /** @param {any} request @param {any} anchor */
+    seek: (request, anchor) => move(request, { method: "seek", input: { anchor } }),
+    dispose,
+  }
 }
 
 module.exports = { createRadarStreamManager, sources }

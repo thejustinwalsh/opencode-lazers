@@ -72,7 +72,11 @@ module.exports = plugin.defineWindow((ctx) => {
   })
   registerPlanning(ctx)
   registerModels(ctx)
-  const openRadar = registerRadar(ctx, { openTask })
+  const openRadar = registerRadar(ctx, {
+    openTask,
+    openTrajectory: openTask.trajectory,
+    openReview,
+  })
   registerDashboard(ctx, { openTask })
   registerSettings(ctx)
   registerGambits(ctx)

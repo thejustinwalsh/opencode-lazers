@@ -121,13 +121,12 @@ export class CodeReviewResolver {
     if (!comparison || comparison.identity.projectID !== this.projectID)
       throw new Error("Exact comparison is unavailable")
     const limit = input.limit ?? 100
-    const rows = this.store.files(
-      input.comparisonID,
-      input.side,
-      input.changedOnly,
-      limit,
-      input.afterPath,
-    )
+    const rows = input.path
+      ? (() => {
+          const row = this.store.file(input.comparisonID, input.side, input.path)
+          return row && (!input.changedOnly || row.changed) ? [row] : []
+        })()
+      : this.store.files(input.comparisonID, input.side, input.changedOnly, limit, input.afterPath)
     return {
       comparisonID: input.comparisonID,
       side: input.side,

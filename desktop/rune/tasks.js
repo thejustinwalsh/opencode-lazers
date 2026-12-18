@@ -645,6 +645,19 @@ function registerTasks(ctx, options = {}) {
         .catch(() => {})
     },
   })
+  /**
+   * Open a task's Trajectory from another panel. The detail is the bounded read the inspector
+   * makes; a task this session cannot read opens nothing.
+   * @param {TaskScope} scope
+   * @param {string} taskID
+   */
+  openTask.trajectory = async (scope, taskID) => {
+    if (!scope?.id || !scope.server || !scope.directory || !taskID) return
+    const found = await rpc(scope, "nativeDetail", { sessionID: scope.id, taskID }).catch(
+      () => undefined,
+    )
+    if (found?.status === "found" && !task.signal.aborted) return openTrajectory(scope, found)
+  }
   return openTask
 }
 

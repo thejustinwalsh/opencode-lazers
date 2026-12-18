@@ -11,6 +11,7 @@ for (const generator of [
   "port-rune-radar-sources",
   "port-rune-model-sources",
   "port-rune-model-chart",
+  "port-rune-radar-models",
   "port-rune-token-speed",
 ]) {
   const check = Bun.spawn([process.execPath, `scripts/${generator}.ts`, "--check"], {

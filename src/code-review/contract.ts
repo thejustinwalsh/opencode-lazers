@@ -72,6 +72,8 @@ export const CodeReviewFilesInputSchema = z.strictObject({
   comparisonID: z.string().regex(/^[0-9a-f]{64}$/),
   side: CodeReviewSideSchema,
   changedOnly: z.boolean().optional(),
+  /** Resolve one exact path without requiring the caller to page through the inventory. */
+  path: CodeReviewRelativePathSchema.optional(),
   afterPath: CodeReviewRelativePathSchema.optional(),
   limit: z.int().min(1).max(100).optional(),
 })
