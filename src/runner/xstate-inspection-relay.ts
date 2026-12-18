@@ -1,4 +1,4 @@
-const statelyOrigin = "https://stately.ai"
+import { renderInspectionGraph, type InspectionGraph } from "./xstate-inspection-graph.ts"
 const tokenBytes = 24
 
 export type InspectionDefinition = {
@@ -73,123 +73,136 @@ const catalogForBrowser = (catalog: InspectionCatalog) => ({
 })
 
 export function inspectionRelayPage(tokenValue: string) {
-  const escapedToken = tokenValue.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
   return `<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>LAZERS · State machines</title>
-  <style>
-    :root { color-scheme: dark; font: 14px/1.4 ui-sans-serif,system-ui,sans-serif; background:#111214; color:#e9e9eb; }
-    * { box-sizing:border-box; }
-    body { margin:0; min-height:100vh; display:grid; grid-template-rows:auto 1fr; background:#111214; }
-    header { padding:18px 24px 14px; border-bottom:1px solid #2d2e33; display:flex; align-items:baseline; gap:12px; }
-    h1 { font-size:16px; font-weight:600; margin:0; letter-spacing:.01em; }
-    #summary { color:#989aa3; font-size:12px; }
-    .window { color:#777983; font-size:11px; margin-left:auto; }
-    main { display:grid; grid-template-columns:minmax(260px,360px) minmax(0,1fr); min-height:0; }
-    #catalog { overflow:auto; padding:16px; border-right:1px solid #2d2e33; }
-    .machine { width:100%; text-align:left; padding:10px 12px; margin-bottom:6px; border:1px solid transparent; border-radius:6px; background:#17181b; color:inherit; cursor:pointer; font:inherit; }
-    .machine:hover { background:#1e2025; } .machine[aria-pressed="true"] { border-color:#7d9cf6; background:#1e2536; }
-    .machine:focus-visible { outline:2px solid #7d9cf6; outline-offset:2px; }
-    .machine-name { overflow-wrap:anywhere; }
-    details { margin:6px 0 12px; color:#989aa3; } pre { max-height:300px; overflow:auto; font-size:11px; }
-    .machine-name { font-weight:600; color:#f3f3f5; }
-    .machine-meta { color:#989aa3; font-size:12px; margin-top:5px; }
-    .state { color:#a9c4ff; font-family:ui-monospace,SFMono-Regular,monospace; }
-    #viewer { min-width:0; min-height:0; background:#0d0e10; }
-    iframe { display:block; width:100%; height:100%; min-height:520px; border:0; }
-    .empty { color:#989aa3; padding:12px 0; }
-    @media (max-width: 720px) { main { grid-template-columns:1fr; grid-template-rows:auto minmax(420px,1fr); } #catalog { max-height:38vh; border-right:0; border-bottom:1px solid #2d2e33; } }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LAZERS · State machines</title>
+<style>
+  :root { color-scheme:dark; font:14px/1.4 ui-sans-serif,system-ui,sans-serif; background:#111214; color:#e9e9eb; }
+  * { box-sizing:border-box; } body { margin:0; height:100vh; display:grid; grid-template-rows:auto 1fr; }
+  header { display:flex; align-items:baseline; padding:16px 22px; gap:12px; border-bottom:1px solid #2d2e33; }
+  h1 { font-size:16px; font-weight:600; margin:0; } #summary,.muted { color:#989aa3; font-size:12px; }
+  #connection { margin-left:auto; font-size:12px; color:#989aa3; } #connection.live { color:#92d7ae; }
+  main { display:grid; grid-template-columns:minmax(240px,300px) minmax(0,1fr); min-height:0; }
+  #catalog { overflow:auto; padding:12px; border-right:1px solid #2d2e33; }
+  .machine { width:100%; text-align:left; padding:9px 12px; margin-bottom:4px; border:1px solid transparent; border-radius:5px; background:#17181b; color:inherit; cursor:pointer; font:inherit; }
+  .machine:hover { background:#1e2025; } .machine[aria-pressed="true"] { border-color:#7d9cf6; background:#1e2536; }
+  .machine-name { font-size:13px; font-weight:550; } .machine-meta { color:#989aa3; font-size:11px; margin-top:3px; }
+  .state { color:#a9c4ff; font-family:ui-monospace,SFMono-Regular,monospace; }
+  #viewer { min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(200px,1fr) minmax(100px,17vh); }
+  .toolbar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:12px 18px; border-bottom:1px solid #2d2e33; }
+  .toolbar h2 { margin:0; font-size:14px; font-weight:600; } .toolbar select { max-width:min(420px,100%); }
+  .toolbar button,select { font:inherit; padding:5px 8px; background:#1e2025; color:inherit; border:1px solid #3b3e46; border-radius:5px; }
+  #current-state { margin-left:auto; color:#a9c4ff; font-family:ui-monospace,SFMono-Regular,monospace; }
+  #diagram { overflow:auto; padding:12px; background:#131417; }
+  #diagram svg { display:block; width:100%; height:100%; max-width:none; }
+  #diagram .node { opacity:.85; } #diagram .edge { opacity:.05; } #diagram .edge text { opacity:0; } #diagram.show-all .edge { opacity:.7; } #diagram.show-all .edge text,#diagram .edge.outgoing text,#diagram .edge.observed text { opacity:1; }
+  #diagram .edge.outgoing { opacity:.83; } #diagram .edge.observed { opacity:1; }
+  #diagram .node.active { opacity:1; } #diagram .node.active path,#diagram .node.active polygon { fill:#273b60; stroke:#93b3ff; stroke-width:2.5; }
+  #diagram .edge.observed path { stroke:#8bb9ff; stroke-width:2; } #diagram .edge.observed polygon { fill:#8bb9ff; stroke:#8bb9ff; } #diagram .edge.observed text { fill:#bfd5ff; }
+  #timeline { overflow:auto; border-top:1px solid #2d2e33; padding:12px 18px; } #timeline h3 { font-size:12px; margin:0 0 10px; color:#a4a7b0; }
+  .transition { display:flex; gap:14px; align-items:baseline; padding:6px 0; border-bottom:1px solid #26282d; font-size:12px; } .transition time { color:#989aa3; } .transition strong { color:#bcd1ff; }
+  @media(max-width:780px) { main { grid-template-columns:1fr; grid-template-rows:minmax(80px,30vh) 1fr; } #catalog { border-bottom:1px solid #2d2e33; } }
+</style>
 </head>
 <body>
-  <header><h1>LAZERS · State machines</h1><span id="summary">Discovering…</span><span id="window" class="window">Bounded observation · live while this page is open</span></header>
-  <main><section id="catalog" aria-live="polite"><div class="empty">Loading machine catalog…</div></section>
-    <section id="viewer"><iframe id="stately" title="Stately state machine inspector" referrerpolicy="no-referrer" src="${statelyOrigin}/inspect?rightPanel=actors"></iframe></section>
-  </main>
-  <script>
-    const token = "${escapedToken}";
-    const catalog = document.getElementById("catalog");
-    const summary = document.getElementById("summary");
-    const iframe = document.getElementById("stately");
-    const origin = '${statelyOrigin}';
-    let connected = false, selected = null, current = {definitions:[],instances:[]};
-    const actors = new Map(), snapshots = new Map();
-    const forward = message => {
-      if (connected && (!selected || actors.get(message.sessionId)?.name === selected))
-        iframe.contentWindow.postMessage(message, origin);
-    };
-    function replay() {
-      for (const actor of actors.values()) forward(actor);
-      for (const snapshot of snapshots.values()) forward(snapshot);
+<header><h1>LAZERS · State machines</h1><span id="summary">Discovering…</span><span id="connection">Connecting…</span></header>
+<main><section id="catalog" aria-label="Discovered machines"></section>
+<section id="viewer"><div class="toolbar"><h2 id="machine-title">State chart</h2><select id="instance" aria-label="Observed instance"></select><button id="all-edges" aria-pressed="false">All edges</button><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button><button id="fit">Fit</button><span id="current-state"></span></div><div id="diagram" aria-label="State chart">Loading machine graph…</div><section id="timeline" aria-label="Live transitions"><h3>Live transitions</h3><div id="history" class="muted">Waiting for a committed transition…</div></section></section></main>
+<script>
+const token = ${JSON.stringify(tokenValue)};
+const byId = id => document.getElementById(id);
+const catalog = byId('catalog'), diagram = byId('diagram'), instance = byId('instance');
+let current = {definitions:[],instances:[]}, selected, selectedActor, graph, revision = 0, zoom = 100;
+const snapshots = new Map(), history = [], graphs = new Map();
+const escapeHTML = value => String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+const query = path => path + '?token=' + encodeURIComponent(token);
+function renderCatalog() {
+  const {definitions,instances} = current;
+  byId('summary').textContent = definitions.length + ' definitions · ' + instances.length + ' persisted instances';
+  catalog.innerHTML = definitions.map(def => {
+    const rows = instances.filter(row => row.machineID === def.id), counts = new Map();
+    for (const row of rows) counts.set(row.value,(counts.get(row.value)||0)+1);
+    const meta = rows.length ? rows.length + ' observed · ' + [...counts].map(([state,n])=>'<span class="state">'+escapeHTML(state)+'</span> '+n).join(' · ') : 'No observed instances';
+    return '<button class="machine" data-machine="'+escapeHTML(def.id)+'" aria-pressed="'+String(selected===def.id)+'"><div class="machine-name">'+escapeHTML(def.id)+'</div><div class="machine-meta">'+meta+'</div></button>';
+  }).join('');
+}
+function renderInstances() {
+  const rows = current.instances.filter(row => row.machineID === selected);
+  if (!rows.some(row => row.id === selectedActor)) selectedActor = rows[0]?.id;
+  const options = rows.map(row => '<option value="'+escapeHTML(row.id)+'">'+escapeHTML(row.id)+' · '+escapeHTML(snapshots.get(row.id) ?? row.value)+'</option>').join('');
+  if (instance.dataset.options !== options) { instance.innerHTML = options || '<option>No persisted instances</option>'; instance.dataset.options = options; }
+  instance.disabled = !rows.length;
+  if (selectedActor) instance.value = selectedActor;
+}
+function renderState() {
+  const row = current.instances.find(row => row.id === selectedActor);
+  const state = snapshots.get(selectedActor) ?? row?.value;
+  byId('current-state').textContent = state || 'Definition only';
+  const latest = history.find(edge => edge.id === selectedActor);
+  if (graph) {
+    for (const node of graph.nodes) byId(node.id)?.classList.toggle('active',node.value === state);
+    for (const edge of graph.edges) {
+      const element = byId(edge.id);
+      element?.classList.toggle('outgoing',edge.from === state);
+      element?.classList.toggle('observed',!!latest && latest.from === edge.from && latest.to === edge.to && edge.events.includes(latest.event));
     }
-    window.addEventListener('message', event => {
-      if (event.source !== iframe.contentWindow || event.origin !== origin || event.data?.type !== '@statelyai.connected') return;
-      if (!connected) { connected = true; replay(); }
-    });
-    const escapeHTML = value => String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-    function render(payload) {
-      current = payload;
-      const definitions = payload.definitions ?? [];
-      const instances = payload.instances ?? [];
-      const ids = new Set(instances.map(instance => instance.id));
-      for (const id of actors.keys()) if (!ids.has(id)) { actors.delete(id); snapshots.delete(id); }
-      const byMachine = new Map();
-      for (const instance of instances) {
-        if (!byMachine.has(instance.machineID)) byMachine.set(instance.machineID, []);
-        byMachine.get(instance.machineID).push(instance);
-      }
-      summary.textContent = definitions.length + ' definitions · ' + instances.length + ' persisted instances';
-      if (payload.limitPerMachinePerProject) document.getElementById("window").textContent = "Up to " + payload.limitPerMachinePerProject + " instances per machine per project";
-      const row = (id, title, meta) => '<button class="machine" data-machine="' + escapeHTML(id) + '" aria-pressed="' + String(selected === (id || null)) + '"><div class="machine-name">' + escapeHTML(title) + '</div><div class="machine-meta">' + meta + '</div></button>';
-      catalog.innerHTML = row('', 'All machines', instances.length + ' observed instances') + definitions.map(definition => {
-        const observed = byMachine.get(definition.id) ?? [];
-        const states = new Map();
-        for (const instance of observed) states.set(instance.value, (states.get(instance.value) ?? 0) + 1);
-        const statuses = [...states].map(([state, count]) => '<span class="state">' + escapeHTML(state) + '</span> ' + count).join(' · ');
-        const meta = observed.length ? observed.length + ' observed · ' + statuses : 'Definition available · no observed instances';
-        const details = selected === definition.id ? '<details><summary>Machine definition</summary><pre>' + escapeHTML(JSON.stringify(definition.config, null, 2)) + '</pre></details>' : '';
-        return row(definition.id, definition.id, meta) + details;
-      }).join('');
+  }
+  const events = history.filter(edge => edge.id === selectedActor).slice(0,40);
+  byId('history').innerHTML = events.length ? events.map(edge => '<div class="transition"><time>'+escapeHTML(edge.time)+'</time><span>'+escapeHTML(edge.from || 'Unknown')+' → '+escapeHTML(edge.to)+'</span><strong>'+escapeHTML(edge.event)+'</strong></div>').join('') : 'Waiting for a committed transition…';
+}
+async function selectMachine(id) {
+  if (!id) return;
+  selected = id; selectedActor = undefined; graph = undefined; zoom = 100;
+  byId('machine-title').textContent = id; renderCatalog(); renderInstances(); renderState();
+  diagram.textContent = 'Rendering state chart…';
+  const request = ++revision;
+  try {
+    if (!graphs.has(id)) {
+      const response = await fetch(query('/graph')+'&machine='+encodeURIComponent(id));
+      if (!response.ok) throw Error(await response.text());
+      graphs.set(id,await response.json());
     }
-    catalog.addEventListener('click', event => {
-      const control = event.target.closest('button[data-machine]');
-      if (!control) return;
-      const next = control.dataset.machine || null;
-      if (next === selected) return;
-      selected = next;
-      connected = false;
-      iframe.src = origin + '/inspect?rightPanel=actors';
-      render(current);
-    });
-    let refreshVersion = 0;
-    async function refresh() {
-      const requested = ++refreshVersion;
-      const response = await fetch('/machines?token=' + encodeURIComponent(token), { cache: 'no-store' });
-      if (!response.ok) throw new Error("Catalog unavailable");
-      const data = await response.json(); if (requested === refreshVersion) render(data);
-    }
-    const endpoint = new URL(window.location.href);
-    endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
-    const socket = new WebSocket(endpoint);
-    const showError = () => { summary.textContent = 'Machine catalog unavailable'; };
-    socket.addEventListener('open', () => refresh().catch(showError));
-    socket.addEventListener('close', () => { summary.textContent = "Developer inspector disconnected"; });
-    socket.addEventListener('message', event => {
-      try {
-        const message = JSON.parse(event.data);
-        if (message?.type === 'lazers.catalog') { refresh().catch(showError); return; }
-        if (message.type === '@xstate.actor') actors.set(message.sessionId, message);
-        if (message.type === '@xstate.snapshot') snapshots.set(message.sessionId, message);
-        forward(message);
-      } catch {}
-    });
-    refresh().catch(showError);
-  </script>
-</body>
-</html>`
+    if (request !== revision) return;
+    graph = graphs.get(id);
+    const svg = new DOMParser().parseFromString(graph.svg,'image/svg+xml').documentElement;
+    if (svg.localName !== 'svg') throw Error('Graphviz returned an invalid diagram');
+    diagram.replaceChildren(document.importNode(svg,true)); renderState();
+  } catch(error) { if (request === revision) diagram.textContent = error.message; }
+}
+catalog.addEventListener('click',event => { const button=event.target.closest('button[data-machine]'); if(button && button.dataset.machine !== selected) void selectMachine(button.dataset.machine); });
+instance.addEventListener('change',()=>{selectedActor=instance.value;renderState();});
+byId('all-edges').addEventListener('click',event=>{const enabled=diagram.classList.toggle('show-all');event.currentTarget.setAttribute('aria-pressed',String(enabled));});
+function resize(delta) { zoom=Math.max(40,Math.min(300,zoom+delta)); const svg=diagram.querySelector('svg'); if(svg) {svg.style.width=zoom+'%';svg.style.height=zoom+'%';} }
+byId('zoom-in').addEventListener('click',()=>resize(25)); byId('zoom-out').addEventListener('click',()=>resize(-25)); byId('fit').addEventListener('click',()=>resize(100-zoom));
+let refreshVersion = 0;
+async function refresh() {
+  const version=++refreshVersion, response=await fetch(query('/machines'),{cache:'no-store'});
+  if(!response.ok) throw Error('Catalog unavailable');
+  const data=await response.json(); if(version!==refreshVersion) return;
+  current=data;
+  const ids=new Set(data.instances.map(row=>row.id)); for(const id of snapshots.keys()) if(!ids.has(id)) snapshots.delete(id);
+  if (!selected) { void selectMachine(data.definitions.find(def => data.instances.some(row=>row.machineID===def.id))?.id ?? data.definitions[0]?.id); return; }
+  renderCatalog(); renderInstances(); renderState();
+}
+const endpoint=new URL(location.href); endpoint.protocol=endpoint.protocol==='https:'?'wss:':'ws:';
+const socket=new WebSocket(endpoint);
+const showError=()=>{byId('summary').textContent='Machine catalog unavailable';};
+socket.addEventListener('open',()=>{byId('connection').textContent='Live · local';byId('connection').classList.add('live');refresh().catch(showError);});
+socket.addEventListener('close',()=>{byId('connection').textContent='Disconnected';byId('connection').classList.remove('live');});
+socket.addEventListener('message',event=>{
+  const message=JSON.parse(event.data);
+  if(message.type==='lazers.catalog') { refresh().catch(showError); return; }
+  if(message.type==='lazers.transition') {
+    history.unshift({...message,time:new Date().toLocaleTimeString()}); if(history.length>500) history.pop();
+    if(message.id===selectedActor) renderState();
+  }
+  if(message.type==='@xstate.snapshot' && typeof message.snapshot?.value==='string') { snapshots.set(message.sessionId,message.snapshot.value); if(message.sessionId===selectedActor) {renderInstances(); renderState();} }
+});
+refresh().catch(showError);
+</script></body></html>`
 }
 
 /** Start a tokenized, read-only Stately discovery relay. Network is created only when called. */
@@ -197,6 +210,7 @@ export function startInspectionRelay(options: InspectionRelayOptions): Inspectio
   const expectedToken = token()
   const viewers = new Set<RelaySocket>()
   let closed = false
+  const graphs = new Map<string, Promise<InspectionGraph>>()
 
   const host = process.env.LAZERS_DEVELOPER_HOST ?? "127.0.0.1"
   const configuredPort = process.env.LAZERS_DEVELOPER_PORT
@@ -217,13 +231,33 @@ export function startInspectionRelay(options: InspectionRelayOptions): Inspectio
   const server = Bun.serve<{ token: string }>({
     hostname: host,
     port,
-    fetch(request, instance) {
+    async fetch(request, instance) {
       const requestURL = new URL(request.url)
       if (!authorized(request, expectedToken)) return new Response("Unauthorized", { status: 401 })
       if (requestURL.pathname === "/machines")
         return Response.json(catalogForBrowser(options.catalog()), {
           headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" },
         })
+      if (requestURL.pathname === "/graph") {
+        const id = requestURL.searchParams.get("machine") ?? ""
+        const definition = options.catalog().definitions.find((candidate) => candidate.id === id)
+        if (!definition) return new Response("Unknown machine", { status: 404 })
+        try {
+          let graph = graphs.get(id)
+          if (!graph) {
+            graph = renderInspectionGraph(definition.config)
+            graphs.set(id, graph)
+          }
+          return Response.json(await graph, {
+            headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" },
+          })
+        } catch (error) {
+          graphs.delete(id)
+          return new Response(error instanceof Error ? error.message : String(error), {
+            status: 503,
+          })
+        }
+      }
       if (requestURL.pathname !== "/") return new Response("Not found", { status: 404 })
       if (instance.upgrade(request, { data: { token: expectedToken } })) return
       return new Response(inspectionRelayPage(expectedToken), {

@@ -288,6 +288,17 @@ class InspectionService {
     for (const edge of batch?.events ?? []) {
       const instance = next.get(edge.id) ?? run.instances.get(edge.id)
       if (!instance || !run.actorMessages.has(edge.id)) continue
+      const from =
+        edge.context?.from ?? latestEdge.get(edge.id) ?? run.instances.get(edge.id)?.value
+      run.relay?.publish(
+        JSON.stringify({
+          type: "lazers.transition",
+          id: edge.id,
+          from,
+          to: edge.value,
+          event: edge.event,
+        }),
+      )
       run.inspector.event(edge.id, { type: edge.event }, { source: "lazers-runtime" })
       const snapshot = snapshotOf({
         ...instance,

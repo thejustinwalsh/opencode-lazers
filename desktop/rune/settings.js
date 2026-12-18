@@ -1392,7 +1392,7 @@ function registerSettings(ctx) {
             : "Off")
     return view.col({ key: "developer-section", w: "full", gap: 8 }, [
       view.text(
-        "Discover the runtime’s XState machine catalog and inspect persisted instances in Stately.",
+        "Discover the runtime’s XState machine catalog and inspect persisted instances in a local state chart.",
         muted,
       ),
       view.settingsList({ key: "developer-inspector-settings" }, [
@@ -1415,7 +1415,7 @@ function registerSettings(ctx) {
           ? view.settingsRow(
               {
                 id: "stately-open",
-                title: "Stately Inspector",
+                title: "State machine inspector",
                 description:
                   "Discover machine definitions and inspect the live persisted instances.",
               },
@@ -1545,7 +1545,7 @@ function registerSettings(ctx) {
   ctx.AddSettingsPage({
     id: "developer",
     title: "LAZERS Developer",
-    description: "Inspect live LAZERS state machines in Stately.",
+    description: "Inspect live LAZERS state machines locally.",
     icon: "code",
     render: (view) => {
       if (!developerUsed) {

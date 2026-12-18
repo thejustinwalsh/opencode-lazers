@@ -6,12 +6,14 @@ machine definitions and observable persisted instances in the service's active p
 is no task or relay configuration required. Developer mode is a saved service-wide preference;
 disabling it closes the endpoint and stops its database observation.
 
+The browser renders each machine locally with the host’s Graphviz `dot` command. Install Graphviz with `brew install graphviz` on macOS or your operating system’s package manager. Graphs require no Stately account or internet connection. Select any machine, then a persisted instance to highlight its current state, outgoing edges and most recent recorded transition. The timeline follows committed transitions while the inspector is open. The All edges control shows the complete definition.
+
 The browser's discovery catalog distinguishes machine definitions from persisted instances.
 LAZERS uses pure XState transitions over durable SQL state, so these instances are read-only
 observations of the real state machines, not a second runtime executing the machines. The
 catalog includes definitions that have no current instance. State-bearing tables without an
 authoritative event journal are shown from their current persisted state; event names are not
-invented for them. No authored prompts, check output, or credentials are sent to Stately.
+invented for them. No authored prompts, check output, or credentials are sent to the local viewer.
 
 The inspection endpoint binds to loopback by default and advertises a private URL. In a
 proxied development environment, `LAZERS_DEVELOPER_PORT` and `LAZERS_DEVELOPER_URL` can supply
