@@ -8,6 +8,8 @@ import {
   type CodeReviewComparisonIdentity,
   type CodeReviewHistory,
   type CodeReviewHistoryInput,
+  type CodeReviewFilesInput,
+  type CodeReviewFilesOutput,
   type CodeReviewMarkReviewedInput,
   type CodeReviewReviewedBaseline,
   type CodeReviewReviewedInput,
@@ -111,6 +113,37 @@ export class CodeReviewResolver {
         page.length > limit && last
           ? { startedAt: last.started_at, attemptNumber: last.number, attemptID: last.id }
           : null,
+    }
+  }
+
+  files(input: Omit<CodeReviewFilesInput, "sessionID">): CodeReviewFilesOutput {
+    const comparison = this.store.comparison(input.comparisonID)
+    if (!comparison || comparison.identity.projectID !== this.projectID)
+      throw new Error("Exact comparison is unavailable")
+    const limit = input.limit ?? 100
+    const rows = this.store.files(
+      input.comparisonID,
+      input.side,
+      input.changedOnly,
+      limit,
+      input.afterPath,
+    )
+    return {
+      comparisonID: input.comparisonID,
+      side: input.side,
+      truncated: rows.length > limit,
+      nextPath: rows.length > limit ? (rows[limit - 1]?.path ?? null) : null,
+      files: rows.slice(0, limit).map((row) => ({
+        path: row.path,
+        side: row.side,
+        objectID: row.objectID,
+        size: row.size,
+        kind: row.kind,
+        status: row.status,
+        changed: row.changed,
+        hunks: row.hunks,
+        attributionTaskIDs: row.attributionTaskIDs,
+      })),
     }
   }
 

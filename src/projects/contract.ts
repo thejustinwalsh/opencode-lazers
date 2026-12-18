@@ -205,6 +205,29 @@ export type ProjectsListing = {
   globalPause: Pause | null
   globalSettings: z.infer<typeof GlobalSettingsView>
 }
+
+const PauseViewSchema = z.strictObject({
+  reason: z.string(),
+  by: z.string(),
+  at: z.number(),
+})
+const NativeProjectViewSchema = z.strictObject({
+  key: z.string(),
+  code: z.string(),
+  name: z.string(),
+  checkouts: z.array(z.string()),
+  loaded: z.boolean(),
+  pause: PauseViewSchema.nullable(),
+  architectContact: z.strictObject({ reason: z.string() }).nullable(),
+  settings: ProjectSettingsView,
+  profile: z.strictObject({ state: z.enum(["none", "active"]), revision: z.int().optional() }),
+})
+export const NativeSettingsOutput = z.strictObject({
+  projects: z.array(NativeProjectViewSchema),
+  globalPause: PauseViewSchema.nullable(),
+  globalSettings: GlobalSettingsView,
+})
+export type NativeSettingsView = z.infer<typeof NativeSettingsOutput>
 /** A project as the Projects section shows it (a `projects.list` row, `overview-view.ts`). */
 export type ProjectView = {
   key: string
@@ -281,6 +304,11 @@ export const Projects = Rpc.define({
   id: "lz.projects",
   events: {},
   methods: {
+    /** Native Rune's bounded settings snapshot; writes continue through the existing methods. */
+    nativeSettings: {
+      input: z.strictObject({ sessionID: z.string().min(1).max(200) }),
+      output: NativeSettingsOutput,
+    },
     setCode: {
       input: z.strictObject({ key: z.string().min(1), code: z.string() }),
       output: Outcome,

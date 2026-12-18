@@ -56,6 +56,46 @@ test("installing the schema twice is a no-op", () => {
   expect(tables.map((row) => row.name)).toContain("planning_tasked")
 })
 
+test("native planning pages are keyset ordered, bounded, and project scoped", () => {
+  const { store } = fixture()
+  const add = (
+    id: string,
+    projectKey: string,
+    sessionId: string,
+    createdAt: number,
+    revise = true,
+  ) => {
+    store.createPlanning({
+      id,
+      projectKey,
+      projectDirectory: "/project",
+      sessionId,
+      title: id,
+      createdAt,
+      updatedAt: createdAt,
+    })
+    if (revise) store.appendRevision(id, undefined, {}, {}, {})
+  }
+  add("p1", "proj", "s1", 10)
+  add("p2", "proj", "s1", 10)
+  add("p3", "proj", "s1", 10)
+  add("draft", "proj", "s1", 11, false)
+  add("other-session", "proj", "s2", 12)
+  add("other-project", "elsewhere", "s1", 13)
+
+  const first = store.planningPage("proj", "s1", undefined, 2)
+  expect(first.items.map((row) => row.id)).toEqual(["p1", "p2"])
+  expect(first.next).toBe("p2")
+  expect(store.planningPage("proj", "s1", first.next!, 2).items.map((row) => row.id)).toEqual([
+    "p3",
+  ])
+  // A cursor from another project/session is not allowed to alter the scoped page.
+  expect(store.planningPage("proj", "s1", "other-project", 2).items.map((row) => row.id)).toEqual([
+    "p1",
+    "p2",
+  ])
+})
+
 test("generation 4 question history survives the Architect-answer migration", () => {
   const { repository, store, planning } = fixture()
   const id = planning()

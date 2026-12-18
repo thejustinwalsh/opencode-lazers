@@ -215,6 +215,30 @@ export function registerTaskReads(
               tool: event.tool ?? null,
               status: event.status ?? event.to_state ?? null,
               sessionID: event.session_id ?? null,
+              ...(event.attempt_id !== undefined ? { attemptID: event.attempt_id ?? null } : {}),
+              ...(event.plan_id !== undefined ? { planID: event.plan_id ?? null } : {}),
+              ...(event.from_state !== undefined ? { from: event.from_state ?? null } : {}),
+              ...(event.to_state !== undefined ? { to: event.to_state ?? null } : {}),
+              ...(event.title !== undefined ? { title: event.title ?? null } : {}),
+              ...(event.route_provider || event.route_model
+                ? {
+                    route: [event.route_provider, event.route_model, event.route_variant]
+                      .filter(Boolean)
+                      .join("/"),
+                  }
+                : {}),
+              ...(event.started_at !== undefined ? { startedAt: event.started_at ?? null } : {}),
+              ...(event.ended_at !== undefined ? { endedAt: event.ended_at ?? null } : {}),
+              ...(event.input_tokens !== undefined
+                ? { inputTokens: event.input_tokens ?? null }
+                : {}),
+              ...(event.output_tokens !== undefined
+                ? { outputTokens: event.output_tokens ?? null }
+                : {}),
+              ...(event.error_type !== undefined ? { errorType: event.error_type ?? null } : {}),
+              ...(event.file_targets !== undefined
+                ? { fileTargets: event.file_targets ?? null }
+                : {}),
             })),
             total: totalEvents,
             next: nextCursor,

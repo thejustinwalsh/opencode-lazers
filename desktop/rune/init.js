@@ -4,6 +4,17 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
 const { registerTasks } = require("./tasks")
+const { registerReview } = require("./review")
+const { registerPlanning } = require("./planning")
+const { registerModels } = require("./models")
+const { registerRadar } = require("./radar")
+const { registerDashboard } = require("./dashboard")
+const { registerSettings } = require("./settings")
+const { registerGambits } = require("./gambits")
+const { registerSetupNotice } = require("./setup-notice")
+const { registerReviewAttention } = require("./review-attention")
+const { registerSessionMeters } = require("./session-meters")
+const { registerSessionTabs } = require("./session-tabs")
 
 const template = {
   toolchains: [],
@@ -54,7 +65,21 @@ function check(key, title, command, proof) {
 }
 
 module.exports = plugin.defineWindow((ctx) => {
-  registerTasks(ctx)
+  const openReview = registerReview(ctx)
+  const openTask = registerTasks(ctx, {
+    openReview,
+    openRadar: (scope, id) => openRadar(scope, id),
+  })
+  registerPlanning(ctx)
+  registerModels(ctx)
+  const openRadar = registerRadar(ctx, { openTask })
+  registerDashboard(ctx, { openTask })
+  registerSettings(ctx)
+  registerGambits(ctx)
+  registerSetupNotice(ctx)
+  registerReviewAttention(ctx)
+  registerSessionMeters(ctx)
+  registerSessionTabs(ctx)
   const { I18n, Layout, Server, Sessions, Tabs } = ctx.services
   /** @param {number} timestamp */
   const date = (timestamp) => I18n.Date(timestamp, "monthDayYear")

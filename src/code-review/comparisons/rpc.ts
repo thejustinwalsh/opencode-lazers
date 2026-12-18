@@ -9,6 +9,7 @@ import { timedRpc } from "../../diagnostics/stall-probe.ts"
 import {
   CodeReview,
   CodeReviewHistoryInputSchema,
+  CodeReviewFilesInputSchema,
   CodeReviewMarkReviewedInputSchema,
   CodeReviewReviewedInputSchema,
   CodeReviewResolveInputSchema,
@@ -89,6 +90,22 @@ export function registerCodeReview(
               signal,
             )
             return resolver.resolve(request, signal)
+          },
+          catch: (error) => error,
+        }).pipe(Effect.orDie),
+      files: (input) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const request = CodeReviewFilesInputSchema.parse(input)
+            await authorizeCodeReview(
+              ctx,
+              request.sessionID,
+              projectID,
+              repository.projectDirectory,
+              signal,
+            )
+            signal.throwIfAborted()
+            return resolver.files(request)
           },
           catch: (error) => error,
         }).pipe(Effect.orDie),

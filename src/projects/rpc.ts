@@ -6,7 +6,7 @@ import { Effect } from "effect"
 import { isAbsolute } from "node:path"
 import { timedRpc } from "../diagnostics/stall-probe.ts"
 import type { TaskRepository } from "../storage.ts"
-import { Projects, ReviewAttentionAction } from "./contract.ts"
+import { NativeSettingsOutput, Projects, ReviewAttentionAction } from "./contract.ts"
 import type {
   CompletionAttentionInput,
   CompletionSweep,
@@ -716,7 +716,27 @@ export function registerProjects(
     Effect.runPromise(ctx.agent.get({ agentID: Agent.ID.make(agentID) }))
       .then((agent) => agent.data)
       .catch(() => null)
+  const assertNativeSettingsRead = (sessionID: string) =>
+    Effect.promise(async () => {
+      const session = await Effect.runPromise(
+        ctx.session.get({ sessionID: Session.ID.make(sessionID) }),
+      )
+      if (session.id !== sessionID || session.projectID !== options.projectID || !session.agent)
+        throw new Error("LAZERS settings require a live session in this OpenCode project.")
+      return Effect.runPromise(
+        ctx.permission.assert({
+          sessionID: Session.ID.make(sessionID),
+          agent: Agent.ID.make(session.agent),
+          action: "read",
+          resources: ["*"],
+        }),
+      )
+    })
   return timedRpc(ctx.rpc).register(Projects, {
+    nativeSettings: (input) =>
+      assertNativeSettingsRead(input.sessionID).pipe(
+        Effect.flatMap(() => Effect.sync(() => NativeSettingsOutput.parse(operations.list()))),
+      ),
     setupStatus: (input) => Effect.promise(() => operations.setupStatus(input.sessionID)),
     startSetup: (input) =>
       Effect.promise(() => operations.startSetup(input.sessionID, input.skillsOnly)),

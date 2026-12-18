@@ -24,9 +24,47 @@ function mixTrackInk(interactive, critical) {
   return /** @type {import("@opencode/ui").Color} */ ("#" + color)
 }
 
-/** @param {WindowContext} ctx */
-function registerTasks(ctx) {
-  const { I18n, Layout, Menu, Server, Sessions, System, Tabs, Theme } = ctx.services
+/** @param {string} projectID */
+function encodeProjectID(projectID) {
+  return Array.from(new TextEncoder().encode(projectID), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("")
+}
+
+/** @param {string} reference @param {string} projectID */
+function nativeTaskMarkdownLink(reference, projectID) {
+  if (!reference || !projectID || /[\u0000-\u001f\u007f-\u009f]/.test(projectID)) return reference
+  return "[" + reference + "](.lazers/tasks/" + encodeProjectID(projectID) + "/" + reference + ")"
+}
+
+/** @param {string} value */
+function decodeProjectID(value) {
+  if (!/^(?:[0-9a-f]{2})+$/i.test(value)) return undefined
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      Uint8Array.from(value.match(/.{2}/g) || [], (byte) => Number.parseInt(byte, 16)),
+    )
+  } catch {
+    return undefined
+  }
+}
+
+/** @param {string} href */
+function nativeTaskLinkTarget(href) {
+  const match = /^\.lazers\/tasks\/([0-9a-f]{2,})\/([A-Za-z][A-Za-z0-9]*-\d+)(?:\?.*)?$/.exec(href)
+  if (!match) return undefined
+  const projectID = decodeProjectID(match[1])
+  return projectID ? { projectID, reference: match[2] } : undefined
+}
+
+/** @typedef {{ id: string, server: string, directory: string }} TaskScope */
+/** @typedef {{ projectDirectory?: string, taskID: string, reference?: string, request?: { mode?: string, planID?: string }, pinned?: boolean }} ReviewOpen */
+/** @typedef {(scope: TaskScope, open: ReviewOpen) => void} ReviewOpener */
+/** @typedef {(scope: TaskScope, taskID: string) => void} TaskRouteOpener */
+
+/** @param {WindowContext} ctx @param {{openReview?: ReviewOpener, openRadar?: TaskRouteOpener}=} options */
+function registerTasks(ctx, options = {}) {
+  const { I18n, Layout, Menu, Server, Sessions, System, Tabs, Theme, Workspace } = ctx.services
   const changed = ctx.CreateSignal()
   const search = ctx.CreateEditor()
   let scopeMode = "session"
@@ -74,7 +112,12 @@ function registerTasks(ctx) {
     return result.json.output
   }
 
-  const openTrajectory = registerTaskTrajectory(ctx, rpc)
+  const openTrajectory = registerTaskTrajectory(ctx, rpc, {
+    openTask: (/** @type {TaskScope} */ scope) =>
+      Layout.OpenPanel("tasks", { sessionId: scope.id }),
+    openReview: options.openReview,
+    openRadar: options.openRadar,
+  })
 
   function invalidate() {
     invalidated = true
@@ -89,7 +132,9 @@ function registerTasks(ctx) {
   /** @param {boolean} [more] */
   async function read(more = false) {
     const scope = target
-    if (!scope || (more && !next)) return
+    // NativeTaskListOutput is bounded to 100 rows. Stop before asking the host for a
+    // cursor that the panel cannot display; this also makes repeated key presses idempotent.
+    if (!scope || (more && (!next || items.length >= 100))) return
     const version = ++request
     const id = selectedID
     invalidated = false
@@ -194,7 +239,7 @@ function registerTasks(ctx) {
       detail = undefined
       return read()
     },
-    more: () => !loading && read(true),
+    more: () => !loading && Boolean(next) && items.length < 100 && read(true),
     refresh: () => !loading && read(),
   }
   const detailActions = {
@@ -210,7 +255,13 @@ function registerTasks(ctx) {
         anchorKey: "task-more-actions",
         label: "More task actions",
         items: [
-          { id: "copy", title: "Copy task reference" },
+          { id: "copy", title: "Copy task link" },
+          ...(item.task.proposal.sourcePlan ? [{ id: "source", title: "Open source plan" }] : []),
+          { id: "trajectory", title: "Open in Trajectory" },
+          ...(item.attempts?.length && options.openReview
+            ? [{ id: "review", title: "Open Changes" }]
+            : []),
+          ...(options.openRadar ? [{ id: "radar", title: "Open in Radar" }] : []),
           { id: "architect", title: "Open Architect session" },
           ...(item.execution?.handoff?.binding.sessionID
             ? [{ id: "worker", title: "Open worker session" }]
@@ -218,7 +269,32 @@ function registerTasks(ctx) {
         ],
       })
       if (scope !== target || item.task.id !== selectedID) return
-      if (picked === "copy") System.CopyText(item.reference)
+      if (picked === "copy") {
+        const projectID = item.task.provenance.projectID
+        System.CopyText(
+          projectID && item.reference
+            ? nativeTaskMarkdownLink(item.reference, projectID)
+            : item.reference,
+        )
+      }
+      if (picked === "source" && item.task.proposal.sourcePlan) {
+        const source = item.task.proposal.sourcePlan
+        Workspace.OpenFile(scope.id, source.path, {
+          ...(source.line ? { startLine: source.line, endLine: source.line } : {}),
+        })
+      }
+      if (picked === "trajectory") return openTrajectory(scope, item)
+      if (picked === "review" && options.openReview) {
+        const review = item.integrationReviews?.at(-1)
+        return options.openReview(scope, {
+          projectDirectory: item.task.provenance.projectDirectory,
+          taskID: item.task.id,
+          reference: item.reference,
+          request: review ? { mode: "plan", planID: review.identity.planID } : { mode: "attempt" },
+          ...(review ? { pinned: true } : {}),
+        })
+      }
+      if (picked === "radar" && options.openRadar) return options.openRadar(scope, item.task.id)
       const sessionId =
         picked === "architect"
           ? (item.architectSessionID ?? item.task.provenance.sessionID)
@@ -229,6 +305,20 @@ function registerTasks(ctx) {
     },
     openTrajectory() {
       if (target && detail?.status === "found") return openTrajectory(target, detail)
+    },
+    openReview() {
+      const scope = target
+      const item = detail
+      const openReview = options.openReview
+      if (!scope || item?.status !== "found" || !openReview) return
+      const review = item.integrationReviews?.at(-1)
+      openReview(scope, {
+        projectDirectory: item.task.provenance.projectDirectory,
+        taskID: item.task.id,
+        reference: item.reference,
+        request: review ? { mode: "plan", planID: review.identity.planID } : { mode: "task" },
+        ...(review ? { pinned: true } : {}),
+      })
     },
     /** @param {string} section */
     toggleSection(section) {
@@ -288,6 +378,13 @@ function registerTasks(ctx) {
       session?.serverId !== target?.server ||
       session?.directory !== target?.directory
     ) {
+      // A hidden panel does not own the routed session. Leave its snapshot intact and let
+      // onFocus/activate reconcile it when the user actually opens Tasks; otherwise a global
+      // route change causes a needless clear + render for every hidden panel.
+      if (target) {
+        const panel = Layout.PanelState("tasks", target.id)
+        if (panel !== "selected" && panel !== "visible") return
+      }
       clear()
       changed.Fire()
     }
@@ -489,6 +586,66 @@ function registerTasks(ctx) {
     title: "LAZERS: Tasks",
     run: () => Layout.OpenPanel("tasks"),
   })
+
+  /**
+   * Open one task without relying on the current routed session. The caller supplies the
+   * authoritative scoped session returned by the native task/trajectory readers.
+   * @param {TaskScope} scope
+   * @param {string} taskID
+   */
+  function openTask(scope, taskID) {
+    if (!scope?.id || !scope.server || !scope.directory || !taskID) return
+    request++
+    target = scope
+    scopeMode = "project"
+    selectedID = taskID
+    detail = undefined
+    items = []
+    count = undefined
+    stateCounts = {}
+    next = undefined
+    listError = ""
+    detailError = ""
+    loading = false
+    invalidated = false
+    pending = false
+    projectDirectory = ""
+    changed.Fire()
+    Layout.OpenPanel("tasks", { sessionId: scope.id })
+    return read()
+  }
+
+  // Link handlers must be synchronous at registration time, but opening the task can use the
+  // same bounded nativeDetail read as every other route. Review query parameters intentionally
+  // remain plain task links until the native Changes route is available.
+  ctx.AddLinkHandler({
+    id: "lazers.tasks.native",
+    priority: 100,
+    match: (link) => link.href.startsWith(".lazers/tasks/"),
+    exists: (link) => Boolean(nativeTaskLinkTarget(link.href)),
+    open: (link) => {
+      const parsed = nativeTaskLinkTarget(link.href)
+      const serverID = /** @type {any} */ (link).server
+      const session = link.sessionId ? Sessions.Get(link.sessionId, serverID) : Sessions.Routed()
+      if (!parsed || !session?.id || !session.directory) return
+      const scope = {
+        id: session.id,
+        server: session.serverId,
+        directory: session.directory,
+      }
+      void rpc(scope, "nativeDetail", { sessionID: scope.id, taskID: parsed.reference })
+        .then((result) => {
+          if (
+            result?.status === "found" &&
+            (result.project?.id === parsed.projectID ||
+              result.task?.provenance?.projectID === parsed.projectID)
+          )
+            openTask(scope, result.task.id)
+        })
+        .catch(() => {})
+    },
+  })
+  return openTask
 }
 
 module.exports = { registerTasks }

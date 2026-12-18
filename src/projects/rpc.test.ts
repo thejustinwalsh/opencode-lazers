@@ -11,6 +11,7 @@ import { TaskRepository } from "../storage.ts"
 import { effectivePause } from "./pause.ts"
 import { activeProfile } from "./profile-store.ts"
 import { projectsOperations, registerProjects } from "./rpc.ts"
+import type { NativeSettingsView } from "./contract.ts"
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -382,6 +383,55 @@ test("registered capacity RPCs assert session permission before reading or writi
       scope: { kind: "global" },
     }),
   ).rejects.toThrow("live session in this OpenCode project")
+})
+
+test("native settings returns the bounded project aggregate after session authorization", async () => {
+  const f = await fixture()
+  const permissionCalls: {
+    action: string
+    resources: string[]
+    sessionID: string
+    agent: string
+  }[] = []
+  let handlers: Record<string, (input: never) => Effect.Effect<unknown>> | undefined
+  const ctx = {
+    rpc: {
+      register: (_definition: unknown, registered: Record<string, unknown>) => {
+        handlers = registered as typeof handlers
+        return Effect.succeed({ events: { emit: () => Effect.void }, dispose: () => {} })
+      },
+    },
+    permission: {
+      assert: (input: (typeof permissionCalls)[number]) => {
+        permissionCalls.push(input)
+        return Effect.void
+      },
+    },
+    session: {
+      get: ({ sessionID }: { sessionID: string }) =>
+        Effect.succeed({ id: sessionID, projectID: "opencode-a", agent: "architect" }),
+    },
+  }
+  await Effect.runPromise(
+    Effect.scoped(
+      registerProjects(ctx as never, f.a, {
+        loaded: () => [f.a.projectDirectory],
+        projectID: "opencode-a",
+      }),
+    ),
+  )
+  const result = (await Effect.runPromise(
+    handlers!.nativeSettings!({ sessionID: "session-a" } as never),
+  )) as NativeSettingsView
+  expect(result.projects.map((project) => project.key)).toEqual([f.keyA, f.keyB])
+  expect(result.projects[0]).toMatchObject({
+    loaded: true,
+    settings: { planWorkspaceMode: "isolated" },
+  })
+  expect(result.globalSettings).toMatchObject({ decisionSlicer: "windows" })
+  expect(permissionCalls).toEqual([
+    { action: "read", resources: ["*"], sessionID: "session-a", agent: "architect" },
+  ])
 })
 
 test("agent-instruction Projects RPC reads, compares revisions, and enforces per-agent permissions", async () => {

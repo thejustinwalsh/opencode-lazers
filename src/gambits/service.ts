@@ -495,6 +495,39 @@ export class GambitService {
         payload: candidate.payload,
         createdAt: candidate.createdAt,
       })),
+      history: this.deps.repository.read((db) =>
+        db
+          .query<
+            {
+              sequence: number
+              id: string
+              task_id: string
+              task_state: string | null
+              attempt_state: string | null
+              receipt_json: string
+              created_at: number
+            },
+            [string, number]
+          >(
+            `SELECT d.sequence,d.id,d.task_id,n.state AS task_state,a.state AS attempt_state,
+                    d.receipt_json,d.created_at
+             FROM gambit_deliveries d
+             LEFT JOIN runner_attempts a ON a.id=d.attempt_id
+             LEFT JOIN runner_nodes n ON n.plan_id=a.plan_id AND n.task_id=d.task_id
+             WHERE d.project_key=?
+             ORDER BY d.sequence DESC LIMIT ?`,
+          )
+          .all(projectKey, 100)
+          .map((row) => ({
+            sequence: row.sequence,
+            id: row.id,
+            taskID: row.task_id,
+            taskState: row.task_state,
+            attemptState: row.attempt_state,
+            receipt: JSON.parse(row.receipt_json) as unknown,
+            createdAt: row.created_at,
+          })),
+      ),
     }
   }
 

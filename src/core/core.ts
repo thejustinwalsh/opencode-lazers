@@ -62,7 +62,6 @@ import { RetentionService } from "../retention/service.ts"
 import { verificationTimeoutDefaults } from "../runner/verification-timeout.ts"
 import { TaskRepository, taskDatabasePath } from "../storage.ts"
 import { ManagedUsageStore } from "../managed-usage/store.ts"
-import { InferenceBroker } from "../webgpu/broker.ts"
 import { agentRouteReader } from "../models/agent-route-apply.ts"
 import { GambitService } from "../gambits/service.ts"
 import { prepareRepairGambits } from "../gambits/delivery/repair.ts"
@@ -95,7 +94,6 @@ export type LazersCore = {
   readonly gambits: GambitService
   readonly usageCache: UsageCache
   readonly retention: RetentionService
-  readonly inferenceBroker: InferenceBroker
   readonly verificationDefaults: ReturnType<typeof verificationTimeoutDefaults>
   /** Scheduler tick wake-up for this project (exactly one participant). */
   wake(): void
@@ -471,7 +469,6 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     ),
   } satisfies TrajectoryHostRuntime & FindingsHostRuntime)
   const usageCache = new UsageCache()
-  const inferenceBroker = new InferenceBroker()
 
   const retention = new RetentionService({ repository, host: nativeRunnerHost })
   built("retention")
@@ -540,7 +537,6 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     gambits,
     usageCache,
     retention,
-    inferenceBroker,
     verificationDefaults,
     wake: () => scheduler?.request(),
     indexFor,
@@ -574,7 +570,6 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     }
     for (const index of indexes.values()) index.close()
     indexes.clear()
-    inferenceBroker.close()
     repository.close()
     await releaseFallowAnalyzer()
   }

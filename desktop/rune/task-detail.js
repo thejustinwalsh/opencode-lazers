@@ -6,7 +6,7 @@ const { statusGlyph } = require("./tasks-list")
 
 /** @typedef {import("../../src/tasks/contract").TaskDetail} TaskDetail */
 /** @typedef {Extract<TaskDetail, {status: "found"}>} FoundTask */
-/** @typedef {{toggleInspector: () => void, toggleSection: (section: string) => void, openSession: (id: string) => void, clock: (at: number) => string, eventDate: (at: number) => string, openTrajectory: () => void, moreActions: () => void, openPullRequest: (url: string) => void, start: () => void}} Actions */
+/** @typedef {{toggleInspector: () => void, toggleSection: (section: string) => void, openSession: (id: string) => void, clock: (at: number) => string, eventDate: (at: number) => string, openTrajectory: () => void, openReview?: () => void, moreActions: () => void, openPullRequest: (url: string) => void, start: () => void}} Actions */
 
 const label = Object.freeze(/** @type {const} */ ({ size: 12, color: "text-weak", wrap: true }))
 const body = Object.freeze(/** @type {const} */ ({ size: 13, wrap: true, shrink: true }))
@@ -506,6 +506,25 @@ function renderTaskDetail(state, actions) {
                   help: "Open in Trajectory",
                   size: "small",
                   onPress: actions.openTrajectory,
+                })
+            : null,
+          task &&
+          actions.openReview &&
+          (task.attempts?.some((attempt) => attempt.artifact) || task.integrationReviews?.length)
+            ? state.width >= 440
+              ? textControl({
+                  key: "task-open-review",
+                  text: "Changes",
+                  px: 4,
+                  onPress: actions.openReview,
+                })
+              : ui.iconButton({
+                  key: "task-open-review",
+                  icon: "review",
+                  label: "Open Changes",
+                  help: "Open Changes",
+                  size: "small",
+                  onPress: actions.openReview,
                 })
             : null,
           task

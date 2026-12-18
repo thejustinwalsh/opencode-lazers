@@ -43,7 +43,24 @@ export async function stageReleasePackage(options: {
   const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"))
   manifest.version = version
   if (options.rune) {
+    // The Solid reference stays on its shipped host SDK during the port. Native archives
+    // resolve server peers to the same release as the pinned Rune contract.
+    const hostVersion = manifest.devDependencies["@opencode/rune-sdk"]?.match(
+      /^npm:@opencode\/plugin@(.+)$/,
+    )?.[1]
+    if (!hostVersion) throw Error("Missing pinned Rune SDK release")
+    for (const peer of ["@opencode/plugin", "@opencode/schema", "@opencode/client"])
+      manifest.peerDependencies[peer] = hostVersion
     manifest.exports["./gui-experimental"] = runeManifest
+    delete manifest.exports["./webgpu/rpc"]
+    delete manifest.exports["./webgpu/contract"]
+    delete manifest.exports["./webgpu/system-one"]
+    for (const dependency of ["runntime", "typegpu", "elkjs", "@tanstack/solid-virtual"])
+      delete manifest.dependencies[dependency]
+    manifest.bundledDependencies = manifest.bundledDependencies.filter(
+      (name: string) => name !== "runntime",
+    )
+    manifest.files = manifest.files.filter((file: string) => file !== "vendor/runntime/*.tgz")
     manifest.files.push(runeDirectory)
     const rune = join(pkg, runeDirectory)
     await cp(join(root, runeDirectory), rune, { recursive: true })
@@ -61,7 +78,9 @@ export async function stageReleasePackage(options: {
     cp(join(root, "README.md"), join(pkg, "README.md")),
     cp(options.changelog ?? join(root, "CHANGELOG.md"), join(pkg, "CHANGELOG.md")),
     cp(join(root, "licenses"), join(pkg, "licenses"), { recursive: true }),
-    cp(join(root, "vendor/runntime"), join(pkg, "vendor/runntime"), { recursive: true }),
+    ...(!options.rune
+      ? [cp(join(root, "vendor/runntime"), join(pkg, "vendor/runntime"), { recursive: true })]
+      : []),
     cp(join(root, "src"), join(pkg, "src"), {
       recursive: true,
       filter: (file) => !/\.(?:test|fixture)\.[cm]?[jt]sx?$/.test(basename(file)),
@@ -74,12 +93,16 @@ export async function stageReleasePackage(options: {
   // This resolves the committed archive, never a registry version of ruNNtime.
   // Packing consumes this installed tree without re-resolving the release locator.
   await run(pkg, "bun", "install", "--ignore-scripts", "--production")
-  const inference = JSON.parse(
-    await readFile(join(pkg, "node_modules/runntime/package.json"), "utf8"),
-  )
-  manifest.dependencies.runntime = inference.version
-  manifest.bundledDependencies = [...new Set([...(manifest.bundledDependencies ?? []), "runntime"])]
-  await writeFile(join(pkg, "package.json"), JSON.stringify(manifest, null, 2) + "\n")
+  if (!options.rune) {
+    const inference = JSON.parse(
+      await readFile(join(pkg, "node_modules/runntime/package.json"), "utf8"),
+    )
+    manifest.dependencies.runntime = inference.version
+    manifest.bundledDependencies = [
+      ...new Set([...(manifest.bundledDependencies ?? []), "runntime"]),
+    ]
+    await writeFile(join(pkg, "package.json"), JSON.stringify(manifest, null, 2) + "\n")
+  }
 }
 
 /** Checks an installed release's normal exports, workers and Review behavior. */
@@ -98,6 +121,11 @@ export async function smokeInstalledPackage(consumer: string, version: string) {
           throw Error("Missing installed plugin entry: " + entry)
       }
       if (manifest.exports["./gui-experimental"] === ${JSON.stringify(runeManifest)}) {
+        for (const peer of ["@opencode/plugin", "@opencode/schema", "@opencode/client"]) {
+          const resolved = await Bun.file("node_modules/" + peer + "/package.json").json()
+          if (resolved.version !== manifest.peerDependencies[peer]) throw Error("Rune peer version mismatch: " + peer)
+        }
+        if (manifest.dependencies.runntime || manifest.dependencies.typegpu) throw Error("Retired local inference dependencies remain in the native archive")
         const desktop = Bun.TOML.parse(await Bun.file("node_modules/opencode-lazers/" + ${JSON.stringify(runeManifest)}).text())
         if (desktop.version !== manifest.version) throw Error("Rune manifest version mismatch")
         if (desktop.entry !== "init.js" || !(await Bun.file("node_modules/opencode-lazers/desktop/rune/init.js").exists()))

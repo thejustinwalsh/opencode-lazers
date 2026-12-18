@@ -20,7 +20,6 @@ import { registerArchitect } from "./architect.ts"
 import { agentRouteReader } from "./models/agent-route-apply.ts"
 import { registerTaskTools, taskSubmitter } from "./tools.ts"
 import { PlanTasker } from "./planning/tasking.ts"
-import { registerLocalInference } from "./webgpu/server.ts"
 import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
 import { registerPlanningAgents, PLANNING_COMPLETION_TOOL } from "./planning/register.ts"
@@ -601,9 +600,6 @@ export default Plugin.define({
       )
       yield* sectionEffect("setup:TrajectoryTools", () =>
         registerTrajectoryTools(ctx, runtime.store),
-      )
-      yield* sectionEffect("setup:LocalInference", () =>
-        registerLocalInference(ctx, undefined, core.inferenceBroker).pipe(Effect.orDie),
       )
       yield* sectionEffect("setup:DecideTool", () => registerDecisionTool(ctx, decisionModels))
       yield* sectionEffect("setup:TaskReview", () =>
