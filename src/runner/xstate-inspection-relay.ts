@@ -56,8 +56,17 @@ const tokenFromRequest = (request: Request) => {
 const authorized = (request: Request, expectedToken: string) =>
   tokenFromRequest(request) === expectedToken
 
+const safeConfig = (config: unknown) => {
+  try {
+    const serialized = JSON.stringify(config)
+    return serialized === undefined ? {} : JSON.parse(serialized)
+  } catch {
+    return {}
+  }
+}
+
 const catalogForBrowser = (catalog: InspectionCatalog) => ({
-  definitions: catalog.definitions.map(({ id }) => ({ id })),
+  definitions: catalog.definitions.map(({ id, config }) => ({ id, config: safeConfig(config) })),
   instances: catalog.instances.map(({ id, machineID, value }) => ({ id, machineID, value })),
 })
 
@@ -76,6 +85,7 @@ const page = (tokenValue: string) => {
     header { padding:18px 24px 14px; border-bottom:1px solid #2d2e33; display:flex; align-items:baseline; gap:12px; }
     h1 { font-size:16px; font-weight:600; margin:0; letter-spacing:.01em; }
     #summary { color:#989aa3; font-size:12px; }
+    .window { color:#777983; font-size:11px; margin-left:auto; }
     main { display:grid; grid-template-columns:minmax(260px,360px) minmax(0,1fr); min-height:0; }
     #catalog { overflow:auto; padding:16px; border-right:1px solid #2d2e33; }
     .machine { padding:12px 13px; margin-bottom:8px; border:1px solid #2d2e33; border-radius:8px; background:#17181b; }
@@ -89,9 +99,9 @@ const page = (tokenValue: string) => {
   </style>
 </head>
 <body>
-  <header><h1>LAZERS · State machines</h1><span id="summary">Discovering…</span></header>
+  <header><h1>LAZERS · State machines</h1><span id="summary">Discovering…</span><span class="window">Bounded observation · live while this page is open</span></header>
   <main><section id="catalog" aria-live="polite"><div class="empty">Loading machine catalog…</div></section>
-    <section id="viewer"><iframe title="Stately state machine inspector" src="${statelyOrigin}/inspect?rightPanel=actors"></iframe></section>
+    <section id="viewer"><iframe title="Stately state machine inspector" referrerpolicy="no-referrer" src="${statelyOrigin}/inspect?rightPanel=actors"></iframe></section>
   </main>
   <script>
     const token = "${escapedToken}";
@@ -150,12 +160,16 @@ export function startInspectionRelay(options: InspectionRelayOptions): Inspectio
       if (!authorized(request, expectedToken)) return new Response("Unauthorized", { status: 401 })
       if (requestURL.pathname === "/machines")
         return Response.json(catalogForBrowser(options.catalog()), {
-          headers: { "cache-control": "no-store" },
+          headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" },
         })
       if (requestURL.pathname !== "/") return new Response("Not found", { status: 404 })
       if (instance.upgrade(request, { data: { token: expectedToken } })) return
       return new Response(page(expectedToken), {
-        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+        },
       })
     },
     websocket: {
