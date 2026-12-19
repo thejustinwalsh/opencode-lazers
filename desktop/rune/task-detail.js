@@ -6,7 +6,7 @@ const { statusGlyph } = require("./tasks-list")
 
 /** @typedef {import("../../src/tasks/contract").TaskDetail} TaskDetail */
 /** @typedef {Extract<TaskDetail, {status: "found"}>} FoundTask */
-/** @typedef {{toggleInspector: () => void, toggleSection: (section: string) => void, openSession: (id: string) => void, clock: (at: number) => string, eventDate: (at: number) => string, openTrajectory: () => void, openReview?: () => void, moreActions: () => void, openPullRequest: (url: string) => void, start: () => void}} Actions */
+/** @typedef {{toggleInspector: () => void, toggleSection: (section: string) => void, openSession: (id: string) => void, openRelatedTask?: (id: string) => void, clock: (at: number) => string, eventDate: (at: number) => string, openTrajectory: () => void, openReview?: () => void, moreActions: () => void, openPullRequest: (url: string) => void, start: () => void}} Actions */
 
 const label = Object.freeze(/** @type {const} */ ({ size: 12, color: "text-weak", wrap: true }))
 const body = Object.freeze(/** @type {const} */ ({ size: 13, wrap: true, shrink: true }))
@@ -187,6 +187,95 @@ function attempts(detail) {
       ])
     }),
   )
+}
+
+/** @param {FoundTask} detail @param {Actions} actions */
+function dependencySections(detail, actions) {
+  const execution = detail.execution
+  const waitingOn = execution?.waitingOn ?? []
+  const waitingPlans = execution?.waitingOnPlans ?? []
+  const activity = detail.activity ?? []
+  /** @param {{payload?: string} | undefined} event */
+  const parse = (event) => {
+    if (typeof event?.payload !== "string") return {}
+    try {
+      return JSON.parse(event.payload)
+    } catch {
+      return {}
+    }
+  }
+  const latest = activity.toSorted((a, b) => b.createdAt - a.createdAt || b.id - a.id)
+  const report = latest.find((event) => event.event === "SCOPE_REPORTED")
+  const amendment = latest.find((event) => event.event === "SCOPE_AMENDED")
+  const reportData = parse(report)
+  const amendmentData = parse(amendment)
+  /** @param {unknown} value */
+  const paths = (value) =>
+    Array.isArray(value)
+      ? value.flatMap((item) =>
+          typeof item === "string"
+            ? [item]
+            : item && typeof item.path === "string"
+              ? [item.path]
+              : [],
+        )
+      : []
+  const divergences = paths(reportData.divergences)
+  const accepted = paths(reportData.accepted)
+  const scopeReview =
+    divergences.length || accepted.length || amendmentData.reason
+      ? section("scope-review", "Scope review", [
+          divergences.length
+            ? ui.text("Reported divergence", { ...body, color: "status-warning" })
+            : null,
+          ...divergences.map((path, index) =>
+            ui.text(path, { ...label, key: "scope-path:" + index, mono: true }),
+          ),
+          accepted.length ? ui.text("Accepted changes", body) : null,
+          ...accepted.map((path, index) =>
+            ui.text(path, { ...label, key: "scope-accepted:" + index, mono: true }),
+          ),
+          amendmentData.reason ? ui.text("Latest amendment · " + amendmentData.reason, body) : null,
+        ])
+      : null
+  /** @param {string} id @param {string} prefix */
+  const relation = (id, prefix) =>
+    actions.openRelatedTask
+      ? textControl({
+          key: prefix + id,
+          text: id,
+          label: "Open " + prefix.toLowerCase() + " " + id,
+          color: "text-interactive",
+          onPress: () => actions.openRelatedTask?.(id),
+        })
+      : ui.text(id, { ...label, mono: true, key: prefix + id })
+  const dependency =
+    waitingOn.length || waitingPlans.length
+      ? section("dependencies", "Dependencies", [
+          execution?.reason
+            ? ui.text(execution.reason, { ...body, color: "status-warning" })
+            : null,
+          waitingOn.length
+            ? ui.col({ key: "waiting-tasks", ...detailGroup }, [
+                ui.text("Waiting on tasks", label),
+                ...waitingOn.map((id) => relation(id, "Task ")),
+              ])
+            : null,
+          waitingPlans.length
+            ? ui.col({ key: "waiting-plans", ...detailGroup }, [
+                ui.text("Waiting on plans", label),
+                ...waitingPlans.map((item) =>
+                  ui.col({ key: "plan:" + item.planID, gap: 2 }, [
+                    ui.text(item.title || item.planID, body),
+                    item.state ? ui.text(humanize(item.state), label) : null,
+                    item.reason ? ui.text(item.reason, label) : null,
+                  ]),
+                ),
+              ])
+            : null,
+        ])
+      : null
+  return [dependency, scopeReview].filter(Boolean)
 }
 
 /** @param {NonNullable<FoundTask["nativeLane"]>} lane @param {number} width @param {import("@opencode/ui").Color} ink @param {Actions} actions */
@@ -698,6 +787,7 @@ function renderTaskDetail(state, actions) {
                     }),
                   )
                 : null,
+              ...(task ? (dependencySections(task, actions) ?? []) : []),
               task
                 ? ui.col({ key: "task-disclosures", w: "full", minW: 0 }, [
                     ui.divider(),

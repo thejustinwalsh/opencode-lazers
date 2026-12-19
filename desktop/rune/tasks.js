@@ -334,6 +334,11 @@ function registerTasks(ctx, options = {}) {
     openSession(id, directory) {
       if (target) Tabs.Open({ server: target.server, sessionId: id, directory })
     },
+    /** @param {string} id */
+    openRelatedTask(id) {
+      if (!target || !id || id === selectedID) return
+      void listActions.select(id)
+    },
     /** @param {string} url */
     openPullRequest(url) {
       if (url.startsWith("https://") || url.startsWith("http://")) System.OpenExternal(url)

@@ -113,8 +113,8 @@ function eventOption(row, target, actions, i18n) {
   )
 }
 
-/** @param {any} row @param {{Date: Function}} i18n */
-function inspector(row, i18n) {
+/** @param {any} row @param {{Date: Function}} i18n @param {((row: any, path: string) => void) | undefined} openFile */
+function inspector(row, i18n, openFile) {
   if (!row)
     return ui.col({ ...CARD, key: "event-empty" }, [
       ui.text("Select an event to inspect it.", LABEL),
@@ -158,9 +158,18 @@ function inspector(row, i18n) {
         )
       : null,
     row.errorType ? ui.text("Error · " + row.errorType, { ...BODY, color: "status-danger" }) : null,
-    row.fileTargets?.paths?.length
-      ? ui.text("Files · " + row.fileTargets.paths.join(", "), { ...LABEL, mono: true })
-      : null,
+    ...filePaths(row).map((path) =>
+      openFile && row.sessionID
+        ? ui.button({
+            key: "trajectory-file:" + path,
+            text: path,
+            size: "small",
+            variant: "ghost",
+            icon: "arrow-up-right",
+            onPress: () => openFile(row, path),
+          })
+        : ui.text(path, { ...LABEL, key: "trajectory-file:" + path, mono: true }),
+    ),
     row.sessionID
       ? ui.text("Session · " + row.sessionID, {
           size: 11,
@@ -222,6 +231,7 @@ function timelineRange(rows) {
 /** @param {number} value */
 function elapsedLabel(value) {
   const seconds = Math.max(0, Math.round(value / 1_000))
+  if (value < 10_000) return "+" + (Math.max(0, value) / 1_000).toFixed(1) + "s"
   if (seconds < 60) return "+" + seconds + "s"
   const minutes = Math.floor(seconds / 60)
   const remainder = seconds % 60
@@ -304,85 +314,113 @@ function timelineLanes(rows) {
   ].filter((/** @type {any} */ lane) => lane.rows.length)
 }
 
-/** @param {any} view @param {any[]} rows @param {{start:number,end:number}} range @param {number} zoom @param {string|undefined} selectedID @param {Function} select @param {number} width */
-function visualTimeline(view, rows, range, zoom, selectedID, select, width) {
+/** @param {any} view @param {any[]} rows @param {{start:number,end:number}} range @param {number} zoom @param {string|undefined} selectedID @param {Function} select @param {number} width @param {boolean} expanded */
+function visualTimeline(view, rows, range, zoom, selectedID, select, width, expanded) {
   const lanes = timelineLanes(rows)
   const duration = Math.max(1, range.end - range.start)
-  const tickCount = 4
-  const ticks = Array.from({ length: tickCount + 1 }, (_, index) => {
-    const elapsed = (duration * index) / tickCount
-    return { elapsed, label: elapsedLabel(elapsed) }
+  const labelWidth = 92
+  const plotWidth = Math.round(Math.max(140, width - 32 - labelWidth - 16) * zoom)
+  const timelineWidth = labelWidth + plotWidth + 16
+  const axisHeight = 26
+  const laneHeight = expanded ? 46 : 28
+  const markHeight = expanded ? 22 : 14
+  const timelineHeight = axisHeight + lanes.length * laneHeight + 4
+  const x = (/** @type {number} */ time) =>
+    labelWidth + ((time - range.start) / duration) * plotWidth
+  const ticks = Array.from({ length: 5 }, (_, index) => {
+    const elapsed = (duration * index) / 4
+    return { x: x(range.start + elapsed), label: elapsedLabel(elapsed) }
   })
-  const track = (/** @type {any} */ lane) => {
-    const spans = lane.rows
-      .map((/** @type {any} */ row) => rowSpan(row, range))
-      .filter(Boolean)
-      .sort(
-        (/** @type {any} */ left, /** @type {any} */ right) =>
-          left.start - right.start || left.row.id.localeCompare(right.row.id),
-      )
-    let cursor = range.start
-    const children = []
-    for (const span of spans) {
-      const gap = Math.max(0, span.start - cursor)
-      if (gap) children.push(view.col({ key: lane.key + ":gap:" + span.row.id, grow: gap }))
-      const width = Math.max(0, span.end - span.start)
-      children.push(
-        view.col({
-          key: lane.key + ":mark:" + span.row.id,
-          grow: width || 0.001,
-          minW: width ? 0 : 5,
-          h: 14,
-          radius: 2,
-          fill: colorOf(span.row.status) === "status-danger" ? "status-danger" : lane.color,
-          opacity: span.row.id === selectedID ? 1 : 0.85,
-          role: "button",
-          label: rowTitle(span.row),
-          help:
-            rowTitle(span.row) +
-            " · " +
-            rowTime(span.row, {
-              Date: (/** @type {number} */ value) => new Date(value).toLocaleTimeString(),
-            }),
-          focusable: true,
-          cursor: "pointer",
-          onPress: () => select(span.row.id),
-        }),
-      )
-      cursor = Math.max(cursor, span.end)
-    }
-    const tail = Math.max(0, range.end - cursor)
-    if (tail) children.push(view.col({ key: lane.key + ":tail", grow: tail }))
-    return view.row(
-      { key: "timeline-lane:" + lane.key, w: "full", minW: 0, h: 24, gap: 2 },
-      children,
-    )
+  /** @type {CanvasOp[]} */
+  const shapes = ticks.map((tick) => ({
+    kind: "line",
+    from: [tick.x, axisHeight],
+    to: [tick.x, timelineHeight - 4],
+    color: "border-base",
+    width: 1,
+  }))
+  for (let index = 0; index <= lanes.length; index++) {
+    const y = axisHeight + index * laneHeight
+    shapes.push({
+      kind: "line",
+      from: [labelWidth, y],
+      to: [labelWidth + plotWidth, y],
+      color: "border-base",
+      width: 1,
+    })
   }
   return view.col(
     {
       key: "timeline-visual",
-      w: Math.round(Math.max(240, width - 32) * zoom),
-      minW: Math.round(Math.max(240, width - 32) * zoom),
-      gap: 4,
-      px: 4,
-      py: 6,
+      w: timelineWidth,
+      minW: timelineWidth,
+      h: timelineHeight,
+      minH: timelineHeight,
       fill: "surface-1",
       radius: 6,
     },
     [
-      view.row({ key: "timeline-axis", w: "full", h: 20, minW: 0 }, [
-        view.text("Time", { ...LABEL, w: 88 }),
-        view.row(
-          { grow: 1, minW: 0, justify: "between" },
-          ticks.map((tick) => view.text(tick.label, { ...LABEL, mono: true })),
-        ),
-      ]),
-      ...lanes.map((lane) =>
-        view.row({ key: "timeline-row:" + lane.key, w: "full", minW: 0, gap: 8, align: "center" }, [
-          view.text(lane.label + " · " + lane.rows.length, { ...LABEL, w: 88, noWrap: true }),
-          view.col({ grow: 1, minW: 0, gap: 2 }, [track(lane)]),
-        ]),
+      view.canvas({
+        key: "timeline-background",
+        pin: { left: 0, top: 0 },
+        w: timelineWidth,
+        h: timelineHeight,
+        viewBox: [timelineWidth, timelineHeight],
+        shapes,
+        label: "Trajectory timeline grid",
+      }),
+      view.text("Time", { ...LABEL, pin: { left: 6, top: 5 } }),
+      ...ticks.map((tick, index) =>
+        view.text(tick.label, {
+          ...LABEL,
+          key: "timeline-tick:" + index,
+          mono: true,
+          w: 62,
+          textAlign: "center",
+          noWrap: true,
+          pin: {
+            left: Math.min(timelineWidth - 62, Math.max(labelWidth - 18, tick.x - 31)),
+            top: 5,
+          },
+        }),
       ),
+      ...lanes.flatMap((lane, index) => {
+        const top = axisHeight + laneHeight * index
+        const spans = lane.rows.map((/** @type {any} */ row) => rowSpan(row, range)).filter(Boolean)
+        return [
+          view.text(lane.label + " · " + lane.rows.length, {
+            ...LABEL,
+            key: "timeline-label:" + lane.key,
+            w: labelWidth - 10,
+            noWrap: true,
+            pin: { left: 6, top: top + (laneHeight - 16) / 2 },
+          }),
+          ...spans.map((/** @type {any} */ span) => {
+            const left = x(span.start)
+            const right = x(span.end)
+            const markWidth = Math.max(5, right - left)
+            return view.col({
+              key: lane.key + ":mark:" + span.row.id,
+              pin: {
+                left: Math.min(labelWidth + plotWidth - markWidth, Math.max(labelWidth, left)),
+                top: top + (laneHeight - markHeight) / 2,
+              },
+              w: markWidth,
+              h: markHeight,
+              radius: 2,
+              fill: colorOf(span.row.status) === "status-danger" ? "status-danger" : lane.color,
+              opacity: span.row.id === selectedID ? 1 : 0.85,
+              border: span.row.id === selectedID ? "text-strong" : undefined,
+              role: "button",
+              label: rowTitle(span.row),
+              help: rowTitle(span.row) + " · " + elapsedLabel(span.start - range.start),
+              focusable: true,
+              cursor: "pointer",
+              onPress: () => select(span.row.id),
+            })
+          }),
+        ]
+      }),
     ],
   )
 }
@@ -391,8 +429,8 @@ function visualTimeline(view, rows, range, zoom, selectedID, select, width) {
  * Native trajectory presentation. The renderer intentionally consumes only the bounded page
  * returned by `nativeTrajectory`; it never infers missing transcript, timing, or tool payloads.
  * @param {any} view
- * @param {{target?: {detail?: any, scope?: TaskSession}, page?: Page, selectedID?: string, busy?: boolean, error?: string, filter?: string, cursors?: readonly string[], timelineZoom?: number, width?: number}} state
- * @param {{back?: Function, browse?: Function, retry?: Function, previous?: Function, next?: Function, select?: Function, filter?: Function, openSession?: Function, openTask?: Function, openReview?: Function, openRadar?: Function, zoom?: Function, fit?: Function}} actions
+ * @param {{target?: {detail?: any, scope?: TaskSession}, page?: Page, selectedID?: string, busy?: boolean, error?: string, filter?: string, cursors?: readonly string[], timelineZoom?: number, width?: number, expanded?: boolean}} state
+ * @param {{back?: Function, browse?: Function, retry?: Function, previous?: Function, next?: Function, select?: Function, filter?: Function, openSession?: Function, openTask?: Function, openReview?: Function, openRadar?: Function, zoom?: Function, fit?: Function, expand?: Function, openFile?: (row: any, path: string) => void}} actions
  */
 function renderTaskTrajectory(view, state, actions, /** @type {{Date: Function}} */ i18n) {
   const v = view && typeof view.col === "function" ? view : ui
@@ -501,7 +539,9 @@ function renderTaskTrajectory(view, state, actions, /** @type {{Date: Function}}
       }),
       v.row({ ...ROW, key: "trajectory-summary", wrap: true }, [
         v.text(
-          page ? stringOf(page.total) + " recorded events" : "Loading recorded events…",
+          page
+            ? rows.length + " of " + page.total + " recorded events in this window"
+            : "Loading recorded events…",
           LABEL,
         ),
         scope.id ? v.text("Session " + scope.id, { ...LABEL, mono: true }) : null,
@@ -578,6 +618,13 @@ function renderTaskTrajectory(view, state, actions, /** @type {{Date: Function}}
                 onPress: () => actions.fit?.(),
               }),
               v.button({
+                key: "timeline-expand",
+                text: state.expanded ? "Show events" : "Expand timeline",
+                size: "small",
+                variant: "ghost",
+                onPress: () => actions.expand?.(),
+              }),
+              v.button({
                 key: "timeline-previous-event",
                 text: "‹",
                 size: "small",
@@ -601,7 +648,14 @@ function renderTaskTrajectory(view, state, actions, /** @type {{Date: Function}}
             ]),
             range
               ? v.col(
-                  { key: "timeline-visual-scroll", w: "full", minW: 0, maxH: 250, scrollX: true },
+                  {
+                    key: "timeline-visual-scroll",
+                    w: "full",
+                    minW: 0,
+                    maxH: 250,
+                    scrollX: true,
+                    dragAxis: "x",
+                  },
                   [
                     visualTimeline(
                       v,
@@ -611,46 +665,49 @@ function renderTaskTrajectory(view, state, actions, /** @type {{Date: Function}}
                       state?.selectedID,
                       select,
                       state.width ?? 480,
+                      Boolean(state.expanded),
                     ),
                   ],
                 )
               : v.text("Recorded events do not include timing data for a visual timeline.", LABEL),
-            filteredRows.length
-              ? v.col(
-                  {
-                    key: "trajectory-events-scroll",
-                    w: "full",
-                    grow: 1,
-                    minH: 0,
-                    shrink: true,
-                    clip: true,
-                    scrollY: true,
-                  },
-                  [
-                    v.listbox(
-                      {
-                        key: "trajectory-events",
-                        label: "Trajectory events",
-                        w: "full",
-                        minH: 0,
-                        gap: 4,
-                      },
-                      filteredRows.map(
-                        /** @param {any} row */ (row) =>
-                          eventOption(
-                            row,
-                            target,
-                            { ...actions, selectedID: state?.selectedID, select, openSession },
-                            date,
-                          ),
+            state.expanded
+              ? null
+              : filteredRows.length
+                ? v.col(
+                    {
+                      key: "trajectory-events-scroll",
+                      w: "full",
+                      grow: 1,
+                      minH: 0,
+                      shrink: true,
+                      clip: true,
+                      scrollY: true,
+                    },
+                    [
+                      v.listbox(
+                        {
+                          key: "trajectory-events",
+                          label: "Trajectory events",
+                          w: "full",
+                          minH: 0,
+                          gap: 4,
+                        },
+                        filteredRows.map(
+                          /** @param {any} row */ (row) =>
+                            eventOption(
+                              row,
+                              target,
+                              { ...actions, selectedID: state?.selectedID, select, openSession },
+                              date,
+                            ),
+                        ),
                       ),
-                    ),
-                  ],
-                )
-              : v.text("No events match this filter.", LABEL),
+                    ],
+                  )
+                : v.text("No events match this filter.", LABEL),
           ])
         : null,
-      inspector(selected, date),
+      inspector(selected, date, actions.openFile),
       attemptSummary(detail),
       page && (state?.cursors?.length || page.next)
         ? v.row({ ...ROW, key: "trajectory-pages", wrap: true }, [
@@ -821,7 +878,7 @@ function renderTrajectoryBrowser(view, state, actions) {
 /** @typedef {{openTask?: Function, openReview?: Function, openRadar?: Function}} TrajectoryOptions */
 /** @param {WindowContext} ctx @param {(scope: TaskSession, method: string, input: object) => Promise<any>} rpc @param {TrajectoryOptions=} options */
 function registerTaskTrajectory(ctx, rpc, options = {}) {
-  const { Layout, Tabs, I18n, Sessions, Server } = ctx.services
+  const { Layout, Tabs, I18n, Sessions, Server, Workspace } = ctx.services
   const changed = ctx.CreateSignal()
   /** @type {{scope: TaskSession, detail: FoundTask} | undefined} */
   let target
@@ -832,6 +889,7 @@ function registerTaskTrajectory(ctx, rpc, options = {}) {
   let selectedID = ""
   let filter = "all"
   let timelineZoom = 1
+  let expanded = false
   /** @type {Array<any>} */
   let browseItems = []
   let browseScope = "session"
@@ -937,6 +995,7 @@ function registerTaskTrajectory(ctx, rpc, options = {}) {
       selectedID = ""
       filter = "all"
       timelineZoom = 1
+      expanded = false
       browseItems = []
       Layout.OpenPanel("trajectory", { sessionId: scope.id })
       void read([])
@@ -1000,7 +1059,7 @@ function registerTaskTrajectory(ctx, rpc, options = {}) {
   ctx.AddPanel({
     id: "trajectory",
     title: "Trajectory",
-    icon: "activity",
+    icon: "branch",
     launcher: true,
     enabled: (sessionID) => {
       changed.Version()
@@ -1010,14 +1069,14 @@ function registerTaskTrajectory(ctx, rpc, options = {}) {
       if (target?.scope.id === props.sessionId) return
       if (!browseItems.length && !browseLoading) void readBrowser()
     },
-    mobile: { title: "Trajectory", kind: "drawer", order: 11, icon: "activity" },
+    mobile: { title: "Trajectory", kind: "drawer", order: 11, icon: "branch" },
     onClose: (props) => {
       if (target?.scope.id !== props.sessionId) return
       request++
       busy = false
     },
     render: (view, props) =>
-      view.Memo("task-trajectory:" + props.sessionId, changed.Version(), () => {
+      view.Memo("task-trajectory:" + props.sessionId, changed.Version() + ":" + props.width, () => {
         if (
           !target ||
           target.scope.id !== props.sessionId ||
@@ -1062,6 +1121,7 @@ function registerTaskTrajectory(ctx, rpc, options = {}) {
             filter,
             cursors,
             timelineZoom,
+            expanded,
             width: props.width,
           },
           {
@@ -1089,6 +1149,22 @@ function registerTaskTrajectory(ctx, rpc, options = {}) {
               timelineZoom = 1
               changed.Fire()
             },
+            expand: () => {
+              expanded = !expanded
+              changed.Fire()
+            },
+            openFile: (row, path) => {
+              const session = row.sessionID && Sessions.Get(row.sessionID, active.scope.server)
+              const relative = session && Workspace.Relative(path, session.directory)
+              if (session && relative && relative !== ".." && !relative.startsWith("../")) {
+                Tabs.Open({
+                  server: active.scope.server,
+                  sessionId: session.id,
+                  directory: session.directory,
+                })
+                Workspace.OpenFile(session.id, relative, { preview: true })
+              }
+            },
             openSession: (/** @type {string} */ id, /** @type {string} */ server) =>
               Tabs.Open({ server, sessionId: id }),
           },
@@ -1105,6 +1181,7 @@ function registerTaskTrajectory(ctx, rpc, options = {}) {
     selectedID = ""
     filter = "all"
     timelineZoom = 1
+    expanded = false
     error = ""
     changed.Fire()
     Layout.OpenPanel("trajectory", { sessionId: scope.id })
