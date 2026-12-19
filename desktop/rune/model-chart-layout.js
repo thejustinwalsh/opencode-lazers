@@ -94,6 +94,7 @@ function buildScale(options) {
 }
 function formatAxisMoney(value) {
   if (Number.isInteger(value)) return `$${value}`
+  if (Math.abs(value) < 0.001) return `$${Number(value.toPrecision(3))}`
   return `$${Math.round(value * 100) / 100 === value ? value.toFixed(2) : value.toFixed(3)}`
 }
 function formatAxisTokens(value) {

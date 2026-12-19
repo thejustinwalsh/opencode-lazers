@@ -151,6 +151,7 @@ export function buildScale(options: ScaleOptions): Scale {
 /** Dollar tick: `$3` for whole amounts, `$0.50` otherwise. */
 export function formatAxisMoney(value: number) {
   if (Number.isInteger(value)) return `$${value}`
+  if (Math.abs(value) < 0.001) return `$${Number(value.toPrecision(3))}`
   return `$${Math.round(value * 100) / 100 === value ? value.toFixed(2) : value.toFixed(3)}`
 }
 

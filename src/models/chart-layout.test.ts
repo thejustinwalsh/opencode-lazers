@@ -45,12 +45,14 @@ test("axes end at the next round tick above the data, so points spread across th
     expect(axis.max).toBeGreaterThanOrEqual(maximum)
     expect(axis.max / axis.interval).toBeLessThanOrEqual(intervals + 2)
   }
-  expect([0, 1, 2.5, 0.5, 0.125].map(formatAxisMoney)).toEqual([
+  expect([0, 1, 2.5, 0.5, 0.125, 0.0002, 0.0004].map(formatAxisMoney)).toEqual([
     "$0",
     "$1",
     "$2.50",
     "$0.50",
     "$0.125",
+    "$0.0002",
+    "$0.0004",
   ])
   expect(formatAxisTokens(5_000_000)).toBe("5M")
   expect(formatAxisTokens(1_250)).toBe("1.3K")

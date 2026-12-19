@@ -7,6 +7,9 @@ const { createRadarStreamManager } = require("./radar-streams")
 const modelSources = require("./models-sources")
 const {
   layoutChart,
+  layoutRanking,
+  RANK_ROW_HEIGHT,
+  RANK_VISIBLE_ROWS,
   formatAxisMoney,
   formatAxisTokens,
   paretoFrontier,
@@ -59,6 +62,8 @@ function registerModels(ctx) {
   /** @type {string | null} */
   let taskKindFilter = null
   let compareMode = "benchmark"
+  let projectedRanking = true
+  let freeModelsOpen = false
   /** @type {any} */
   let data
   /** @type {any} */
@@ -120,6 +125,7 @@ function registerModels(ctx) {
               tokensPerAcceptedTask: row.x,
               currentMarketUSDPerAcceptedTask: row.y,
               frontier: row.frontier,
+              cost: row.cost,
             }))
             .filter((point) => point.configurationID),
         },
@@ -149,7 +155,8 @@ function registerModels(ctx) {
     streamData.points = []
     comparisonData = undefined
     const onStreamChange = (/** @type {any[]} */ rows, /** @type {string} */ source) => {
-      if (streamVersion === streamRequest) onModelStreamChange(rows, source)
+      if (streamVersion === streamRequest && (source !== "models.catalog" || catalogVisible === 25))
+        onModelStreamChange(rows, source)
     }
     const filter = {
       projectDirectory: scope.directory,
@@ -196,7 +203,7 @@ function registerModels(ctx) {
     const version = streamRequest
     changed.Fire()
     try {
-      const last = streamData.catalog.at(-1)
+      const window = Math.min(total, catalogVisible + 25)
       const filter = {
         projectDirectory: scope.directory,
         sessionID: scope.id,
@@ -215,18 +222,22 @@ function registerModels(ctx) {
         source: "models.catalog",
         filter,
         order: "rank",
-        window: 25,
-        ...(last ? { anchor: { key: [last.id], place: "start" } } : {}),
+        window,
       }
-      const page = await streams.read(pageRequest)
-      streams.close(pageRequest)
+      const page = await streams.read(pageRequest, (rows, source) => {
+        if (version === streamRequest && catalogVisible === window)
+          onModelStreamChange(rows, source)
+      })
       if (scope !== target || version !== streamRequest) return
-      const seen = new Set(streamData.catalog.map((row) => row.id))
-      onModelStreamChange(
-        [...streamData.catalog, ...page.filter((/** @type {any} */ row) => !seen.has(row.id))],
-        "models.catalog",
+      if (page.length <= streamData.catalog.length) {
+        streams.close(pageRequest)
+        return
+      }
+      catalogVisible = window
+      streams.closeWhere(
+        (request) => request.source === "models.catalog" && request.window !== window,
       )
-      catalogVisible += 25
+      onModelStreamChange(page, "models.catalog")
     } catch (cause) {
       error = String(cause instanceof Error ? cause.message : cause)
     } finally {
@@ -757,7 +768,7 @@ function registerModels(ctx) {
     const configuration = item.configuration || item
     const route = configuration.route
     const efficiency = item.efficiency || {}
-    const price = configuration.currentPrice
+    const price = configuration.currentPrice || item.price
     const priceLine = price?.source
       ? `${price.source}${price.freshness === "stale" ? " · out of date" : ""}`
       : ""
@@ -766,22 +777,41 @@ function registerModels(ctx) {
           item.price?.blended == null ? null : `${money(item.price.blended)} / 1M tokens`,
           item.benchmark.codingIndex == null
             ? null
-            : `Terminal-Bench score ${integer(item.benchmark.codingIndex)}`,
+            : `${item.benchmark.scoreName || "Coding index"} ${integer(item.benchmark.codingIndex)}`,
           item.observed ? "Observed in your runs" : "Public baseline",
         ]
           .filter(Boolean)
           .join(" · ")
-      : [
-          efficiency.tokensPerAcceptedTask == null
-            ? null
-            : `${integer(efficiency.tokensPerAcceptedTask)} tokens / accepted task`,
-          efficiency.currentMarketUSDPerAcceptedTask == null
-            ? null
-            : `${money(efficiency.currentMarketUSDPerAcceptedTask)} / accepted task`,
-          `${integer(item.cohort?.acceptedTaskCount ?? item.acceptedTaskCount)} accepted`,
-        ]
-          .filter(Boolean)
-          .join(" · ")
+      : item.projected
+        ? [
+            item.projected.kind === "none"
+              ? "Projection unavailable"
+              : "Projected " +
+                money(item.projected.low) +
+                (item.projected.high === item.projected.low
+                  ? ""
+                  : "–" + money(item.projected.high)) +
+                " / accepted task",
+            item.score == null
+              ? null
+              : `${item.scoreName || "Coding index"} ${integer(item.score)}`,
+            item.observed?.accepted == null ? null : `${integer(item.observed.accepted)} accepted`,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : [
+            efficiency.tokensPerAcceptedTask == null
+              ? null
+              : `${integer(efficiency.tokensPerAcceptedTask)} tokens / accepted task`,
+            efficiency.currentMarketUSDPerAcceptedTask == null
+              ? null
+              : `${money(efficiency.currentMarketUSDPerAcceptedTask)} / accepted task`,
+            item.cohort?.acceptedTaskCount == null && item.acceptedTaskCount == null
+              ? null
+              : `${integer(item.cohort?.acceptedTaskCount ?? item.acceptedTaskCount)} accepted`,
+          ]
+            .filter(Boolean)
+            .join(" · ")
     return ui.col({ key: "models-inspector", gap: 4, pt: 8, pb: 4 }, [
       ui.row({ key: "models-inspector-heading", w: "full", gap: 8, align: "center" }, [
         ui.col({ grow: 1, minW: 0, gap: 1 }, [
@@ -992,8 +1022,11 @@ function registerModels(ctx) {
     const projectedPoints = /** @type {any[]} */ (
       Array.isArray(comparisonData?.projected) ? comparisonData.projected : []
     )
+
+    if (compareMode === "projected" && projectedRanking) return projectedRankingView()
+
     const points =
-      compareMode === "benchmark" && benchmarkPoints.length
+      compareMode === "benchmark"
         ? benchmarkPoints.map((point) => ({
             ...point,
             configurationID: point.id,
@@ -1011,10 +1044,16 @@ function registerModels(ctx) {
           : observedPoints.map((point) => ({
               ...point,
               xValue: point.tokensPerAcceptedTask,
-              yValue: point.currentMarketUSDPerAcceptedTask,
+              yValue:
+                point.cost?.kind === "range"
+                  ? (point.cost.low + point.cost.high) / 2
+                  : point.cost?.kind === "value"
+                    ? point.cost.low
+                    : point.currentMarketUSDPerAcceptedTask,
             }))
     /** @param {unknown} value */
-    const money = (value) => (value == null ? "" : "$" + Number(value).toFixed(2))
+    const money = (value) =>
+      value == null ? "" : "$" + Number(Number(value).toPrecision(4)).toString()
     /** @param {unknown} value */
     const integer = (value) => (value == null ? "" : Number(value).toLocaleString())
     const chartWidth = Math.max(220, panelWidth - 32)
@@ -1050,6 +1089,21 @@ function registerModels(ctx) {
               compareMode === "benchmark"
                 ? benchmarkFrontier.has(point.id)
                 : Boolean(point.frontier),
+            ...(compareMode === "observed" && point.cost?.kind === "range"
+              ? { range: { axis: "y", low: point.cost.low, high: point.cost.high } }
+              : {}),
+            ...(compareMode === "projected" &&
+            point.observed?.cost?.kind !== "none" &&
+            Number.isFinite(point.observed?.cost?.low) &&
+            Number.isFinite(point.observed?.cost?.high)
+              ? {
+                  observed: {
+                    value: (point.observed.cost.low + point.observed.cost.high) / 2,
+                    low: point.observed.cost.low,
+                    high: point.observed.cost.high,
+                  },
+                }
+              : {}),
           })),
           selectedID: selectedComparison?.configurationID || selectedComparison?.id || null,
           xScale: "auto-log",
@@ -1065,10 +1119,8 @@ function registerModels(ctx) {
       : null
 
     /**
-     * Draw the static chart geometry in one native canvas. Markers remain native controls above
-     * this layer so they keep keyboard focus and the existing selection behavior. The old port
-     * built one rotated box for every grid line and frontier segment. Canvas keeps the same
-     * coordinates while reducing the native tree to one GPU-backed node.
+     * Draw the grid, frontier and marks in one coordinate space. Native controls above
+     * the canvas retain keyboard focus and selection without shifting the visible marks.
      * @param {any} layout
      */
     function chartVectors(layout) {
@@ -1116,6 +1168,41 @@ function registerModels(ctx) {
           join: "round",
         })
       }
+      const selectedID = selectedComparison?.configurationID || selectedComparison?.id
+      for (const point of layout.points) {
+        for (const whisker of [point.whisker, point.ring?.whisker]) {
+          if (whisker)
+            shapes.push({
+              kind: "line",
+              from: [whisker.x1, whisker.y1],
+              to: [whisker.x2, whisker.y2],
+              color: "text-weak",
+              width: 1.5,
+            })
+        }
+        if (point.ring)
+          shapes.push({
+            kind: "circle",
+            center: [point.ring.cx, point.ring.cy],
+            radius: 5,
+            fill: "bg-base",
+            stroke: "text-base",
+            strokeWidth: 1.5,
+          })
+        const selected = point.id === selectedID
+        const center = [point.cx, point.cy]
+        if (selected) {
+          shapes.push({ kind: "circle", center, radius: 12, fill: tint("text-interactive", 0.16) })
+        }
+        shapes.push({
+          kind: "circle",
+          center,
+          radius: selected ? 5.5 : 4.5,
+          fill: point.frontier ? "text-interactive" : "bg-base",
+          stroke: selected ? "text-strong" : point.frontier ? "text-interactive" : "text-base",
+          strokeWidth: selected ? 2 : 1.5,
+        })
+      }
       return shapes
     }
 
@@ -1137,12 +1224,26 @@ function registerModels(ctx) {
           ui.row({ key: "models-chart-heading", w: "full", gap: 8, align: "center" }, [
             ui.text(
               compareMode === "benchmark" && benchmarkPoints.length
-                ? "Benchmark · Terminal-Bench 2.0"
+                ? "Benchmark · " + (benchmarkPoints[0]?.benchmark?.scoreName || "Coding index")
                 : compareMode === "projected"
                   ? "Projected model catalog"
-                  : "Your runs",
+                  : compareMode === "benchmark"
+                    ? "Benchmark"
+                    : "Your runs",
               { size: 12, color: "text-weak", grow: 1 },
             ),
+            compareMode === "projected"
+              ? ui.button({
+                  key: "projected-rank-view",
+                  text: "Cost ranking",
+                  size: "small",
+                  variant: "ghost",
+                  onPress: () => {
+                    projectedRanking = true
+                    changed.Fire()
+                  },
+                })
+              : null,
             ui.text(
               compareMode === "benchmark" || compareMode === "projected"
                 ? "price × score"
@@ -1211,8 +1312,10 @@ function registerModels(ctx) {
                         pin: { left: plotPoint.cx - 7, top: plotPoint.cy - 7 },
                         role: "button",
                         label: `${plotPoint.label}. ${evidenceText}`,
+                        help: `${plotPoint.label} · ${evidenceText}`,
                         cursor: "pointer",
                         selected,
+                        focusable: true,
                         onPress: () => {
                           selectedComparison =
                             rows.find(
@@ -1222,17 +1325,7 @@ function registerModels(ctx) {
                           changed.Fire()
                         },
                       },
-                      [
-                        ui.col({
-                          w: selected ? 10 : 8,
-                          h: selected ? 10 : 8,
-                          m: 2,
-                          radius: 9,
-                          fill: selected ? "text-interactive" : "bg-base",
-                          border: "text-interactive",
-                          borderWidth: 1,
-                        }),
-                      ],
+                      [],
                     )
                     if (!plotPoint.place) return [marker]
                     const labelWidth = Math.min(
@@ -1503,6 +1596,303 @@ function registerModels(ctx) {
             )
           }),
         ]),
+      ],
+    )
+  }
+
+  function projectedRankingView() {
+    const entries = streamData.catalog.map((row) => row.detail).filter(Boolean)
+    const isFree = (/** @type {any} */ entry) =>
+      entry.price?.input === 0 && entry.price?.output === 0
+    const costPosition = (/** @type {any} */ cost) =>
+      cost?.kind !== "none" && Number.isFinite(cost?.low) && Number.isFinite(cost?.high)
+        ? (cost.low + cost.high) / 2
+        : null
+    const rows = entries
+      .flatMap((entry) => {
+        const value = costPosition(entry.projected)
+        if (value === null || isFree(entry)) return []
+        const observed = entry.observed?.cost
+        const observedValue = costPosition(observed)
+        return [
+          {
+            id: entry.id,
+            label: entry.label,
+            value,
+            score: entry.score,
+            ...(observedValue === null
+              ? {}
+              : { observed: { value: observedValue, low: observed.low, high: observed.high } }),
+          },
+        ]
+      })
+      .toSorted((a, b) => a.value - b.value || a.label.localeCompare(b.label))
+    const byID = new Map(entries.map((entry) => [entry.id, entry]))
+    const freeEntries = entries.filter(isFree)
+    /** @param {unknown} value */
+    const money = (value) => "$" + Number(Number(value).toPrecision(4)).toString()
+    const layout = layoutRanking({
+      width: Math.max(240, panelWidth - 32),
+      rows,
+      formatValue: money,
+      showScore: panelWidth >= 440 && rows.some((row) => row.score != null),
+    })
+    const selectedID = selectedComparison?.id || selectedComparison?.configurationID
+    /** @type {CanvasOp[]} */
+    const shapes = []
+    for (const tick of layout.xScale.ticks) {
+      const x = layout.plotLeft + tick.position * (layout.plotRight - layout.plotLeft)
+      shapes.push({
+        kind: "line",
+        from: [x, 0],
+        to: [x, layout.height],
+        color: "border-base",
+        width: 1,
+      })
+    }
+    for (const row of layout.rows) {
+      shapes.push({
+        kind: "line",
+        from: [layout.plotLeft, row.cy],
+        to: [row.cx, row.cy],
+        color: "text-interactive",
+        width: 1.5,
+      })
+      if (row.ring) {
+        shapes.push(
+          {
+            kind: "line",
+            from: [row.ring.low, row.cy],
+            to: [row.ring.high, row.cy],
+            color: "text-weak",
+            width: 1.5,
+          },
+          {
+            kind: "circle",
+            center: [row.ring.cx, row.cy],
+            radius: 5,
+            fill: "bg-base",
+            stroke: "text-base",
+            strokeWidth: 1.5,
+          },
+        )
+      }
+      const selected = row.id === selectedID
+      shapes.push({
+        kind: "circle",
+        center: [row.cx, row.cy],
+        radius: selected ? 5.5 : 4.5,
+        fill: "text-interactive",
+        stroke: selected ? "text-strong" : "text-interactive",
+        strokeWidth: selected ? 2 : 1,
+      })
+    }
+    return ui.col(
+      {
+        key: "models-projected-ranking",
+        w: "full",
+        grow: 1,
+        minH: 0,
+        minW: 0,
+        gap: 8,
+        scrollY: true,
+        px: 12,
+        pb: 16,
+      },
+      [
+        ui.row({ w: "full", align: "center", gap: 8 }, [
+          ui.text("Projected cost per accepted task", { size: 12, color: "text-weak", grow: 1 }),
+          ui.button({
+            key: "projected-score-view",
+            text: "Cost × score",
+            size: "small",
+            variant: "ghost",
+            onPress: () => {
+              projectedRanking = false
+              changed.Fire()
+            },
+          }),
+        ]),
+        ui.text(
+          "List prices × median accepted-task tokens" +
+            (layout.xScale.kind === "log" ? " · log scale" : ""),
+          { size: 11, color: "text-weak", wrap: true },
+        ),
+        rows.length
+          ? ui.col(
+              { key: "rank-axis", h: 20, w: layout.width },
+              layout.xScale.ticks.map((tick, index) =>
+                ui.text(tick.label, {
+                  key: "rank-tick-" + index,
+                  size: 11,
+                  color: "text-weak",
+                  noWrap: true,
+                  textAlign: "center",
+                  w: 60,
+                  pin: {
+                    left: Math.min(
+                      layout.width - 60,
+                      Math.max(
+                        0,
+                        layout.plotLeft + tick.position * (layout.plotRight - layout.plotLeft) - 30,
+                      ),
+                    ),
+                    top: 3,
+                  },
+                }),
+              ),
+            )
+          : null,
+        rows.length
+          ? ui.col(
+              {
+                key: "rank-scroll",
+                w: "full",
+                h: Math.min(layout.height, RANK_VISIBLE_ROWS * RANK_ROW_HEIGHT),
+                minW: 0,
+                scrollY: true,
+              },
+              [
+                ui.col({ key: "rank-chart", w: layout.width, h: layout.height }, [
+                  ui.canvas({
+                    key: "rank-vectors",
+                    pin: { left: 0, top: 0 },
+                    w: layout.width,
+                    h: layout.height,
+                    viewBox: [layout.width, layout.height],
+                    shapes,
+                  }),
+                  ...layout.rows.map(
+                    (/** @type {import("../../src/models/chart-layout").PlacedRankRow} */ row) => {
+                      const entry = byID.get(row.id)
+                      const selected = selectedID === row.id
+                      const valueWidth = 84
+                      const valueLeft = Math.max(
+                        layout.plotLeft,
+                        Math.min(
+                          layout.width - layout.scoreWidth - valueWidth,
+                          row.valueInside ? row.cx - valueWidth - 8 : row.cx + 8,
+                        ),
+                      )
+                      return ui.col(
+                        {
+                          key: "projected-rank-" + row.id,
+                          w: layout.width,
+                          h: RANK_ROW_HEIGHT,
+                          pin: { left: 0, top: row.cy - RANK_ROW_HEIGHT / 2 },
+                          role: "button",
+                          focusable: true,
+                          selected,
+                          cursor: "pointer",
+                          label: row.label + " · " + row.valueText,
+                          help: row.label + " · " + row.valueText,
+                          onPress: () => {
+                            selectedComparison = entry
+                            changed.Fire()
+                          },
+                        },
+                        [
+                          ui.text(row.text, {
+                            w: layout.labelWidth - 4,
+                            pin: { left: 0, top: 5 },
+                            size: 11,
+                            noWrap: true,
+                            truncate: true,
+                            color: selected ? "text-strong" : "text-base",
+                          }),
+                          ui.text(row.valueText, {
+                            w: valueWidth,
+                            pin: { left: valueLeft, top: 5 },
+                            size: 11,
+                            noWrap: true,
+                            truncate: true,
+                            color: "text-weak",
+                            textAlign: row.valueInside ? "end" : "start",
+                          }),
+                          layout.scoreWidth && row.score != null
+                            ? ui.text("score " + row.score, {
+                                w: layout.scoreWidth,
+                                pin: { right: 0, top: 5 },
+                                size: 11,
+                                color: "text-weak",
+                                textAlign: "end",
+                                noWrap: true,
+                              })
+                            : null,
+                        ],
+                      )
+                    },
+                  ),
+                ]),
+              ],
+            )
+          : ui.text("No model has a priced projection for this profile yet.", {
+              size: 12,
+              color: "text-weak",
+              wrap: true,
+            }),
+        selectedComparison
+          ? selectedComparisonView(selectedComparison, money, (value) =>
+              Number(value).toLocaleString(),
+            )
+          : ui.text("Select a model to inspect its route and evidence.", {
+              size: 11,
+              color: "text-weak",
+              wrap: true,
+            }),
+        freeEntries.length
+          ? ui.collapsible(
+              {
+                key: "free-models",
+                title: "Free",
+                badge: String(freeEntries.length),
+                open: freeModelsOpen,
+                ghost: true,
+                onToggle: (event) => {
+                  freeModelsOpen = event.open === true
+                  changed.Fire()
+                },
+              },
+              freeEntries.map((entry) =>
+                ui.row(
+                  {
+                    key: "free-" + entry.id,
+                    w: "full",
+                    gap: 8,
+                    px: 8,
+                    py: 6,
+                    role: "button",
+                    focusable: true,
+                    cursor: "pointer",
+                    label: entry.label + " · Free",
+                    onPress: () => {
+                      selectedComparison = entry
+                      changed.Fire()
+                    },
+                  },
+                  [
+                    ui.text(entry.label, {
+                      size: 12,
+                      grow: 1,
+                      minW: 0,
+                      truncate: true,
+                      noWrap: true,
+                    }),
+                    ui.text("Free", { size: 11, color: "text-weak" }),
+                  ],
+                ),
+              ),
+            )
+          : null,
+        streamData.catalog.length < Number(streamData.view?.entry_count || 0)
+          ? ui.button({
+              key: "projected-more",
+              text: catalogLoading ? "Loading…" : "Load more models",
+              disabled: catalogLoading,
+              variant: "outline",
+              onPress: () => void loadMoreCatalog(),
+            })
+          : null,
       ],
     )
   }
