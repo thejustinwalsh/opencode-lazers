@@ -13,8 +13,10 @@ const { createRadarStreamManager } = require("./radar-streams")
  * @param {{openTask?: (scope: {id: string, server: string, directory: string}, taskID: string) => void}} [options]
  */
 function registerDashboard(ctx, options = {}) {
-  const { Layout, Menu, Server, Servers, Sessions, Tabs, Theme } = ctx.services
+  const { Layout, Menu, Server, Servers, Sessions, Store, Tabs, Theme } = ctx.services
   const changed = ctx.CreateSignal()
+  const splitRatio = Store.Value("dashboard-split-ratio", 0.55)
+  splitRatio.Changed.Connect(() => changed.Fire())
   const streams = createRadarStreamManager(ctx, {
     visible: () => {
       if (!target) return false
@@ -140,12 +142,14 @@ function registerDashboard(ctx, options = {}) {
     streams.closeAll()
     target = undefined
     scope = undefined
+    selectedActivity = undefined
     loading = false
     error = ""
   }
 
   async function chooseProject() {
     if (!scope?.coverage?.projects) return
+    const current = target
     const picked = await Menu.OpenAsync({
       anchorKey: "dashboard-project",
       label: "Dashboard project",
@@ -158,10 +162,39 @@ function registerDashboard(ctx, options = {}) {
         })),
       ],
     })
-    if (typeof picked !== "string") return
+    if (typeof picked !== "string" || target !== current) return
     streams.closeAll()
     selectedProject = picked
+    selectedActivity = undefined
     void read()
+  }
+
+  async function chooseServer() {
+    const current = target
+    const items = []
+    for (const server of Servers.List()) {
+      const sessions = Sessions.List({ server: server.key })
+      const session = sessions.find((item) => item.directory) || sessions[0]
+      if (session) items.push({ id: server.key, title: server.name || server.key, session })
+    }
+    if (items.length < 2) return
+    const picked = await Menu.OpenAsync({
+      anchorKey: "dashboard-server",
+      label: "Dashboard server",
+      items: items.map((item) => ({
+        id: item.id,
+        title: item.title,
+        checked: item.id === target?.server,
+      })),
+    })
+    const selected = items.find((item) => item.id === picked)
+    if (!selected || target !== current || selected.id === target?.server) return
+    const tab = Tabs.Open({
+      server: selected.id,
+      sessionId: selected.session.id,
+      directory: selected.session.directory,
+    })
+    if (tab) Layout.OpenPanel("dashboard", { sessionId: selected.session.id })
   }
 
   Sessions.RoutedChanged.Connect((session) => {
@@ -201,6 +234,46 @@ function registerDashboard(ctx, options = {}) {
             Servers.List().find((server) => server.key === target?.server)?.name ??
             target?.server ??
             "No server"
+          const narrow = props.width < 760
+          const body = narrow
+            ? selectedTab === "tasks"
+              ? tasksView(projects, activityTasks, (taskRow) => {
+                  selectedActivity = taskRow
+                  changed.Fire()
+                })
+              : agentsView(projects, activityAgents, (agentRow) => {
+                  selectedActivity = agentRow
+                  changed.Fire()
+                })
+            : ui.splitPane(
+                {
+                  key: "dashboard-companion",
+                  dir: "horizontal",
+                  w: "full",
+                  grow: 1,
+                  minW: 0,
+                  minSize: 260,
+                  maxSize: Math.max(320, props.width - 260),
+                  size: Math.min(
+                    props.width - 260,
+                    Math.max(260, Math.round((props.width - 2) * splitRatio.Get())),
+                  ),
+                  onResize: (event) => {
+                    if (typeof event.size === "number")
+                      splitRatio.Set(event.size / Math.max(1, props.width - 2))
+                  },
+                },
+                [
+                  tasksView(projects, activityTasks, (taskRow) => {
+                    selectedActivity = taskRow
+                    changed.Fire()
+                  }),
+                  agentsView(projects, activityAgents, (agentRow) => {
+                    selectedActivity = agentRow
+                    changed.Fire()
+                  }),
+                ],
+              )
           return ui.col(
             { key: "dashboard", w: "full", h: "full", minH: 0, minW: 0, fill: "bg-base" },
             [
@@ -212,15 +285,23 @@ function registerDashboard(ctx, options = {}) {
                   py: 10,
                   gap: 8,
                   align: "center",
+                  wrap: true,
                   border: "border-weak",
                   borderWidth: 1,
                 },
                 [
                   ui.col({ grow: 1, minW: 0, gap: 2 }, [
                     ui.text("LAZERS Dashboard", { size: metrics.title, weight: "semibold" }),
-                    ui.text(serverName, { size: metrics.small, color: "text-weak", noWrap: true }),
                   ]),
                   ui.button({
+                    key: "dashboard-server",
+                    text: serverName,
+                    variant: "ghost",
+                    disabled: Servers.List().length < 2,
+                    onPress: () => void chooseServer(),
+                  }),
+                  ui.button({
+                    key: "dashboard-project",
                     text: selectedProject ? projectName(projects, selectedProject) : "All projects",
                     variant: "ghost",
                     onPress: chooseProject,
@@ -233,24 +314,26 @@ function registerDashboard(ctx, options = {}) {
                   }),
                 ],
               ),
-              ui.tabs({
-                key: "dashboard-tabs",
-                w: "full",
-                px: 18,
-                value: selectedTab,
-                variant: "underline",
-                size: "small",
-                label: "Dashboard view",
-                items: [
-                  { id: "tasks", label: "Tasks" },
-                  { id: "agents", label: "Agents" },
-                ],
-                onChange: (event) => {
-                  if (event.value !== "tasks" && event.value !== "agents") return
-                  selectedTab = event.value
-                  changed.Fire()
-                },
-              }),
+              narrow
+                ? ui.tabs({
+                    key: "dashboard-tabs",
+                    w: "full",
+                    px: 18,
+                    value: selectedTab,
+                    variant: "underline",
+                    size: "small",
+                    label: "Dashboard view",
+                    items: [
+                      { id: "tasks", label: "Tasks" },
+                      { id: "agents", label: "Agents" },
+                    ],
+                    onChange: (event) => {
+                      if (event.value !== "tasks" && event.value !== "agents") return
+                      selectedTab = event.value
+                      changed.Fire()
+                    },
+                  })
+                : null,
               error
                 ? ui.col(
                     {
@@ -279,15 +362,7 @@ function registerDashboard(ctx, options = {}) {
                     ui.loader({}),
                     ui.text("Loading project registry…", { size: 12, color: "text-weak" }),
                   ])
-                : selectedTab === "tasks"
-                  ? tasksView(projects, activityTasks, (taskRow) => {
-                      selectedActivity = taskRow
-                      changed.Fire()
-                    })
-                  : agentsView(projects, activityAgents, (agentRow) => {
-                      selectedActivity = agentRow
-                      changed.Fire()
-                    }),
+                : body,
               selectedActivity
                 ? activityInspector(selectedActivity, target, Layout, Tabs, options.openTask)
                 : null,
@@ -377,9 +452,15 @@ function activityTaskRow(row, select) {
         color: "text-weak",
         noWrap: true,
       }),
-      ui.col({ grow: 1, minW: 0, gap: 2 }, [
-        ui.text(row.title || row.task_id, { size: 12, shrink: true, noWrap: true }),
-        ui.text(row.session_id || "", { size: 11, color: "text-weak", noWrap: true }),
+      ui.col({ grow: 1, minW: 0, gap: 2, clip: true }, [
+        ui.text(row.title || row.task_id, { size: 12, w: "full", truncate: true, noWrap: true }),
+        ui.text(row.session_id || "", {
+          size: 11,
+          w: "full",
+          color: "text-weak",
+          truncate: true,
+          noWrap: true,
+        }),
       ]),
       ui.text(state, { size: 11, color: tone, noWrap: true }),
     ],
@@ -506,9 +587,20 @@ function agentRow(row, select) {
       onPress: () => select(row),
     },
     [
-      ui.col({ grow: 1, minW: 0, gap: 2 }, [
-        ui.text(row.title || row.agent || row.session_id, { size: 12, noWrap: true, shrink: true }),
-        ui.text(row.route_model || "", { size: 11, color: "text-weak", noWrap: true }),
+      ui.col({ grow: 1, minW: 0, gap: 2, clip: true }, [
+        ui.text(row.title || row.agent || row.session_id, {
+          size: 12,
+          w: "full",
+          truncate: true,
+          noWrap: true,
+        }),
+        ui.text(row.route_model || "", {
+          size: 11,
+          w: "full",
+          color: "text-weak",
+          truncate: true,
+          noWrap: true,
+        }),
       ]),
       ui.text(state, { size: 11, color: tone, noWrap: true }),
     ],
