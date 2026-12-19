@@ -71,6 +71,7 @@ export const reviewTimingDefs = {
 }
 export const globalSettingDefs = {
   ...reviewTimingDefs,
+  developerMode: setting(z.boolean(), false),
   globalSlots: setting(count.nullable(), null),
   rootSlots: setting(count.nullable(), null),
   agingMs: setting(amount, 600_000),

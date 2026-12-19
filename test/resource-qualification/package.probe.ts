@@ -24,7 +24,7 @@ try {
   // Execute the existing build owner against isolated output, never live dist/.
   await symlink(join(root, "src"), join(buildRoot, "src"))
   await symlink(join(root, "node_modules"), join(buildRoot, "node_modules"))
-  await cp(join(root, "scripts/build-server.ts"), join(buildRoot, "scripts/build-server.ts"))
+  await cp(join(root, "scripts"), join(buildRoot, "scripts"), { recursive: true })
   await run(buildRoot, [process.execPath, "scripts/build-server.ts"])
   const config = join(buildRoot, "vite.config.mts")
   await writeFile(

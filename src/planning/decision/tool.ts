@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
-import { DecisionToolInput, SystemOneSuccess } from "../../webgpu/system-one.ts"
+import { DecisionToolInput, SystemOneSuccess } from "./system-one.ts"
 import type { ConfiguredDecisions } from "./configured.ts"
 
 export function registerDecisionTool(

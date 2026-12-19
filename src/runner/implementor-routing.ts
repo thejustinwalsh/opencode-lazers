@@ -1,7 +1,7 @@
 import type { ConfiguredDecisions } from "../planning/decision/configured.ts"
 import { TaskPersonaSchema, type TaskPersona } from "../personas/schema.ts"
 import type { TaskProposal } from "../task.ts"
-import { systemOneClient } from "../webgpu/system-one.ts"
+import { systemOneClient } from "../planning/decision/system-one.ts"
 
 const specialties = {
   ui: {

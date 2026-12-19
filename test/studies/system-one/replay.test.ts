@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { ExternalGenerate } from "../../../src/planning/decision/deciders.ts"
-import type { SystemOneInput } from "../../../src/webgpu/system-one.ts"
+import type { SystemOneInput } from "../../../src/planning/decision/system-one.ts"
 import { SYSTEM_ONE_CORPUS, questionForStudyCase } from "../../../src/studies/system-one/corpus.ts"
 import { summarizeSystemOneStudy } from "../../../src/studies/system-one/report.ts"
 import { LOCAL_D1_ROUTE, selectGoDecisionRoutes } from "../../../src/studies/system-one/routes.ts"

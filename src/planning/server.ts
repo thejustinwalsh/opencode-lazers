@@ -20,6 +20,9 @@ import { planningHost, planningModel, type PlanningNative } from "./host.ts"
 import { PlanningReviews, type PlanningReviewsDeps } from "./reviews.ts"
 import { PlanningRpc } from "./rpc-contract.ts"
 import { PlanningStore } from "./store.ts"
+import { planningView } from "./read.ts"
+import { planningViewModel } from "./view-model.ts"
+import { revisionPublishers } from "../database-events.ts"
 
 /** Settings select the native decision route and slicer for each new ask. */
 export function createPlanningDecisions(
@@ -99,19 +102,66 @@ export function registerPlanningRpc(
   projectID: string,
 ) {
   const store = new PlanningStore(repository)
-  return timedRpc(ctx.rpc).register(PlanningRpc, {
-    resolve: (input) =>
-      Effect.sync(() => {
-        const row = store.planning(input.planningID)
-        return row && row.projectKey === projectID
-          ? ({
-              status: "found",
-              planningID: row.id,
-              projectKey: row.projectKey,
-              projectDirectory: row.projectDirectory,
-            } as const)
-          : ({ status: "not_found" } as const)
-      }),
+  return Effect.gen(function* () {
+    const rpc = yield* timedRpc(ctx.rpc).register(PlanningRpc, {
+      nativeList: (input) =>
+        Effect.sync(() => {
+          const page = store.planningPage(projectID, input.sessionID, input.after, input.limit)
+          return {
+            projectDirectory: repository.projectDirectory,
+            items: page.items.map((row) => ({
+              id: row.id,
+              title: row.title,
+              state: row.state,
+              revision: row.revision,
+              createdAt: row.createdAt,
+              updatedAt: row.updatedAt,
+            })),
+            next: page.next,
+          }
+        }),
+      nativeDetail: (input) =>
+        Effect.sync(() => {
+          const row = store.planning(input.planningID)
+          if (!row || row.projectKey !== projectID || row.sessionId !== input.sessionID) return null
+          const view = planningView(store, projectID, input.planningID)
+          return JSON.parse(
+            JSON.stringify(view ? { ...view, sections: planningViewModel(view) } : null),
+          )
+        }),
+      resolve: (input) =>
+        Effect.sync(() => {
+          const row = store.planning(input.planningID)
+          return row && row.projectKey === projectID
+            ? ({
+                status: "found",
+                planningID: row.id,
+                projectKey: row.projectKey,
+                projectDirectory: row.projectDirectory,
+              } as const)
+            : ({ status: "not_found" } as const)
+        }),
+    })
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        revisionPublishers.publishRevisions(
+          repository.path,
+          JSON.stringify(["planning.changed", repository.projectDirectory]),
+          {
+            read: () => repository.version(),
+            emit: (version) =>
+              Effect.runPromise(
+                rpc.events.emit("changed", {
+                  projectDirectory: repository.projectDirectory,
+                  version,
+                }),
+              ),
+          },
+        ),
+      ),
+      (close) => Effect.sync(close),
+    )
+    return rpc
   })
 }
 

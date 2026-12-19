@@ -205,6 +205,29 @@ export type ProjectsListing = {
   globalPause: Pause | null
   globalSettings: z.infer<typeof GlobalSettingsView>
 }
+
+const PauseViewSchema = z.strictObject({
+  reason: z.string(),
+  by: z.string(),
+  at: z.number(),
+})
+const NativeProjectViewSchema = z.strictObject({
+  key: z.string(),
+  code: z.string(),
+  name: z.string(),
+  checkouts: z.array(z.string()),
+  loaded: z.boolean(),
+  pause: PauseViewSchema.nullable(),
+  architectContact: z.strictObject({ reason: z.string() }).nullable(),
+  settings: ProjectSettingsView,
+  profile: z.strictObject({ state: z.enum(["none", "active"]), revision: z.int().optional() }),
+})
+export const NativeSettingsOutput = z.strictObject({
+  projects: z.array(NativeProjectViewSchema),
+  globalPause: PauseViewSchema.nullable(),
+  globalSettings: GlobalSettingsView,
+})
+export type NativeSettingsView = z.infer<typeof NativeSettingsOutput>
 /** A project as the Projects section shows it (a `projects.list` row, `overview-view.ts`). */
 export type ProjectView = {
   key: string
@@ -281,6 +304,11 @@ export const Projects = Rpc.define({
   id: "lz.projects",
   events: {},
   methods: {
+    /** Native Rune's bounded settings snapshot; writes continue through the existing methods. */
+    nativeSettings: {
+      input: z.strictObject({ sessionID: z.string().min(1).max(200) }),
+      output: NativeSettingsOutput,
+    },
     setCode: {
       input: z.strictObject({ key: z.string().min(1), code: z.string() }),
       output: Outcome,
@@ -292,6 +320,40 @@ export const Projects = Rpc.define({
         reason: z.string().max(500).optional(),
       }),
       output: Outcome,
+    },
+    verification: {
+      input: z.strictObject({ before: z.int().positive().optional() }),
+      output: z
+        .strictObject({
+          summary: ProjectSetupSummarySchema,
+          active: z
+            .strictObject({
+              revision: z.int().positive(),
+              state: z.enum(["active", "superseded"]),
+              profile: z.unknown(),
+              author: z.strictObject({
+                kind: z.enum(["architect", "owner"]),
+                sessionID: z.string().optional(),
+              }),
+              reason: z.string(),
+              createdAt: z.int(),
+              supersededAt: z.int().optional(),
+              proofs: z.array(ProofView),
+              mapPreview: MapPreviewView.optional(),
+              credentialLikeEnv: z.array(z.string()),
+            })
+            .nullable(),
+          history: z.array(
+            z.strictObject({
+              revision: z.int().positive(),
+              author: z.string(),
+              reason: z.string(),
+              createdAt: z.int(),
+            }),
+          ),
+          next: z.int().positive().nullable(),
+        })
+        .nullable(),
     },
     /**
      * The owner's edit: validates the profile JSON, proves each command once in a native worktree

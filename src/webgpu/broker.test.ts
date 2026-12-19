@@ -12,8 +12,8 @@ import {
 } from "./rpc.ts"
 import type { InferenceJob, InferenceResult } from "./rpc.ts"
 import { defaultFeatures } from "./features.ts"
-import { SystemOneRequest } from "./system-one.ts"
-import type { SystemOneOutput } from "./system-one.ts"
+import { SystemOneRequest } from "../planning/decision/system-one.ts"
+import type { SystemOneOutput } from "../planning/decision/system-one.ts"
 
 const request = (prompt: string) => ({
   mode: "speak" as const,

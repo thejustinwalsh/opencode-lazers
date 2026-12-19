@@ -42,6 +42,8 @@ export function installPlanningSchema(repository: TaskRepository): void {
         tasked_plan_id TEXT
       );
       CREATE INDEX IF NOT EXISTS planning_plannings_session ON planning_plannings(session_id);
+      CREATE INDEX IF NOT EXISTS planning_plannings_native_page
+        ON planning_plannings(project_key, session_id, created_at DESC, id);
       CREATE TABLE IF NOT EXISTS planning_revisions (
         planning_id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
         validation TEXT NOT NULL, field_hashes TEXT NOT NULL, author_session TEXT,
@@ -425,6 +427,45 @@ export class PlanningStore {
         [sessionID],
       ),
     )
+  }
+
+  /** A bounded, project-scoped native page in the same order as `plannings`. */
+  planningPage(
+    projectKey: string,
+    sessionID: string,
+    after: string | undefined,
+    limit: number,
+  ): { items: PlanningRow[]; next: string | null } {
+    return this.repository.read((db) => {
+      // An invalid or foreign cursor deliberately restarts at the first page. This preserves the
+      // old list behavior while ensuring a cursor cannot escape the caller's project/session.
+      const cursor = after
+        ? db
+            .query<{ createdAt: number; id: string }, [string, string, string]>(
+              `SELECT created_at AS createdAt, id FROM planning_plannings
+                 WHERE id=? AND project_key=? AND session_id=? AND revision>0`,
+            )
+            .get(after, projectKey, sessionID)
+        : undefined
+      const rows = cursor
+        ? select<PlanningRow>(
+            db,
+            `SELECT id, project_key, project_directory, session_id, decision_id, title, state, revision, created_at, updated_at, tasked_plan_id FROM planning_plannings
+               WHERE project_key=? AND session_id=? AND revision>0
+                 AND (created_at<? OR (created_at=? AND id>?))
+               ORDER BY created_at DESC, id LIMIT ?`,
+            [projectKey, sessionID, cursor.createdAt, cursor.createdAt, cursor.id, limit + 1],
+          )
+        : select<PlanningRow>(
+            db,
+            `SELECT id, project_key, project_directory, session_id, decision_id, title, state, revision, created_at, updated_at, tasked_plan_id FROM planning_plannings
+               WHERE project_key=? AND session_id=? AND revision>0
+               ORDER BY created_at DESC, id LIMIT ?`,
+            [projectKey, sessionID, limit + 1],
+          )
+      const items = rows.slice(0, limit)
+      return { items, next: rows.length > limit ? (items.at(-1)?.id ?? null) : null }
+    })
   }
 
   /**

@@ -67,6 +67,37 @@ const CodeReviewFileKindSchema = z.enum([
 ])
 export type CodeReviewFileKind = z.infer<typeof CodeReviewFileKindSchema>
 
+export const CodeReviewFilesInputSchema = z.strictObject({
+  sessionID: z.string().min(1).max(256),
+  comparisonID: z.string().regex(/^[0-9a-f]{64}$/),
+  side: CodeReviewSideSchema,
+  changedOnly: z.boolean().optional(),
+  /** Resolve one exact path without requiring the caller to page through the inventory. */
+  path: CodeReviewRelativePathSchema.optional(),
+  afterPath: CodeReviewRelativePathSchema.optional(),
+  limit: z.int().min(1).max(100).optional(),
+})
+const CodeReviewFileRowSchema = z.strictObject({
+  path: z.string().min(1).max(4096),
+  side: CodeReviewSideSchema,
+  objectID: z.string().nullable(),
+  size: z.int().nonnegative().nullable(),
+  kind: CodeReviewFileKindSchema,
+  status: CodeReviewFileStatusSchema,
+  changed: z.boolean(),
+  hunks: z.array(CodeReviewHunkSchema).max(500),
+  attributionTaskIDs: z.array(z.string()).max(100),
+})
+export const CodeReviewFilesOutputSchema = z.strictObject({
+  comparisonID: z.string().regex(/^[0-9a-f]{64}$/),
+  side: CodeReviewSideSchema,
+  files: z.array(CodeReviewFileRowSchema).max(100),
+  truncated: z.boolean(),
+  nextPath: CodeReviewRelativePathSchema.nullable(),
+})
+export type CodeReviewFilesInput = z.infer<typeof CodeReviewFilesInputSchema>
+export type CodeReviewFilesOutput = z.infer<typeof CodeReviewFilesOutputSchema>
+
 const CodeReviewAttributionSchema = z.enum([
   "committed",
   "assigned-workspace",
@@ -372,6 +403,10 @@ export const CodeReview = Rpc.define({
     resolve: {
       input: CodeReviewResolveInputSchema,
       output: CodeReviewComparisonSchema,
+    },
+    files: {
+      input: CodeReviewFilesInputSchema,
+      output: CodeReviewFilesOutputSchema,
     },
     history: {
       input: CodeReviewHistoryInputSchema,

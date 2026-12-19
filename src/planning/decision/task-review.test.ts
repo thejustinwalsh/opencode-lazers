@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { validProposal } from "../../test/proposal.ts"
+import { validProposal } from "../../../test/proposal.ts"
 import { TaskReviewer } from "./task-review.ts"
 import type { ReviewInput, ReviewStore } from "./task-review.ts"
 import { reviewChecks, reviewQuestions } from "./review-questions.ts"

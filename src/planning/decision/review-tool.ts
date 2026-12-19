@@ -3,7 +3,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
 import { TaskReviewInput } from "./task-review.ts"
 import { TaskReviewer } from "./task-review.ts"
-import type { ConfiguredDecisions } from "../planning/decision/configured.ts"
+import type { ConfiguredDecisions } from "./configured.ts"
 
 export function registerTaskReviewTool(
   ctx: {

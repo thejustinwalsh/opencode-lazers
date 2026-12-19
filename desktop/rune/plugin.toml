@@ -1,0 +1,7 @@
+id = "lazers"
+name = "LAZERS"
+version = "0.3.9"
+contract = "1.22"
+description = "LAZERS project orchestration, task activity, review and settings"
+entry = "init.js"
+capabilities = ["server-write", "shaders"]

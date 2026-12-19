@@ -1,6 +1,6 @@
 import { registerColdDispatch } from "./runner/cold-dispatch.ts"
 import { registerDispatchCache } from "./runner/dispatch-cache.ts"
-import { registerConfiguredTaskReview } from "./webgpu/review-tool.ts"
+import { registerConfiguredTaskReview } from "./planning/decision/review-tool.ts"
 import { registerDecisionTool } from "./planning/decision/tool.ts"
 import { configuredDecisions } from "./planning/decision/configured.ts"
 import { registerResearchCompletion } from "./runner/role-completion-tools.ts"
@@ -20,7 +20,6 @@ import { registerArchitect } from "./architect.ts"
 import { agentRouteReader } from "./models/agent-route-apply.ts"
 import { registerTaskTools, taskSubmitter } from "./tools.ts"
 import { PlanTasker } from "./planning/tasking.ts"
-import { registerLocalInference } from "./webgpu/server.ts"
 import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
 import { registerPlanningAgents, PLANNING_COMPLETION_TOOL } from "./planning/register.ts"
@@ -47,7 +46,7 @@ import {
   registerPlanningTools,
 } from "./planning/tools.ts"
 import { PlanningStore } from "./planning/store.ts"
-import { projectKeyOfDirectory, projectSettings } from "./projects/settings.ts"
+import { projectKeyOfDirectory, projectSettings, setGlobalSetting } from "./projects/settings.ts"
 import { worktreeCopyOnWriteOption } from "./projects/setting-schemas.ts"
 import { nativeCopyOnWriteGitStrategy } from "./runner/native-worktree-strategy.ts"
 import { projectKeyFor } from "./project-key.ts"
@@ -85,7 +84,13 @@ import {
 } from "./models/server.ts"
 import { registerManagedUsageTools } from "./managed-usage/tools.ts"
 import { startHeapSampler } from "./diagnostics/heap-sampler.ts"
-import { sectionAsync, sectionEffect, stallProbe, timedHooks } from "./diagnostics/stall-probe.ts"
+import {
+  sectionAsync,
+  sectionEffect,
+  stallProbe,
+  timedHooks,
+  timedRpc,
+} from "./diagnostics/stall-probe.ts"
 import { loadLazersCore } from "./core/load.ts"
 import { nativeEventSubscriptions } from "./core/event-hub.ts"
 import { guidanceLedgerFor, runbook } from "./guidance/index.ts"
@@ -106,6 +111,7 @@ import { registerReadReviewTool } from "./code-review/discussions/read-tool.ts"
 import { registerGambitBuilder } from "./gambits/register.ts"
 import { registerGambits } from "./gambits/rpc.ts"
 import { registerSetupMcp } from "./projects/setup/mcp-transport.ts"
+import { Inspector } from "./runner/xstate-inspector-contract.ts"
 
 /**
  * Per-location adapter. OpenCode boots this once per location, so it only registers
@@ -157,6 +163,48 @@ export default Plugin.define({
       yield* core.workerAgentSetup.register(ctx)
       const { repository, runtime, progress } = core
       const projectID = ctx.location.project.id
+      yield* sectionEffect("setup:Inspector", () =>
+        timedRpc(ctx.rpc)
+          .register(Inspector, {
+            status: (input) =>
+              Effect.promise(async () => {
+                await authorizeRead(
+                  ctx,
+                  { sessionID: input.sessionID },
+                  projectID,
+                  repository.projectDirectory,
+                  "read",
+                )
+                return core.inspector.status()
+              }),
+            start: (input) =>
+              Effect.promise(async () => {
+                await authorizeRead(
+                  ctx,
+                  { sessionID: input.sessionID },
+                  projectID,
+                  repository.projectDirectory,
+                  "read",
+                )
+                const status = await core.inspector.start()
+                if (status.enabled) setGlobalSetting(repository, "developerMode", true)
+                return status
+              }),
+            stop: (input) =>
+              Effect.promise(async () => {
+                await authorizeRead(
+                  ctx,
+                  { sessionID: input.sessionID },
+                  projectID,
+                  repository.projectDirectory,
+                  "read",
+                )
+                setGlobalSetting(repository, "developerMode", false)
+                return core.inspector.stop()
+              }),
+          })
+          .pipe(Effect.orDie, Effect.asVoid),
+      )
       const projectKey =
         projectKeyOfDirectory(repository, repository.projectDirectory) ??
         (yield* Effect.promise(() => projectKeyFor(repository.projectDirectory))).key
@@ -601,9 +649,6 @@ export default Plugin.define({
       )
       yield* sectionEffect("setup:TrajectoryTools", () =>
         registerTrajectoryTools(ctx, runtime.store),
-      )
-      yield* sectionEffect("setup:LocalInference", () =>
-        registerLocalInference(ctx, undefined, core.inferenceBroker).pipe(Effect.orDie),
       )
       yield* sectionEffect("setup:DecideTool", () => registerDecisionTool(ctx, decisionModels))
       yield* sectionEffect("setup:TaskReview", () =>

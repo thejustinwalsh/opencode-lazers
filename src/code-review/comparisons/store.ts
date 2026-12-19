@@ -228,6 +228,63 @@ export class CodeReviewStore {
     }
   }
 
+  files(
+    comparisonID: string,
+    side: CodeReviewSide,
+    changedOnly = false,
+    limit = 100,
+    afterPath = "",
+  ): StoredCodeReviewFile[] {
+    const rows = this.repository.read((db) =>
+      db
+        .query<
+          {
+            project_directory: string
+            comparison_id: string
+            side: CodeReviewSide
+            path: string
+            mode: string | null
+            object_id: string | null
+            size: number | null
+            kind: CodeReviewFileKind
+            status: CodeReviewFileStatus
+            changed: number
+            hunks: string
+            attribution_task_ids: string
+          },
+          [string, string, string, string, number, number]
+        >(
+          `SELECT project_directory,comparison_id,side,path,mode,object_id,size,kind,status,changed,
+                  hunks,attribution_task_ids
+           FROM code_review_files
+           WHERE project_directory=? AND comparison_id=? AND side=? AND path>? AND (?=0 OR changed=1)
+           ORDER BY path LIMIT ?`,
+        )
+        .all(
+          this.repository.projectDirectory,
+          comparisonID,
+          side,
+          afterPath,
+          Number(changedOnly),
+          limit + 1,
+        ),
+    )
+    return rows.map((row) => ({
+      project_directory: row.project_directory,
+      comparison_id: row.comparison_id,
+      side: row.side,
+      path: row.path,
+      mode: row.mode,
+      objectID: row.object_id,
+      size: row.size,
+      kind: row.kind,
+      status: row.status,
+      changed: Boolean(row.changed),
+      hunks: JSON.parse(row.hunks) as CodeReviewHunk[],
+      attributionTaskIDs: JSON.parse(row.attribution_task_ids) as string[],
+    }))
+  }
+
   blob(blobID: string): Uint8Array | undefined {
     return this.repository.read(
       (db) =>

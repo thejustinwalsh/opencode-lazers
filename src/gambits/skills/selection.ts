@@ -1,6 +1,6 @@
 import type { ConfiguredDecisions } from "../../planning/decision/configured.ts"
 import type { TaskProposal } from "../../task.ts"
-import { systemOneClient } from "../../webgpu/system-one.ts"
+import { systemOneClient } from "../../planning/decision/system-one.ts"
 import { type Area } from "./evidence.ts"
 import { platformSkills } from "./platforms.ts"
 

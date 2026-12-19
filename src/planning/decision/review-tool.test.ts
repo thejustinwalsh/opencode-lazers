@@ -8,7 +8,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
 import { registerTaskReviewTool } from "./review-tool.ts"
 import { TaskReviewer } from "./task-review.ts"
-import { validProposal } from "../../test/proposal.ts"
+import { validProposal } from "../../../test/proposal.ts"
 
 test("the native review tool checks permission before reading review state and returns next-step guidance", async () => {
   let tool: Parameters<ToolEditor["add"]>[0] | undefined

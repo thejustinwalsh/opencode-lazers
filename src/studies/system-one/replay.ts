@@ -5,7 +5,7 @@ import {
   type ExternalGenerate,
 } from "../../planning/decision/deciders.ts"
 import type { Answers, Decider } from "../../planning/decision/procedure.ts"
-import type { SystemOneInput } from "../../webgpu/system-one.ts"
+import type { SystemOneInput } from "../../planning/decision/system-one.ts"
 import {
   SYSTEM_ONE_CORPUS,
   SYSTEM_ONE_CORPUS_ID,

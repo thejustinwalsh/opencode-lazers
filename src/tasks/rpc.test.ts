@@ -509,3 +509,130 @@ test("Start RPC checks actor ownership and native permission before entering run
     rmSync(directory, { recursive: true, force: true })
   }
 })
+
+test("Native Tasks reads are bounded, project-scoped, and use the existing read permissions", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "lazers-native-task-reads-"))
+  const repository = new TaskRepository(join(directory, "tasks.sqlite"), "/project")
+  installRequiredDatabase(repository, {
+    projectDirectory: "/project",
+    projectID: "project",
+    options: {},
+  })
+  const task = repository.insert({
+    schemaVersion: 1,
+    id: crypto.randomUUID(),
+    revision: 1,
+    status: "submitted",
+    createdAt: new Date().toISOString(),
+    proposal: validProposal(),
+    provenance: {
+      projectID: "project",
+      projectDirectory: "/project",
+      workspaceDirectory: "/project",
+      sessionID: "submitter-session",
+      startingRevision: { kind: "unborn" },
+    },
+  })
+  const methods: Record<string, (input: unknown) => Effect.Effect<unknown, unknown>> = {}
+  const actions: string[] = []
+  let permitted = true
+  const ctx = {
+    rpc: {
+      register: (
+        _contract: unknown,
+        registered: Record<string, (input: unknown) => Effect.Effect<unknown, unknown>>,
+      ) => {
+        Object.assign(methods, registered)
+        return Effect.succeed({ dispose: Effect.void, events: { emit: () => Effect.void } })
+      },
+    },
+    permission: {
+      assert: ({ action }: { action: string }) => {
+        actions.push(action)
+        return permitted ? Effect.void : Effect.fail(new Error("native permission denied"))
+      },
+    },
+    tool: taskToolDomain(),
+  } as unknown as Pick<Plugin.Context, "rpc" | "permission" | "tool">
+  const runtime = {
+    projectID: "project",
+    host: {
+      session: async (sessionID: string) =>
+        sessionID === "ses-native"
+          ? { id: sessionID, projectID: "project", agent: "architect", archived: false }
+          : sessionID === "ses-new"
+            ? { id: sessionID, projectID: "project", archived: false }
+            : null,
+    },
+  } as unknown as TaskRuntime
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* registerTaskReads(ctx, repository, runtime)
+        }),
+      ),
+    )
+    const page = await Effect.runPromise(
+      methods.nativeList!({
+        sessionID: "ses-native",
+        limit: 1,
+      }),
+    )
+    expect(page).toMatchObject({
+      projectDirectory: "/project",
+      items: [{ taskID: task.id }],
+      next: null,
+    })
+    await expect(
+      Effect.runPromise(methods.nativeList!({ sessionID: "ses-native", scope: "session" })),
+    ).resolves.toMatchObject({ items: [] })
+    await expect(
+      Effect.runPromise(
+        methods.nativeList!({ sessionID: "ses-native", scope: "project", state: "accepted" }),
+      ),
+    ).resolves.toMatchObject({ items: [] })
+    await expect(
+      Effect.runPromise(
+        methods.nativeList!({ sessionID: "ses-native", search: "plugin restarts" }),
+      ),
+    ).resolves.toMatchObject({ items: [{ taskID: task.id }] })
+    await expect(
+      Effect.runPromise(
+        methods.nativeList!({ sessionID: "ses-native", states: ["accepted", "open"] }),
+      ),
+    ).resolves.toMatchObject({ stateLabel: "Mix", items: [{ taskID: task.id }] })
+    await expect(
+      Effect.runPromise(methods.nativeList!({ sessionID: "ses-native", states: [] })),
+    ).resolves.toMatchObject({ stateLabel: "All", items: [{ taskID: task.id }] })
+    expect(() => methods.nativeList!({ sessionID: "ses-native", limit: 101 })).toThrow()
+    const detail = await Effect.runPromise(
+      methods.nativeDetail!({ sessionID: "ses-native", taskID: task.id }),
+    )
+    expect(detail).toMatchObject({
+      status: "found",
+      task: { id: task.id },
+      availableActions: ["start"],
+      nativeProgress: 0,
+    })
+    expect(actions).toEqual([...Array(6).fill("lz-query-tasks"), "lz-get-task"])
+    // A newly opened Desktop session can browse before a model is selected.
+    const fresh = await Effect.runPromise(
+      methods.nativeDetail!({ sessionID: "ses-new", taskID: task.id }),
+    )
+    expect(fresh).toMatchObject({ status: "found" })
+    expect(fresh).not.toHaveProperty("availableActions")
+
+    permitted = false
+    await expect(
+      Effect.runPromise(methods.nativeList!({ sessionID: "ses-native", limit: 1 })),
+    ).rejects.toThrow("native permission denied")
+    await expect(
+      Effect.runPromise(methods.nativeDetail!({ sessionID: "not-this-project", taskID: task.id })),
+    ).rejects.toThrow("Task reads require a live session in this project")
+    expect(actions).toEqual([...Array(6).fill("lz-query-tasks"), "lz-get-task", "lz-query-tasks"])
+  } finally {
+    repository.close()
+    rmSync(directory, { recursive: true, force: true })
+  }
+})

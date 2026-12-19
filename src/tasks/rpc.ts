@@ -7,8 +7,25 @@ import { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
 import { Tool } from "@opencode/schema/tool"
 import { Tasks } from "./contract.ts"
+import {
+  GetOutput,
+  NativeTaskGetInput,
+  NativeTaskListInput,
+  NativeTaskListOutput,
+  NativeTrajectoryOutput,
+} from "./contract.ts"
 import type { TaskRepository } from "../storage.ts"
 import type { TaskRuntime } from "../runner/runtime.ts"
+import type { HostSession } from "../runner/host.ts"
+import { getTaskDetail, queryTaskPage } from "./stream-query.ts"
+import { laneLayout } from "../details/lane.ts"
+import { readTrajectoryWindow } from "../trajectory/tools.ts"
+import { InspectTrajectoryInput } from "../trajectory/schema.ts"
+import { attemptLane, taskStats } from "./stats.ts"
+import { taskStateSelectionLabel } from "./state-selection.ts"
+import { criterionLine } from "./criterion.ts"
+import { taskHeading } from "./presentation.ts"
+import { taskProgress } from "./task-progress.ts"
 import { revisionPublishers } from "../database-events.ts"
 import { TaskAdviceToolInput, recordTaskAdvice } from "./advice.ts"
 import { tolerantJsonSchema } from "../legacy-fields.ts"
@@ -28,7 +45,205 @@ export function registerTaskReads(
 ) {
   const reads = { repository }
   return Effect.gen(function* () {
+    const readForSession = <T>(
+      sessionID: string,
+      action: "lz-query-tasks" | "lz-get-task" | "lz-inspect-trajectory",
+      read: (actor: HostSession) => Promise<T>,
+    ) =>
+      Effect.tryPromise({
+        try: async () => {
+          const actor = await runtime.host.session(sessionID)
+          if (!actor || actor.projectID !== runtime.projectID)
+            throw new Error("Task reads require a live session in this project")
+          // A fresh native tab may have no agent selection. Its authenticated user can browse
+          // the project, while a session command still needs an observed agent and permission.
+          if (actor.agent)
+            await Effect.runPromise(
+              ctx.permission.assert({
+                sessionID: Session.ID.make(actor.id),
+                agent: Agent.ID.make(actor.agent),
+                action,
+                resources: ["*"],
+              }),
+            )
+          return read(actor)
+        },
+        catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      }).pipe(Effect.orDie)
     const rpc = yield* timedRpc(ctx.rpc).register(Tasks, {
+      /** Bounded project task page for Native Rune; the query implementation is shared with tools. */
+      nativeList: (input) => {
+        const parsed = NativeTaskListInput.parse(input)
+        return readForSession(parsed.sessionID, "lz-query-tasks", async (actor) => {
+          const page = await queryTaskPage(repository, {
+            limit: parsed.limit,
+            includeCompleted: parsed.includeCompleted,
+            search: parsed.search,
+            ...(parsed.states
+              ? { states: parsed.states }
+              : parsed.state
+                ? { state: parsed.state }
+                : {}),
+            ...(parsed.scope === "session" ? { sessionID: actor.id } : {}),
+            ...(parsed.after ? { cursor: parsed.after } : {}),
+          })
+          return NativeTaskListOutput.parse({
+            projectDirectory: page.projectDirectory,
+            ...(parsed.states ? { stateLabel: taskStateSelectionLabel(parsed.states) } : {}),
+            items: page.tasks.map((item) => ({
+              ...item,
+              title: taskHeading(item.objective).slice(0, 120) || item.title,
+            })),
+            next: page.nextCursor,
+            ...(page.count !== undefined ? { count: page.count } : {}),
+            ...(page.stateCounts !== undefined ? { stateCounts: page.stateCounts } : {}),
+            serverTime: page.serverTime,
+          })
+        })
+      },
+      /** One task detail for Native Rune; the detail implementation is shared with tools. */
+      nativeDetail: (input) => {
+        const parsed = NativeTaskGetInput.parse(input)
+        return readForSession(parsed.sessionID, "lz-get-task", async (actor) => {
+          const detail = await getTaskDetail(repository, {
+            taskID: parsed.taskID,
+            ...(parsed.revision !== undefined ? { revision: parsed.revision } : {}),
+            ...(parsed.classificationRevision !== undefined
+              ? { classificationRevision: parsed.classificationRevision }
+              : {}),
+          })
+          if (detail.status !== "found") return GetOutput.parse(detail)
+          const state = detail.execution?.state ?? detail.recordedState ?? "submitted"
+          const execution = detail.execution
+          const plan = execution
+            ? repository.read((db) =>
+                db
+                  .query<
+                    { title: string | null; priority: number | null; ordinal: number | null },
+                    [string, string, string]
+                  >(
+                    `SELECT p.title, p.priority, t.ordinal
+             FROM task_schedule_plans p
+             LEFT JOIN task_schedule t
+               ON t.project_directory = p.project_directory AND t.plan_id = p.plan_id AND t.task_id = ?
+             WHERE p.project_directory = ? AND p.plan_id = ?`,
+                  )
+                  .get(detail.task.id, repository.projectDirectory, execution.planID),
+              )
+            : null
+          const attempt = detail.attempts?.at(-1)
+          const now = Date.now()
+          const lane = attemptLane(attempt, now)
+          const progress = taskProgress({
+            state: detail.recordedState ?? state,
+            planState: detail.execution?.handoff?.planState,
+            attemptState: attempt?.state,
+            reason: detail.execution?.reason,
+          })
+          const output = GetOutput.parse({
+            ...detail,
+            nativeHeading: taskHeading(detail.task.proposal.objective),
+            ...(plan && execution
+              ? {
+                  nativeMeta: [
+                    plan.priority && plan.priority > 0 ? "Priority " + plan.priority : "",
+                    plan.title || "Plan " + execution.planID.slice(0, 8),
+                    plan.ordinal === null ? "" : "step " + (plan.ordinal + 1),
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
+                }
+              : {}),
+            nativeStats: taskStats({
+              createdAt: Date.parse(detail.task.createdAt),
+              attempt,
+              now,
+              working: state === "running" || state === "verifying",
+            }),
+            ...(lane
+              ? {
+                  nativeLane: {
+                    originAt: lane.originAt,
+                    count: lane.ticks.length,
+                    segments: laneLayout(lane).map((segment) =>
+                      segment.kind === "idle"
+                        ? { kind: segment.kind, width: segment.width, label: segment.label }
+                        : {
+                            kind: segment.kind,
+                            width: segment.width,
+                            marks: segment.marks.map(({ left, failed, count, fromMs, toMs }) => ({
+                              left,
+                              failed,
+                              count,
+                              fromMs,
+                              toMs,
+                            })),
+                          },
+                    ),
+                  },
+                }
+              : {}),
+            nativeProgress: progress.current,
+            nativeProgressTone: progress.tone,
+            nativeCriteria: detail.task.proposal.acceptance.map(criterionLine),
+            ...(actor.agent &&
+            !actor.archived &&
+            !detail.disposition &&
+            (state === "submitted" || state === "queued" || state === "ready")
+              ? { availableActions: ["start"] as const }
+              : {}),
+          })
+          // The native RPC encoder rejects explicit undefined values in nested read projections.
+          return JSON.parse(JSON.stringify(output)) as typeof output
+        })
+      },
+      nativeTrajectory: (input) =>
+        readForSession(input.sessionID, "lz-inspect-trajectory", async (actor) => {
+          const report = await readTrajectoryWindow(
+            repository.path,
+            repository.projectDirectory,
+            actor.id,
+            InspectTrajectoryInput.parse({ taskID: input.taskID, cursor: input.cursor, limit: 40 }),
+          )
+          const { events, totalEvents, nextCursor } = report.trajectory
+          return NativeTrajectoryOutput.parse({
+            rows: events.map((event) => ({
+              id: event.ref,
+              at: event.at ?? null,
+              kind: event.kind,
+              event: event.event ?? null,
+              tool: event.tool ?? null,
+              status: event.status ?? event.to_state ?? null,
+              sessionID: event.session_id ?? null,
+              ...(event.attempt_id !== undefined ? { attemptID: event.attempt_id ?? null } : {}),
+              ...(event.plan_id !== undefined ? { planID: event.plan_id ?? null } : {}),
+              ...(event.from_state !== undefined ? { from: event.from_state ?? null } : {}),
+              ...(event.to_state !== undefined ? { to: event.to_state ?? null } : {}),
+              ...(event.title !== undefined ? { title: event.title ?? null } : {}),
+              ...(event.route_provider || event.route_model
+                ? {
+                    route: [event.route_provider, event.route_model, event.route_variant]
+                      .filter(Boolean)
+                      .join("/"),
+                  }
+                : {}),
+              ...(event.started_at !== undefined ? { startedAt: event.started_at ?? null } : {}),
+              ...(event.ended_at !== undefined ? { endedAt: event.ended_at ?? null } : {}),
+              ...(event.input_tokens !== undefined
+                ? { inputTokens: event.input_tokens ?? null }
+                : {}),
+              ...(event.output_tokens !== undefined
+                ? { outputTokens: event.output_tokens ?? null }
+                : {}),
+              ...(event.error_type !== undefined ? { errorType: event.error_type ?? null } : {}),
+              ...(event.file_targets !== undefined
+                ? { fileTargets: event.file_targets ?? null }
+                : {}),
+            })),
+            total: totalEvents,
+            next: nextCursor,
+          })
+        }),
       // This explicit operator method inherits the native server-client authentication boundary.
       // Session callers still use start below, with their unchanged native permission assertion.
       startOperator: (input) =>

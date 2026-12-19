@@ -43,9 +43,9 @@ const SCENARIOS = [
 for (const [name, file] of SCENARIOS) {
   test(name, async () => {
     const home = await mkdtemp(join(tmpdir(), "lazers-native-provider-loop-child-"))
-    const env = isolatedEnvironment(home)
     const scenarioPath = join(import.meta.dir, file)
     try {
+      const env = isolatedEnvironment(home)
       const result = await runOwnedTestProcess(
         [process.execPath, "test", "--timeout", "120000", scenarioPath],
         {
@@ -73,9 +73,33 @@ for (const [name, file] of SCENARIOS) {
 
 function isolatedEnvironment(home: string): NodeJS.ProcessEnv {
   const credentials = /(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIAL|AUTH|OPENCODE|NPM_CONFIG)/i
+  // Git's injected config is a count plus paired variables. Keeping the count or values
+  // after stripping credential-bearing keys breaks every Git invocation in the isolated child.
+  const injectedGitConfig = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/
   const environment = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !credentials.test(key)),
+    Object.entries(process.env).filter(
+      ([key]) => !credentials.test(key) && !injectedGitConfig.test(key),
+    ),
   ) as NodeJS.ProcessEnv
+  if (!environment.GIT_CONFIG_GLOBAL) {
+    // Isolating HOME must retain the configured commit identity, without copying credentials
+    // or the rest of the caller's Git configuration into the fixture.
+    const config = join(home, "gitconfig")
+    for (const key of ["user.name", "user.email"]) {
+      const read = Bun.spawnSync(["git", "config", "--get", key])
+      if (read.exitCode !== 0) throw new Error(`Native fixture requires configured Git ${key}`)
+      const write = Bun.spawnSync([
+        "git",
+        "config",
+        "--file",
+        config,
+        key,
+        read.stdout.toString().trim(),
+      ])
+      if (write.exitCode !== 0) throw new Error(`Cannot prepare fixture Git ${key}`)
+    }
+    environment.GIT_CONFIG_GLOBAL = config
+  }
   environment.HOME = home
   environment.XDG_CONFIG_HOME = join(home, "xdg-config")
   environment.XDG_DATA_HOME = join(home, "xdg-data")

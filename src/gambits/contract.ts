@@ -122,6 +122,15 @@ const Candidate = z.strictObject({
   payload: z.unknown(),
   createdAt: z.int(),
 })
+const DeliveryHistory = z.strictObject({
+  sequence: z.int().positive(),
+  id: z.string().min(1),
+  taskID: z.string().min(1),
+  taskState: z.string().min(1).nullable(),
+  attemptState: z.string().min(1).nullable(),
+  receipt: z.unknown(),
+  createdAt: z.int().nonnegative(),
+})
 const Refusal = z.strictObject({ ok: z.literal(false), message: z.string() })
 const Operation = z.discriminatedUnion("ok", [
   z.strictObject({ ok: z.literal(true), runID: z.string().nullable() }),
@@ -144,6 +153,7 @@ export const Gambits = Rpc.define({
         inventory: InventorySummary.nullable(),
         latestRun: Run.nullable(),
         candidates: z.array(Candidate).max(500),
+        history: z.array(DeliveryHistory).max(100),
       }),
     },
     initialize: {

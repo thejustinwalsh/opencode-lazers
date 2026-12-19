@@ -7,6 +7,9 @@
     "url": "git+https://github.com/thejustinwalsh/opencode-lazers.git"
   },
   "homepage": "https://tjw.dev/opencode-lazers/",
+  "bin": {
+    "lazers-stately": "./dist/xstate-inspector-server.js"
+  },
   "bugs": "https://github.com/thejustinwalsh/opencode-lazers/issues",
   "publishConfig": {
     "access": "public"
@@ -42,7 +45,7 @@
     "./gui-experimental": "./dist/gui-experimental.cjs",
     "./webgpu/rpc": "./src/webgpu/rpc.ts",
     "./webgpu/contract": "./src/webgpu/contract.ts",
-    "./webgpu/system-one": "./src/webgpu/system-one.ts"
+    "./webgpu/system-one": "./src/planning/decision/system-one.ts"
   },
   "files": [
     "src",
@@ -59,7 +62,9 @@
     "code-review:package:verify": "bun scripts/code-review-package/verify.ts",
     "code-review:package:smoke": "bun run build:server && bun scripts/code-review-package/installed-smoke-runner.ts",
     "test": "bun test --timeout 120000",
-    "verify": "bun fmt && bun lint --fix && bun fmt && bun scripts/check-unbounded-reads.ts && bun scripts/check-show-reads.ts && bun check",
+    "test:dispatch-properties": "bombadil terminal test --exit-on-violation --time-limit 60s --quiescence-timeout-ms 30 --specification test/bombadil/dispatch.specification.ts -- bun test/bombadil/dispatch-driver.ts",
+    "verify": "bun fmt && bun lint --fix && bun fmt && bun scripts/check-unbounded-reads.ts && bun scripts/check-show-reads.ts && bun check && bun run check:rune",
+    "check:rune": "bun scripts/check-rune-ui.ts",
     "build:gui": "vite build && bun scripts/verify-gui-bundle.ts",
     "build:server": "bun scripts/build-server.ts",
     "build:cccc-wasm": "bun scripts/build-cccc-wasm.ts",
@@ -74,15 +79,16 @@
   },
   "devDependencies": {
     "@ai-sdk/provider": "3.0.8",
+    "@antithesishq/bombadil": "0.9.0",
     "@opencode/ai": "2.5.1",
     "@opencode/client": "2.5.1",
     "@opencode/plugin": "2.5.1",
+    "@opencode/rune-sdk": "npm:@opencode/plugin@2.6.4",
     "@opencode/schema": "2.5.1",
     "@opencode/sdk": "2.5.1",
     "@opencode/server": "2.5.1",
     "@pierre/diffs": "./vendor/pierre/pierre-diffs-1.5.2-oaink.6.tgz",
     "@standard-schema/spec": "1.1.0",
-    "@statelyai/inspect": "0.7.2",
     "@types/bun": "1.4.4",
     "@types/shell-quote": "1.7.5",
     "effect": "4.1.0",
@@ -93,6 +99,7 @@
     "vite-plugin-solid": "2.11.15"
   },
   "dependencies": {
+    "@statelyai/inspect": "0.7.2",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@repomix/tree-sitter-wasms": "0.1.17",
     "@tanstack/solid-virtual": "3.13.53",

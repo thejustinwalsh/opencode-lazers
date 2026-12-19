@@ -53,6 +53,8 @@ test("axes end at the next round tick above the data, so points spread across th
     "$0.125",
   ])
   expect(formatAxisTokens(5_000_000)).toBe("5M")
+  expect(formatAxisTokens(1_250)).toBe("1.3K")
+  expect(formatAxisTokens(999_999)).toBe("1M")
 })
 
 test("x switches to a log scale only when max over min exceeds 50", () => {

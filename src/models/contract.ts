@@ -14,6 +14,11 @@ import {
   ModelPriceSourceUpdateSchema,
   ModelPriceSourceWriteOutputSchema,
 } from "./price-source-settings.ts"
+import {
+  ModelDecisionOverviewOutputSchema,
+  ModelDecisionReadInputSchema,
+  ModelDecisionRowsOutputSchema,
+} from "./decision-contract.ts"
 
 const SessionID = z.string().min(1).max(200)
 const OperatorProject = z.strictObject({
@@ -35,6 +40,11 @@ export const ModelSettingsInputSchema = z.strictObject({
   agentID: z.string().min(1).max(200).optional(),
 })
 export type ModelSettingsInput = z.infer<typeof ModelSettingsInputSchema>
+export const ModelSettingsRPCInputSchema = modelCaller(ModelSettingsInputSchema.shape)
+export const ModelComparisonRPCInputSchema = modelCaller({
+  filters: ModelDecisionReadInputSchema.shape.filters,
+  limit: z.int().min(1).max(100).default(50),
+})
 
 export const ModelConfigureRPCInputSchema = modelCaller(ModelMappingUpdateSchema.shape)
 
@@ -109,6 +119,17 @@ export const Models = Rpc.define({
   id: "lazers.models",
   events: {},
   methods: {
+    settings: {
+      input: ModelSettingsRPCInputSchema,
+      output: ModelSettingsOutputSchema,
+    },
+    comparison: {
+      input: ModelComparisonRPCInputSchema,
+      output: z.strictObject({
+        overview: ModelDecisionOverviewOutputSchema,
+        rows: ModelDecisionRowsOutputSchema,
+      }),
+    },
     configure: {
       input: ModelConfigureRPCInputSchema,
       output: ModelMappingWriteOutputSchema,

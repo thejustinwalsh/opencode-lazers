@@ -1,4 +1,4 @@
-import type { SystemOneQuestion } from "../../webgpu/system-one.ts"
+import type { SystemOneQuestion } from "./system-one.ts"
 import type { PlanningAgentId } from "../contract.ts"
 import { planningAgents } from "../index.ts"
 
