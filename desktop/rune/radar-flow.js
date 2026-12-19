@@ -127,7 +127,7 @@ function circle(key, cx, cy, radius, width, color, opacity, fill) {
 }
 
 /**
- * @param {{models: any, model: any, width: number, selection: {kind: string, id: string} | null, tools: Color, reducedMotion: boolean, onSelect: (selection: {kind: "session" | "destination", id: string} | null) => void}} props
+ * @param {{models: any, model: any, width: number, selection: {kind: string, id: string} | null, tools: Color, reducedMotion: boolean, pulseShader?: string | null, pulseReady?: boolean, pulseColor?: string, onSelect: (selection: {kind: "session" | "destination", id: string} | null) => void}} props
  */
 function renderFlowCanvas(props) {
   const m = props.models
@@ -154,6 +154,8 @@ function renderFlowCanvas(props) {
   const children = []
   /** @type {Array<{d: string, color: Color, opacity: number, width: number}>} */
   const connectorPaths = []
+  /** @type {{edge: any, opacity: number}[]} */
+  const pulseWires = []
 
   // `.lazers-radar-flow-frame`: the session column, a 4 % interactive wash inside a hairline.
   children.push(
@@ -272,9 +274,10 @@ function renderFlowCanvas(props) {
       opacity: edge.opacity * faded,
       width: edge.width,
     })
-    // Rune has no motion along a path, so a running wire carries the still marks the original
-    // draws under reduced motion; they breathe unless motion is reduced.
-    if (edge.running)
+    const animate = edge.running && props.pulseShader && pulseWires.length < 10
+    if (animate) pulseWires.push({ edge, opacity: 0.9 * faded })
+    // Keep the native static marks until the shader is ready, and for reduced motion or overflow.
+    if (edge.running && (!animate || !props.pulseReady))
       edge.dots.forEach((/** @type {{x: number, y: number}} */ dot, /** @type {number} */ index) =>
         children.push(
           ui.box(
@@ -302,6 +305,44 @@ function renderFlowCanvas(props) {
   // Draw all static links and cubic wires in a handful of native vector layers. Interactive
   // session and destination rows remain separate accessible targets below.
   children.unshift(...pathLayers(connectorPaths, layout.width, layout.height))
+  if (props.pulseShader && pulseWires.length) {
+    const left = Math.min(...pulseWires.map(({ edge }) => edge.x0)) - 3
+    const right = Math.max(...pulseWires.map(({ edge }) => edge.x1)) + 3
+    const top = Math.min(...pulseWires.flatMap(({ edge }) => [edge.y0, edge.y1])) - 3
+    const bottom = Math.max(...pulseWires.flatMap(({ edge }) => [edge.y0, edge.y1])) + 3
+    const uniforms = Array(63).fill(0)
+    pulseWires.forEach(({ edge, opacity }, index) => {
+      uniforms.splice(
+        index * 6,
+        6,
+        edge.x0 - left,
+        edge.mx - left,
+        edge.x1 - left,
+        edge.y0 - top,
+        edge.y1 - top,
+        opacity,
+      )
+    })
+    const color = props.pulseColor || "#ffffff"
+    for (let index = 0; index < 3; index++)
+      uniforms[60 + index] = parseInt(color.slice(1 + index * 2, 3 + index * 2), 16) / 255
+    children.push(
+      ui.shader(
+        {
+          key: "radar-flow-pulse-shader",
+          label: props.pulseReady ? "Animated flow pulses" : "Compiling flow pulses",
+          pin: { left, top },
+          w: right - left,
+          h: bottom - top,
+          shader: props.pulseShader,
+          uniforms,
+          clock: true,
+          pending: "hidden",
+        },
+        [ui.box({ w: "full", h: "full", fill: "#00000001" })],
+      ),
+    )
+  }
 
   for (const session of layout.sessions) {
     const running = session.tone === "run" && !session.waiting && !session.doingFailed

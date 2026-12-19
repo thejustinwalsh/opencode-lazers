@@ -33,6 +33,13 @@ const metrics = require("./ui-metrics").radar
  */
 function registerRadar(ctx, options = {}) {
   const { I18n, Layout, Menu, Server, Sessions, Store, System, Tabs, Theme } = ctx.services
+  /** @type {string | null} */
+  let pulseShader = null
+  try {
+    pulseShader = ctx.services.Shaders.Load("radar-pulses.wgsl")
+  } catch {
+    // A host without the shader capability keeps the existing static pulse targets.
+  }
   const changed = ctx.CreateSignal()
 
   /** @type {RadarScope | undefined} */
@@ -1034,6 +1041,8 @@ function registerRadar(ctx, options = {}) {
           ],
           onOpenTasks: openTasks,
         })
+      const pulseStatus =
+        pulseShader && !host.reducedMotion ? ctx.services.Shaders.Status(pulseShader) : null
       return host.Memo(
         "radar-flow",
         [
@@ -1042,6 +1051,7 @@ function registerRadar(ctx, options = {}) {
           flowSelection ? flowSelection.kind + ":" + flowSelection.id : "",
           host.reducedMotion,
           themeVersion,
+          pulseStatus,
         ].join("|"),
         () =>
           flow.renderFlowCanvas({
@@ -1051,6 +1061,9 @@ function registerRadar(ctx, options = {}) {
             selection: flowSelection,
             tools: view.tools,
             reducedMotion: host.reducedMotion,
+            pulseShader: pulseStatus === "ready" || pulseStatus === "pending" ? pulseShader : null,
+            pulseReady: pulseStatus === "ready",
+            pulseColor: Theme.Resolve("text-strong"),
             onSelect: pressFlow,
           }),
       )
