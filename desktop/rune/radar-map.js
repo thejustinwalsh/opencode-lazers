@@ -9,11 +9,10 @@ const metrics = require("./ui-metrics").radar
  *
  * ```
  * layoutMap ─► nodes (x, y, width, height) ─► a bordered box each, its two lines of text pinned
- *           ─► edges ("M x y V y H x V y") ─► one 1 pt box per straight run
+ *           ─► edges ("M x y V y H x V y") ─► native canvas paths
  * ```
  *
- * Every edge of the layout is a run of vertical and horizontal lines, so the boxes are the same
- * geometry, not an approximation of it.
+ * The host draws the canonical edge paths directly.
  */
 
 /** @typedef {import("@opencode/ui").Color} Color */
@@ -33,29 +32,44 @@ const STROKE = 1
 const DIM = 0.35
 
 /**
- * The straight runs of an edge path. `layoutMap` writes only `M`, `V` and `H`.
- * @param {string} d
- * @returns {Array<{x1: number, y1: number, x2: number, y2: number}>}
+ * Keep edge paint in a few canvas layers. Canvas operations share their node opacity, while the
+ * map dims unrelated branches during selection.
+ * @param {Array<{edge: any, color: Color, opacity: number}>} edges
+ * @param {number} width @param {number} height
+ * @returns {UiNode[]}
  */
-function runsOf(d) {
-  /** @type {Array<{x1: number, y1: number, x2: number, y2: number}>} */
-  const runs = []
-  let x = 0
-  let y = 0
-  for (const match of d.matchAll(/([MVH])\s*(-?[\d.]+)(?:[\s,]+(-?[\d.]+))?/g)) {
-    const first = Number(match[2])
-    if (match[1] === "M") {
-      x = first
-      y = Number(match[3])
-    } else if (match[1] === "V") {
-      runs.push({ x1: x, y1: y, x2: x, y2: first })
-      y = first
-    } else {
-      runs.push({ x1: x, y1: y, x2: first, y2: y })
-      x = first
+function edgeLayers(edges, width, height) {
+  /** @type {Map<string, {color: Color, opacity: number, shapes: any[]}>} */
+  const layers = new Map()
+  for (const item of edges) {
+    const opacity = Math.max(0, Math.min(1, item.opacity))
+    const key = item.color + ":" + opacity.toFixed(3)
+    let layer = layers.get(key)
+    if (!layer) {
+      layer = { color: item.color, opacity, shapes: [] }
+      layers.set(key, layer)
     }
+    layer.shapes.push({
+      kind: "path",
+      d: item.edge.d,
+      stroke: layer.color,
+      strokeWidth: STROKE,
+      cap: "round",
+      join: "round",
+    })
   }
-  return runs
+  return [...layers.values()].map((layer, index) =>
+    ui.canvas({
+      key: "radar-map-paths:" + index,
+      pin: { left: 0, top: 0 },
+      w: width,
+      h: height,
+      viewBox: [width, height],
+      opacity: layer.opacity,
+      shapes: layer.shapes,
+      label: "Radar map connectors",
+    }),
+  )
 }
 
 /**
@@ -75,34 +89,17 @@ function renderRadarMap(props) {
     (/** @type {any} */ left, /** @type {any} */ right) =>
       TONE_ORDER[left.tone] - TONE_ORDER[right.tone],
   )
+  /** @type {Array<{edge: any, color: Color, opacity: number}>} */
+  const edgePaint = []
   for (const edge of edges) {
-    const runs = runsOf(edge.d)
     const faded = dim(edge.to) || dim(edge.from)
-    runs.forEach((run, index) => {
-      const vertical = run.x1 === run.x2
-      // A run that meets another covers the corner they share, as a mitred stroke does.
-      const lead = index > 0 ? STROKE / 2 : 0
-      const tail = index < runs.length - 1 ? STROKE / 2 : 0
-      const from = vertical ? Math.min(run.y1, run.y2) : Math.min(run.x1, run.x2)
-      const to = vertical ? Math.max(run.y1, run.y2) : Math.max(run.x1, run.x2)
-      const forward = vertical ? run.y2 >= run.y1 : run.x2 >= run.x1
-      const start = from - (forward ? lead : tail)
-      const length = to - from + lead + tail
-      if (length <= 0) return
-      children.push(
-        ui.box({
-          key: "map-edge:" + edge.id + ":" + index,
-          pin: vertical
-            ? { left: run.x1 - STROKE / 2, top: start }
-            : { left: start, top: run.y1 - STROKE / 2 },
-          w: vertical ? STROKE : length,
-          h: vertical ? length : STROKE,
-          fill: TONE[edge.tone] ?? TONE.weak,
-          opacity: faded ? DIM : 1,
-        }),
-      )
+    edgePaint.push({
+      edge,
+      color: TONE[edge.tone] ?? TONE.weak,
+      opacity: faded ? DIM : 1,
     })
   }
+  children.push(...edgeLayers(edgePaint, layout.width, layout.height))
 
   for (const node of layout.nodes) {
     const selected = props.selectedID === node.id
@@ -194,4 +191,4 @@ function renderRadarMap(props) {
   ])
 }
 
-module.exports = { renderRadarMap, runsOf }
+module.exports = { renderRadarMap }

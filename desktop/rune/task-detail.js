@@ -229,24 +229,38 @@ function activityLane(lane, width, ink, actions) {
       },
       lane.segments.map((segment, index) => {
         if (segment.kind === "idle")
-          return ui.col({
-            key: "idle:" + index,
-            w: idleWidth,
-            h: "full",
-            label: segment.label,
-            help: segment.label,
-            focusable: true,
-            angle: 135,
-            gradient: [
-              "surface-1",
-              "border-base",
-              "surface-1",
-              "border-base",
-              "surface-1",
-              "border-base",
-              "surface-1",
+          return ui.col(
+            {
+              key: "idle:" + index,
+              w: idleWidth,
+              h: "full",
+              label: segment.label,
+              help: segment.label,
+              focusable: true,
+            },
+            [
+              ui.canvas({
+                w: "full",
+                h: "full",
+                viewBox: [idleWidth, controls.metrics.laneHeight],
+                shapes: Array.from(
+                  { length: Math.ceil((idleWidth + controls.metrics.laneHeight) / 5) },
+                  (_, index) => {
+                    const x = index * 5 - controls.metrics.laneHeight
+                    const top = Math.max(0, -x)
+                    const bottom = Math.min(controls.metrics.laneHeight, idleWidth - x)
+                    return {
+                      kind: "line",
+                      from: [x + top, top],
+                      to: [x + bottom, bottom],
+                      color: "border-base",
+                      width: 1,
+                    }
+                  },
+                ),
+              }),
             ],
-          })
+          )
         const part = (segment.width * activeWidth) / activeWeight
         return ui.col({ key: "active:" + index, w: part, h: 22 }, [
           ...segment.marks.map((mark, i) => {
@@ -593,15 +607,21 @@ function renderTaskDetail(state, actions) {
                             gap: controls.metrics.progressStepGap,
                           },
                           [
-                            ui.col({
-                              h: controls.metrics.progressThickness,
+                            ui.progressBar({
+                              key: "task-progress-" + index,
                               w: "full",
-                              fill:
-                                index === task.nativeProgress
-                                  ? progressColor
-                                  : index < (task.nativeProgress ?? 0)
-                                    ? "text-base"
-                                    : "border-base",
+                              value: index <= (task.nativeProgress ?? -1) ? 1 : 0,
+                              max: 1,
+                              tone:
+                                index !== task.nativeProgress
+                                  ? "neutral"
+                                  : task.nativeProgressTone === "critical"
+                                    ? "danger"
+                                    : task.nativeProgressTone === "interactive"
+                                      ? "accent"
+                                      : (task.nativeProgressTone ?? "neutral"),
+                              height: controls.metrics.progressThickness,
+                              label: step,
                             }),
                             ui.text(step, {
                               ...label,

@@ -233,17 +233,24 @@ function registerDashboard(ctx, options = {}) {
                   }),
                 ],
               ),
-              ui.row(
-                {
-                  key: "dashboard-tabs",
-                  w: "full",
-                  px: 18,
-                  gap: 16,
-                  border: "border-weak",
-                  borderWidth: 1,
+              ui.tabs({
+                key: "dashboard-tabs",
+                w: "full",
+                px: 18,
+                value: selectedTab,
+                variant: "underline",
+                size: "small",
+                label: "Dashboard view",
+                items: [
+                  { id: "tasks", label: "Tasks" },
+                  { id: "agents", label: "Agents" },
+                ],
+                onChange: (event) => {
+                  if (event.value !== "tasks" && event.value !== "agents") return
+                  selectedTab = event.value
+                  changed.Fire()
                 },
-                [tabButton("Tasks", "tasks"), tabButton("Agents", "agents")],
-              ),
+              }),
               error
                 ? ui.col(
                     {
@@ -305,19 +312,6 @@ function registerDashboard(ctx, options = {}) {
     title: "LAZERS: Dashboard",
     run: () => Layout.OpenPanel("dashboard"),
   })
-
-  /** @param {string} label @param {string} id */
-  function tabButton(label, id) {
-    return ui.button({
-      text: label,
-      variant: selectedTab === id ? "outline" : "ghost",
-      h: metrics.tabHeight,
-      onPress: () => {
-        selectedTab = id
-        changed.Fire()
-      },
-    })
-  }
 }
 
 /** @param {any[]} projects @param {string} key */

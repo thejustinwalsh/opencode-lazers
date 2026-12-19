@@ -1395,13 +1395,11 @@ function registerRadar(ctx, options = {}) {
             },
           },
           [
-            ui.box({ w: 16, h: 16, ...(isOpen ? {} : { rotate: 180 }) }, [
-              ui.icon("chevron-down", {
-                size: 16,
-                color: "text-weak",
-                hoverGroupColor: "text-strong",
-              }),
-            ]),
+            ui.icon(isOpen ? "chevron-down" : "chevron-up", {
+              size: 16,
+              color: "text-weak",
+              hoverGroupColor: "text-strong",
+            }),
           ],
         ),
         ui.row(

@@ -11,11 +11,11 @@ const metrics = require("./ui-metrics").radar
  * ```
  * layoutFlow ─► frame, headings, sessions, destinations   pinned boxes and text
  *            ─► links   "M x y V y q0 8 8 8 H x"          one frame: left and bottom border, round corner
- *            ─► edges   "M x0 y0 C mx y0 mx y1 x1 y1"     a polyline of turned 1-3 pt boxes
+ *            ─► edges   "M x0 y0 C mx y0 mx y1 x1 y1"     native canvas path
  * ```
  *
- * The host has no curve primitive. A wire is the same cubic sampled at even steps and joined by
- * straight runs short enough that the bends read as the curve.
+ * Rune 2.6.4 has a native vector canvas. Keep the original cubic geometry and hand it to the host
+ * as paths. This keeps the flow tree small and lets the native renderer antialias the connectors.
  */
 
 /** @typedef {import("@opencode/ui").Color} Color */
@@ -39,112 +39,71 @@ function truncate(text, limit) {
   return text.length > limit ? `${text.slice(0, Math.max(1, limit - 1))}…` : text
 }
 
-/** @param {number} t @param {number} a @param {number} b @param {number} c @param {number} d */
-function cubic(t, a, b, c, d) {
-  const u = 1 - t
-  return u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * c + t * t * t * d
-}
-
 /**
- * One straight run from `(x1, y1)` to `(x2, y2)`, `width` thick and centred on the line. The box
- * turns about its top left corner, so that corner sits half a width off the line's start.
- * @param {string} key @param {number} x1 @param {number} y1 @param {number} x2 @param {number} y2
- * @param {number} width @param {Color} color @param {number} opacity @param {number} overlap
+ * Group canvas paths by paint opacity. Canvas operations share their node's opacity, so a small
+ * number of layers preserves selection dimming without rebuilding one rotated box per segment.
+ * @param {Array<{d: string, color: Color, opacity: number, width: number}>} paths
+ * @param {number} width @param {number} height
+ * @returns {UiNode[]}
  */
-function run(key, x1, y1, x2, y2, width, color, opacity, overlap) {
-  const dx = x2 - x1
-  const dy = y2 - y1
-  const length = Math.hypot(dx, dy)
-  const angle = Math.atan2(dy, dx)
-  const half = width / 2
-  return ui.box({
-    key,
-    pin: { left: x1 + half * Math.sin(angle), top: y1 - half * Math.cos(angle) },
-    w: length + overlap,
-    h: width,
-    rotate: (angle * 180) / Math.PI,
-    origin: { x: 0, y: 0 },
-    fill: color,
-    opacity,
-  })
-}
-
-/** The runs every wire of a canvas may share: a busy window keeps the tree bounded. */
-const RUN_BUDGET = 2400
-
-/**
- * How many runs draw a wire: one for a flat wire, else enough that a run spans about eight
- * points of the curve, between 10 and `most`.
- * @param {{x0: number, y0: number, x1: number, y1: number}} edge @param {number} most
- */
-function wireRuns(edge, most = 36) {
-  if (Math.abs(edge.y1 - edge.y0) < 0.5) return 1
-  const reach = Math.abs(edge.x1 - edge.x0) + Math.abs(edge.y1 - edge.y0)
-  return Math.max(10, Math.min(most, Math.ceil(reach / 8)))
-}
-
-/**
- * A wire: `M x0 y0 C mx y0 mx y1 x1 y1`, stroked `width` wide.
- * @param {string} key @param {{x0: number, y0: number, x1: number, y1: number, mx: number, width: number}} edge
- * @param {Color} color @param {number} opacity @param {number=} most
- */
-function wire(key, edge, color, opacity, most) {
-  const count = wireRuns(edge, most)
-  /** @type {UiNode[]} */
-  const runs = []
-  let x = edge.x0
-  let y = edge.y0
-  for (let index = 1; index <= count; index++) {
-    const t = index / count
-    const nextX = cubic(t, edge.x0, edge.mx, edge.mx, edge.x1)
-    const nextY = cubic(t, edge.y0, edge.y0, edge.y1, edge.y1)
-    // A hair of overlap hides the seam two antialiased ends would leave between runs.
-    runs.push(
-      run(
-        key + ":" + index,
-        x,
-        y,
-        nextX,
-        nextY,
-        edge.width,
-        color,
-        opacity,
-        index < count ? 0.3 : 0,
-      ),
-    )
-    x = nextX
-    y = nextY
+function pathLayers(paths, width, height) {
+  /** @type {Map<string, {color: Color, opacity: number, shapes: any[]}>} */
+  const layers = new Map()
+  for (const path of paths) {
+    const opacity = Math.max(0, Math.min(1, path.opacity))
+    const key = path.color + ":" + opacity.toFixed(3)
+    let layer = layers.get(key)
+    if (!layer) {
+      layer = { color: path.color, opacity, shapes: [] }
+      layers.set(key, layer)
+    }
+    layer.shapes.push({
+      kind: "path",
+      d: path.d,
+      stroke: layer.color,
+      strokeWidth: path.width,
+      cap: "round",
+      join: "round",
+    })
   }
-  return runs
+  return [...layers.values()].map((layer, index) =>
+    ui.canvas({
+      key: "radar-flow-paths:" + index,
+      pin: { left: 0, top: 0 },
+      w: width,
+      h: height,
+      viewBox: [width, height],
+      opacity: layer.opacity,
+      shapes: layer.shapes,
+      label: "Radar flow connectors",
+    }),
+  )
 }
 
 /**
- * A dashed circle outline as short turned boxes (`stroke-dasharray`).
  * @param {string} key @param {number} cx @param {number} cy @param {number} radius
  * @param {number} dash @param {number} gap @param {Color} color @param {number} opacity
  */
 function dashedCircle(key, cx, cy, radius, dash, gap, color, opacity) {
-  const count = Math.max(4, Math.round((2 * Math.PI * radius) / (dash + gap)))
-  /** @type {UiNode[]} */
-  const dashes = []
-  for (let index = 0; index < count; index++) {
-    const angle = (index / count) * 2 * Math.PI
-    dashes.push(
-      ui.box({
-        key: key + ":" + index,
-        pin: {
-          left: cx + radius * Math.cos(angle) - dash / 2,
-          top: cy + radius * Math.sin(angle) - 0.5,
-        },
-        w: dash,
-        h: 1,
-        rotate: (angle * 180) / Math.PI + 90,
-        fill: color,
-        opacity,
-      }),
-    )
-  }
-  return dashes
+  const center = radius + 1
+  return ui.canvas({
+    key,
+    pin: { left: cx - center, top: cy - center },
+    w: center * 2,
+    h: center * 2,
+    viewBox: [center * 2, center * 2],
+    opacity,
+    shapes: [
+      {
+        kind: "circle",
+        center: [center, center],
+        radius,
+        stroke: color,
+        strokeWidth: 1,
+        dash: [dash, gap],
+      },
+    ],
+  })
 }
 
 /**
@@ -193,6 +152,8 @@ function renderFlowCanvas(props) {
     )
   /** @type {Child[]} */
   const children = []
+  /** @type {Array<{d: string, color: Color, opacity: number, width: number}>} */
+  const connectorPaths = []
 
   // `.lazers-radar-flow-frame`: the session column, a 4 % interactive wash inside a hairline.
   children.push(
@@ -219,27 +180,12 @@ function renderFlowCanvas(props) {
 
   // `.lazers-radar-flow-link`: down the parent's side, round the corner, across to the child.
   for (const link of layout.links) {
-    const match = /^M(-?[\d.]+) (-?[\d.]+)V(-?[\d.]+)q0 8 8 8H(-?[\d.]+)$/.exec(link.d)
-    if (!match) continue
-    const [x, top, turn, end] = [
-      Number(match[1]),
-      Number(match[2]),
-      Number(match[3]),
-      Number(match[4]),
-    ]
-    const stroke = 1.25
-    children.push(
-      ui.frame({
-        key: "flow-link:" + link.sessionID,
-        pin: { left: x - stroke / 2, top },
-        w: end - (x - stroke / 2),
-        h: turn + 8 + stroke / 2 - top,
-        border: "border-base",
-        borderSides: [0, 0, stroke, stroke],
-        corners: [0, 0, 0, 8 + stroke / 2],
-        opacity: sessionDim(link.sessionID) ? DIM : 1,
-      }),
-    )
+    connectorPaths.push({
+      d: link.d,
+      color: "border-base",
+      opacity: sessionDim(link.sessionID) ? DIM : 1,
+      width: 1.25,
+    })
   }
 
   for (const heading of layout.headings)
@@ -313,16 +259,19 @@ function renderFlowCanvas(props) {
     )
   }
 
-  const most = Math.max(10, Math.min(36, Math.floor(RUN_BUDGET / Math.max(1, layout.edges.length))))
   for (const edge of layout.edges) {
     const key = `${edge.sessionID}>${edge.destID}`
     const kind = props.model.destinations.find(
       (/** @type {any} */ dest) => dest.id === edge.destID,
     )?.kind
     const faded = edgeDim(key) ? DIM : 1
-    children.push(
-      ...wire("flow-edge:" + key, edge, hue[kind] ?? "text-strong", edge.opacity * faded, most),
-    )
+    const color = hue[kind] ?? "text-strong"
+    connectorPaths.push({
+      d: edge.d,
+      color,
+      opacity: edge.opacity * faded,
+      width: edge.width,
+    })
     // Rune has no motion along a path, so a running wire carries the still marks the original
     // draws under reduced motion; they breathe unless motion is reduced.
     if (edge.running)
@@ -350,6 +299,10 @@ function renderFlowCanvas(props) {
       )
   }
 
+  // Draw all static links and cubic wires in a handful of native vector layers. Interactive
+  // session and destination rows remain separate accessible targets below.
+  children.unshift(...pathLayers(connectorPaths, layout.width, layout.height))
+
   for (const session of layout.sessions) {
     const running = session.tone === "run" && !session.waiting && !session.doingFailed
     /** @type {Color} */
@@ -375,7 +328,7 @@ function renderFlowCanvas(props) {
     /** @type {Child[]} */
     const marks = []
     if (running) marks.push(circle("halo", cx, cy, 11, 1, color, 0.28))
-    if (session.waiting) marks.push(...dashedCircle("wait", cx, cy, 11, 2, 3, color, 0.4))
+    if (session.waiting) marks.push(dashedCircle("wait", cx, cy, 11, 2, 3, color, 0.4))
     if (selected) marks.push(circle("selected", cx, cy, 12.5, 1.25, "text-strong", 1))
     marks.push(circle("node", cx, cy, 6.5, 1.5, color, 1, "bg-base"))
     if (running)
@@ -781,11 +734,8 @@ function renderFlowBody(props) {
 }
 
 module.exports = {
-  cubic,
   renderFlowActions,
   renderFlowBody,
   renderFlowCanvas,
   renderFlowTabs,
-  wire,
-  wireRuns,
 }

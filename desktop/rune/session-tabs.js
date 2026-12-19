@@ -178,6 +178,7 @@ function registerSessionTabs(ctx) {
 
   /** @param {string} server @param {string} directory @param {Set<string>} bound */
   async function reconcileBindings(server, directory, bound) {
+    /** @type {string | undefined} */
     let cursor
     for (let pageNumber = 0; pageNumber < MAX_BINDING_PAGES; pageNumber++) {
       const result = await Server.RpcAsync(

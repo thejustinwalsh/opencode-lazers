@@ -47,10 +47,12 @@ function inspect<T>(socket: string, method: string, params: object = {}): Promis
   })
 }
 
-const [socket, destination, panelKey, ...expected] = process.argv.slice(2)
+const [socket, destination, panelKey, ...arguments_] = process.argv.slice(2)
+const active = arguments_.includes("--active")
+const expected = arguments_.filter((value) => value !== "--active")
 if (!socket || !destination || !panelKey)
   throw new Error(
-    "Usage: bun scripts/rune-live-audit.ts INSPECT_SOCKET OUTPUT_DIR PANEL_KEY [EXPECTED_VISIBLE_KEY_OR_LABEL ...]",
+    "Usage: bun scripts/rune-live-audit.ts INSPECT_SOCKET OUTPUT_DIR PANEL_KEY [EXPECTED_VISIBLE_KEY_OR_LABEL ...] [--active]",
   )
 await mkdir(destination, { recursive: true })
 // The panel transition may still be presenting the previous frame. Start the sample
@@ -88,7 +90,13 @@ const renderErrors = visible
       /stopped drawing|settings failed to render|stopped after a script error/i.test(value),
     ),
   )
+const requestedPath = join(destination, "screen.png")
+const screenshot = (await Bun.file(requestedPath).exists())
+  ? join(destination, `screen-${Date.now()}.png`)
+  : requestedPath
 const summary = {
+  screenshot,
+  active,
   panel: panelKey,
   expected,
   missing,
@@ -104,8 +112,9 @@ const summary = {
 }
 await Bun.write(join(destination, "tree.json"), JSON.stringify(last, null, 2))
 await Bun.write(join(destination, "audit.json"), JSON.stringify(summary, null, 2))
-if (!last.idle) throw new Error("The last native frame is still animating; repeat once settled")
-await inspect(socket, "snap", { path: join(destination, "screen.png") })
+if (!active && !last.idle)
+  throw new Error("The last native frame is still animating; repeat once settled")
+await inspect(socket, "snap", { path: screenshot })
 console.log(JSON.stringify(summary, null, 2))
 if (missing.length || renderErrors.length)
   throw new Error(`Native surface verification failed: ${[...missing, ...renderErrors].join(", ")}`)

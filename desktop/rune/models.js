@@ -1063,6 +1063,63 @@ function registerModels(ctx) {
               : formatAxisMoney,
         })
       : null
+
+    /**
+     * Draw the static chart geometry in one native canvas. Markers remain native controls above
+     * this layer so they keep keyboard focus and the existing selection behavior. The old port
+     * built one rotated box for every grid line and frontier segment. Canvas keeps the same
+     * coordinates while reducing the native tree to one GPU-backed node.
+     * @param {any} layout
+     */
+    function chartVectors(layout) {
+      if (!layout) return []
+      /** @type {CanvasOp[]} */
+      const shapes = []
+      /** @param {import("@opencode/ui").Color} token @param {number} opacity */
+      const tint = (token, opacity) => {
+        const resolved = Theme.Resolve(token)
+        const alpha = Math.round(parseInt(resolved.slice(7, 9) || "ff", 16) * opacity)
+        return /** @type {import("@opencode/ui").Color} */ (
+          resolved.slice(0, 7) + alpha.toString(16).padStart(2, "0")
+        )
+      }
+      const grid = tint("border-base", 0.45)
+      const plotWidth = layout.plot.right - layout.plot.left
+      const plotHeight = layout.plot.bottom - layout.plot.top
+      for (const tick of layout.xScale.ticks) {
+        const x = layout.plot.left + tick.position * plotWidth
+        shapes.push({
+          kind: "line",
+          from: [x, layout.plot.top],
+          to: [x, layout.plot.bottom],
+          color: grid,
+          width: 1,
+        })
+      }
+      for (const tick of layout.yScale.ticks) {
+        const y = layout.plot.bottom - tick.position * plotHeight
+        shapes.push({
+          kind: "line",
+          from: [layout.plot.left, y],
+          to: [layout.plot.right, y],
+          color: grid,
+          width: 1,
+        })
+      }
+      if (layout.frontierPath) {
+        shapes.push({
+          kind: "path",
+          d: layout.frontierPath,
+          stroke: tint("text-interactive", 0.75),
+          strokeWidth: 1.5,
+          cap: "round",
+          join: "round",
+        })
+      }
+      return shapes
+    }
+
+    const vectorShapes = chartVectors(chartLayout)
     return ui.col(
       {
         key: "models-compare",
@@ -1103,64 +1160,16 @@ function registerModels(ctx) {
               radius: 4,
             },
             [
-              ...(chartLayout
-                ? chartLayout.xScale.ticks.map((tick) =>
-                    ui.col({
-                      key: "grid-x-" + tick.value,
-                      w: 1,
-                      h: chartLayout.plot.bottom - chartLayout.plot.top,
-                      pin: {
-                        left:
-                          chartLayout.plot.left +
-                          tick.position * (chartLayout.plot.right - chartLayout.plot.left),
-                        top: chartLayout.plot.top,
-                      },
-                      fill: "border-base",
-                      opacity: 0.45,
-                    }),
-                  )
-                : []),
-              ...(chartLayout
-                ? chartLayout.yScale.ticks.map((tick) =>
-                    ui.row({
-                      key: "grid-y-" + tick.value,
-                      w: chartLayout.plot.right - chartLayout.plot.left,
-                      h: 1,
-                      pin: {
-                        left: chartLayout.plot.left,
-                        top:
-                          chartLayout.plot.bottom -
-                          tick.position * (chartLayout.plot.bottom - chartLayout.plot.top),
-                      },
-                      fill: "border-base",
-                      opacity: 0.45,
-                    }),
-                  )
-                : []),
-              ...(chartLayout
-                ? (() => {
-                    const frontier = chartLayout.points
-                      .filter((/** @type {any} */ point) => point.frontier)
-                      .sort((/** @type {any} */ left, /** @type {any} */ right) => left.x - right.x)
-                    return frontier
-                      .slice(1)
-                      .map((/** @type {any} */ point, /** @type {number} */ index) => {
-                        const previous = frontier[index]
-                        const dx = point.cx - previous.cx
-                        const dy = point.cy - previous.cy
-                        return ui.row({
-                          key: "frontier-" + point.id,
-                          w: Math.max(1, Math.hypot(dx, dy)),
-                          h: 1,
-                          pin: { left: previous.cx, top: previous.cy },
-                          rotate: (Math.atan2(dy, dx) * 180) / Math.PI,
-                          origin: { x: 0, y: 0 },
-                          fill: "text-interactive",
-                          opacity: 0.75,
-                        })
-                      })
-                  })()
-                : []),
+              vectorShapes.length
+                ? ui.canvas({
+                    key: "models-chart-vectors",
+                    pin: { left: 0, top: 0 },
+                    w: "full",
+                    h: "full",
+                    viewBox: [chartLayout?.width || chartWidth, chartLayout?.height || 220],
+                    shapes: vectorShapes,
+                  })
+                : null,
               ...(chartLayout
                 ? chartLayout.points.flatMap((/** @type {any} */ plotPoint) => {
                     const point =

@@ -424,50 +424,43 @@ function note(key, text) {
  * @param {string} glyph @param {Color} color @param {string=} key
  */
 function ring(glyph, color, key) {
-  // The 20-unit grid at 16 points: one unit is 0.8 points.
-  const unit = 0.8
-  /** @param {number} x @param {number} y @param {number} w @param {number} h @param {UiBoxProps=} props */
-  const mark = (x, y, w, h, props) =>
-    ui.box({
-      pin: { left: x * unit, top: y * unit },
-      w: w * unit,
-      h: h * unit,
-      fill: color,
-      ...props,
-    })
-  /** @type {Child[]} */
-  const marks = []
-  if (glyph === "disc-check") marks.push(mark(1.75, 1.75, 16.5, 16.5, { radius: 8.25 * unit }))
-  else
-    marks.push(
-      ui.box({
-        pin: { left: 1.75 * unit, top: 1.75 * unit },
-        w: 16.5 * unit,
-        h: 16.5 * unit,
-        radius: 8.25 * unit,
-        border: color,
-        borderWidth: 1.5 * unit,
-        // The host draws no dashed ring; a proposed or away mark reads as a quieter one.
-        opacity: glyph === "ring-dashed" ? 0.55 : 1,
-      }),
-    )
+  /** @type {CanvasOp[]} */
+  const shapes = [
+    {
+      kind: "circle",
+      center: [10, 10],
+      radius: glyph === "disc-check" ? 8.25 : 7.5,
+      ...(glyph === "disc-check" ? { fill: color } : { stroke: color, strokeWidth: 1.5 }),
+      ...(glyph === "ring-dashed" ? { dash: [2.6, 2.3] } : {}),
+    },
+  ]
   if (glyph === "ring-progress")
-    marks.push(mark(10, 5.5, 4.5, 9, { corners: [0, 4.5 * unit, 4.5 * unit, 0] }))
-  else if (glyph === "ring-dot") marks.push(mark(7.5, 7.5, 5, 5, { radius: 2.5 * unit }))
-  else if (glyph === "ring-pause") marks.push(mark(7.5, 7, 1.5, 6), mark(11, 7, 1.5, 6))
-  else if (glyph === "ring-minus") marks.push(mark(6.75, 9.25, 6.5, 1.5))
+    shapes.push({ kind: "path", d: "M10 5.5a4.5 4.5 0 0 1 0 9z", fill: color })
+  else if (glyph === "ring-dot")
+    shapes.push({ kind: "circle", center: [10, 10], radius: 2.5, fill: color })
+  else if (glyph === "ring-pause")
+    shapes.push({ kind: "path", d: "M8.25 7v6M11.75 7v6", stroke: color, strokeWidth: 1.5 })
+  else if (glyph === "ring-minus")
+    shapes.push({ kind: "path", d: "M6.75 10h6.5", stroke: color, strokeWidth: 1.5 })
   else if (glyph === "ring-clock")
-    marks.push(
-      mark(9.25, 6, 1.5, 4.75),
-      mark(10, 9.25, 3.26, 1.5, { rotate: 32.5, origin: { x: 0, y: 0.5 } }),
-    )
+    shapes.push({
+      kind: "path",
+      d: "M10 6v4l2.75 1.75",
+      stroke: color,
+      strokeWidth: 1.5,
+      cap: "round",
+      join: "round",
+    })
   else if (glyph === "ring-check" || glyph === "disc-check")
-    marks.push(
-      ui.row({ pin: { left: 0, top: 0 }, w: 16, h: 16, center: true }, [
-        ui.icon("check", { size: 10, color: glyph === "disc-check" ? "bg-base" : color }),
-      ]),
-    )
-  return ui.box({ key, w: 16, h: 16 }, marks)
+    shapes.push({
+      kind: "path",
+      d: "M6.5 10.25l2.5 2.5 4.5-5",
+      stroke: glyph === "disc-check" ? "bg-base" : color,
+      strokeWidth: 1.6,
+      cap: "round",
+      join: "round",
+    })
+  return ui.canvas({ key, w: 16, h: 16, viewBox: [20, 20], shapes })
 }
 
 /** Whether a task glyph is one of the ring marks rather than a host icon. */

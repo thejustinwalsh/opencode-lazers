@@ -112,17 +112,19 @@ module.exports = plugin.defineWindow((ctx) => {
   let hot
   ctx.BindHotState(
     () =>
-      session && {
-        session: { id: session.id, serverId: session.serverId, directory: session.directory },
-        details,
-        ...(editing
-          ? {
-              profile: draft(),
-              ...(advanced ? { json: profileEditor.Text() } : {}),
-              reason: reasonEditor.Text(),
-            }
-          : {}),
-      },
+      session
+        ? {
+            session: { id: session.id, serverId: session.serverId, directory: session.directory },
+            details,
+            ...(editing
+              ? {
+                  profile: draft(),
+                  ...(advanced ? { json: profileEditor.Text() } : {}),
+                  reason: reasonEditor.Text(),
+                }
+              : {}),
+          }
+        : undefined,
     (state) => {
       hot = state
     },
