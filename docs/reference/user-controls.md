@@ -26,9 +26,9 @@ PR Watch polls tracked PRs. The bound Architect addresses actionable feedback, i
 
 ## Radar and Trajectory
 
-Open **Radar** from the session panel menu, or run `/lz-radar`, to watch live session activity. **Monitor** lists each session's role, task, model and effort, state and current tool calls, with workers indented under their Architect. **Map** draws the same sessions as a tree from you to the Architect to its workers. **Flow** shows where the work is going right now: sessions on the left, the models, files and tools they are calling on the right, with a live feed and per-model usage below; select a session or a destination to dim everything else and filter the feed. The task lifecycle diagram is in the ⋯ menu. Choose **This session**, **Project**, or **Project · all sessions**. Select a session, call or event to open its details below the divider, then open its worker, task or trajectory. The connection reads **Live**, **Reconnecting** or **Offline**. Idle sessions are hidden by default; the summary line says how many (`N idle hidden`) and shows them on request, and ⋯ has **Show idle sessions**.
+Open **Radar** from the session panel menu, or run `/lz-radar`, to watch live session activity. **Monitor** lists each session's role, task, model and effort, state and current tool calls, with workers indented under their Architect. **Map** draws the same sessions as a tree from you to the Architect to its workers. **Flow** shows where the work is going right now: sessions on the left, the models, files and tools they are calling on the right, with a live feed and per-model usage below; select a session or a destination to dim everything else and filter the feed. To observe runtime state charts, enable LAZERS Developer Mode in Settings and open the inspector. Choose **This session**, **Project**, or **Project · all sessions**. Select a session, call or event to open its details below the divider, then open its worker, task or trajectory. The connection reads **Live**, **Reconnecting** or **Offline**. Idle sessions are hidden by default; the summary line says how many (`N idle hidden`) and shows them on request, and ⋯ has **Show idle sessions**.
 
-Open **Trajectory** from the session panel menu, or run `/lz-trajectory`, to inspect a task's attempts, tool calls, file activity and checks on one timeline. Long idle stretches are compressed into labelled breaks; hatched marks are recording gaps. Select a mark to see its command, timing and result. **Open task** shows the task in Tasks. Task links in other LAZERS panels can open the matching trajectory.
+Open **Trajectory** from the session panel menu, or run `/lz-trajectory`, to inspect a task's attempts, tool calls, file activity and checks on one timeline. The graph shows the current window of recorded events; use Previous or Next to inspect the remaining windows. Zoom, fit, or expand the timeline to inspect overlapping activity. Select a mark to see the recorded timing, status and available evidence. **Open task** shows the task in Tasks. Task links in other LAZERS panels can open the matching trajectory.
 
 ## Agents
 
@@ -96,33 +96,9 @@ For a newly routed native worker or integration Auditor turn, the role tool firs
 
 Agents can use `lz-decide` from Code Mode for typed judgments over a short excerpt or a set of facts. Batch independent questions over the same facts in one call. Use the returned probabilities to decide when to check the source or ask for clarification.
 
-### Local inference
+### Local inference on older OpenCode versions
 
-Local inference starts off. Turn on **Run local models on this device** to use local features, then select the ones you need:
-
-- **Dictation** for microphone input.
-- **Read aloud** for local speech output.
-
-The section header shows the model's current state. The Omni download uses about 1.6 GB. Both audio features share this model and its cache.
-
-**Keep model loaded** sets how long an idle model stays in GPU memory: **Always**, **1 minute**, **5 minutes**, or **15 minutes**. Turn off local inference to stop local work and release GPU memory. Downloaded models stay on disk until you remove them.
-
-**Voice** chooses the Read aloud voice. **Preview** speaks one sentence in the selected voice.
-
-### Speaker pill
-
-With **Read aloud** on, one speaker pill sits in the composer lane with the dictation pill. Click it to hear the last completed response, or to stop speech that is playing. Shift-click it, or press `ctrl+shift+alt+s`, to turn automatic read aloud on or off. The pill's accessible name states the current setting.
-
-| State               | Pill                             |
-| ------------------- | -------------------------------- |
-| Idle, automatic off | Speaker                          |
-| Idle, automatic on  | Speaker with green waveform bars |
-| Preparing           | Spinner                          |
-| Speaking            | Stop square                      |
-
-The pill stays visible before the first response so you can turn automatic read aloud on.
-
-**Remove** beside **Downloaded models** clears the local model cache. The next local request downloads the files again.
+The LAZERS voice plugin, including local-model dictation and read aloud, was retired in the native OpenCode 2.6 port. Existing installations of the Solid-based plugin can still manage their downloaded models in their original settings page.
 
 ### Delegated-agent capacity
 
