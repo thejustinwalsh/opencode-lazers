@@ -59,15 +59,16 @@ prior service is running.
        {
          "package": "opencode-lazers@0.4.0",
          "options": {
-           "dataDirectory": "/absolute/path/from/the/previous/entry"
-         }
-       }
-     ]
+           "dataDirectory": "/absolute/path/from/the/previous/entry",
+         },
+       },
+     ],
    }
    ```
 
    Keep any other previous option keys in the same `options` object. If the
    old entry had no options, a string package entry is sufficient.
+
 5. Restart the regular service and Desktop. Required schema changes run
    automatically before features activate; no database reset or manual schema
    command is needed.
@@ -176,10 +177,10 @@ project config. An isolated config entry has this shape:
     {
       "package": "/absolute/path/to/lazers-rune-consumer/node_modules/opencode-lazers",
       "options": {
-        "dataDirectory": "/absolute/path/to/lazers-rune-consumer/data"
-      }
-    }
-  ]
+        "dataDirectory": "/absolute/path/to/lazers-rune-consumer/data",
+      },
+    },
+  ],
 }
 ```
 
