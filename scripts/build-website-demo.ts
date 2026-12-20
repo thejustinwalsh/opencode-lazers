@@ -8,6 +8,7 @@
  * 3. Writes the compiled stories as JSON beside it and prints the byte cost.
  */
 import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 import { fileURLToPath } from "node:url"
 import { join } from "node:path"
@@ -102,6 +103,7 @@ await build({
   logLevel: "warn",
   plugins: [solid()],
   define: {
+    __RUNE_TASKS__: JSON.stringify(existsSync(join(outDir, "../rune/tasks.bin"))),
     "process.env.NODE_ENV": JSON.stringify("production"),
     __LAZERS_RADAR_WORKER_SOURCE__: JSON.stringify(""),
   },

@@ -8,6 +8,7 @@
     "build": "bun check && bun run demo && vite build",
     "preview": "vite preview",
     "verify": "bun fmt && bun lint --fix && bun fmt && bun check",
+    "playground": "bash playground/build.sh",
     "demo": "bun ../scripts/build-website-demo.ts"
   },
   "dependencies": {

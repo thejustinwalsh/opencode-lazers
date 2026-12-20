@@ -1,3 +1,4 @@
+import { takeover } from "./takeover"
 import "./theme.css"
 import type { DemoCommand, DemoMessageBody } from "../../src/lib/demo-protocol.ts"
 import { handleCommand } from "./commands.ts"
@@ -30,6 +31,19 @@ async function boot() {
     parent !== window &&
     parent.postMessage({ demo: true, story: storyID, ...message }, location.origin)
 
+  if (__RUNE_TASKS__ && panelID === "tasks" && story.panel === "tasks" && !params.has("solid")) {
+    try {
+      const { rune } = await import("./rune")
+      await rune(story as Story<import("./panels/tasks-answers").TasksData>, at, reduced, post)
+      return
+    } catch (error) {
+      console.warn("Rune playground unavailable", error)
+      params.set("solid", "1")
+      location.hash = params.toString()
+      location.reload()
+      return
+    }
+  }
   const root = document.getElementById("root")!
   root.innerHTML = `<div class="oc-shell"><div class="oc-tabbar"><span>${story.title}</span></div><div class="oc-body"></div></div>`
   const body = root.querySelector<HTMLElement>(".oc-body")!
@@ -48,7 +62,7 @@ async function boot() {
     root: body,
     post,
     reduced,
-    interactive: params.get("interactive") === "1",
+    interactive: true,
     applyData(data) {
       current = data
       host.mounted?.changed(data)
@@ -63,7 +77,17 @@ async function boot() {
     height: story.size.height,
   })
   let playing: Promise<void> | undefined
+  const control = takeover(
+    () => engine.pause(),
+    () => {
+      params.delete("at")
+      location.hash = params.toString()
+      location.reload()
+    },
+    post,
+  )
   const start = () => {
+    if (control.manual()) return
     if (!playing) playing = engine.play(entered.from)
     else engine.resume()
   }

@@ -1,6 +1,14 @@
-import { CurrentActivityOutput, GetOutput, Tasks } from "../../../../src/tasks/contract.ts"
+import { taskStateSelectionLabel } from "../../../../src/tasks/state-selection.ts"
+import type { TaskStateSelection } from "../../../../src/tasks/state-filter.ts"
+import { T0 } from "../story.ts"
+import { nativeDetail } from "../../../../src/tasks/native-detail.ts"
+import {
+  CurrentActivityOutput,
+  GetOutput,
+  Tasks,
+  NativeTaskListOutput,
+} from "../../../../src/tasks/contract.ts"
 import type {
-  TaskPage,
   TaskDetail,
   TaskSummary,
   CurrentTaskActivity,
@@ -45,7 +53,7 @@ const MIN = 60_000
 /** RFC 4122 v4-shaped ids, stable per kind and number. */
 const uid = (kind: number, n: number) =>
   `${kind.toString(16).padStart(8, "0")}-0000-4000-8000-${n.toString(16).padStart(12, "0")}`
-const taskID = (n: number) => uid(1, n)
+export const taskID = (n: number) => uid(1, n)
 const attemptID = (n: number) => uid(2, n)
 const planIDs = (data: TasksData) => {
   const titles = [...new Set(data.tasks.map((task) => task.plan))]
@@ -78,7 +86,7 @@ const filters: Record<string, (state: TaskState) => boolean> = {
   all: () => true,
 }
 
-function summary(data: TasksData, task: DemoTask): TaskSummary {
+function summary(data: TasksData, task: DemoTask, now: number): TaskSummary {
   const live = task.state === "running" || task.state === "verifying"
   return {
     taskID: taskID(task.n),
@@ -86,9 +94,7 @@ function summary(data: TasksData, task: DemoTask): TaskSummary {
     revision: 1,
     status: task.state,
     recordedState: task.state,
-    ...(live && task.startedMin !== undefined
-      ? { startedAt: Date.now() - task.startedMin * MIN }
-      : {}),
+    ...(live && task.startedMin !== undefined ? { startedAt: now - task.startedMin * MIN } : {}),
     reason: task.state === "blocked" ? (task.reason ?? null) : null,
     classification,
     title: task.title,
@@ -128,12 +134,11 @@ function proposal(task: DemoTask) {
   } as const
 }
 
-function detail(data: TasksData, id: string): TaskDetail {
+function detail(data: TasksData, id: string, now = Date.now()): TaskDetail {
   const task = data.tasks.find((candidate) => candidate.n === nByAny(id))
   if (!task) return { status: "not_found" }
   const plans = planIDs(data)
   const live = task.state === "running" || task.state === "verifying"
-  const now = Date.now()
   const started = now - (task.startedMin ?? 0) * MIN
   const calls = task.calls ?? 0
   return {
@@ -259,12 +264,18 @@ export function rpc(data: () => TasksData) {
 
 /** Every distinct read this data answers, with the contract schema that must accept it. */
 export function reads(data: TasksData): Read[] {
-  const out: Read[] = []
+  const out: Read[] = [
+    {
+      label: "tasks.nativeList",
+      schema: NativeTaskListOutput,
+      value: nativeRead(data, "nativeList", {}),
+    },
+  ]
   for (const task of data.tasks)
     out.push({
-      label: `tasks.detail ${ref(task.n)} (stream composition)`,
+      label: `tasks.nativeDetail ${ref(task.n)}`,
       schema: GetOutput,
-      value: detail(data, ref(task.n)),
+      value: nativeRead(data, "nativeDetail", { taskID: ref(task.n) }),
     })
   out.push({
     label: "tasks.currentActivity (stream composition)",
@@ -282,4 +293,60 @@ export function reads(data: TasksData): Read[] {
 export function tasksChanged(emit: (type: string, data: unknown) => void) {
   for (const event of streams?.changes() ?? []) emit(`rpc.${Streams.id}.changed`, event)
   emit("rpc.lazers.tasks.changed", { projectDirectory: PROJECT.canonical, version: Date.now() })
+}
+
+/** Read-only browser playground RPCs, sharing the Solid stories' answer builders. */
+export function nativeRead(
+  data: TasksData,
+  method: string,
+  input: {
+    taskID?: string
+    states?: TaskStateSelection[]
+    search?: string
+    after?: string
+    limit?: number
+  },
+  now = T0,
+) {
+  if (method === "nativeDetail") {
+    const found = detail(data, input.taskID ?? "", now)
+    if (found.status !== "found") return found
+    const task = data.tasks.find((t) => taskID(t.n) === found.task.id)!
+    return nativeDetail(
+      found,
+      {
+        title: task.plan,
+        priority: null,
+        ordinal: data.tasks.filter((t) => t.plan === task.plan).indexOf(task),
+      },
+      now,
+    )
+  }
+  if (method !== "nativeList") return
+  const query = input.search?.trim().toLowerCase() ?? ""
+  const candidates = data.tasks.filter((t) =>
+    (ref(t.n) + " " + t.title).toLowerCase().includes(query),
+  )
+  const states: TaskStateSelection[] = input.states ?? ["open"]
+  const matched = candidates.filter(
+    (t) => !states.length || states.some((state) => filters[state]?.(t.state)),
+  )
+  const offset = Number(input.after ?? 0)
+  const items = matched
+    .slice(offset, offset + (input.limit ?? 25))
+    .map((t) => summary(data, t, now))
+  return {
+    projectDirectory: PROJECT.canonical,
+    stateLabel: taskStateSelectionLabel(states),
+    items,
+    count: matched.length,
+    next: offset + items.length < matched.length ? String(offset + items.length) : null,
+    stateCounts: Object.fromEntries(
+      Object.entries(filters).map(([key, test]) => [
+        key,
+        candidates.filter((t) => test(t.state)).length,
+      ]),
+    ),
+    serverTime: new Date(now).toISOString(),
+  }
 }

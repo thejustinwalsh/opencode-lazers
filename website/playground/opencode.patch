@@ -1,0 +1,136 @@
+--- a/apps/desktop/embed_plugins.rs
++++ b/apps/desktop/embed_plugins.rs
+@@ -174,6 +174,7 @@
+             continue;
+         }
+         let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
++        if wasm && id != "lazers" { continue; }
+         if wasm
+             && (WASM_EXCLUDED_PLUGINS.contains(&id.as_str())
+                 || (id == "microsoft-office" && !office))
+--- a/apps/desktop/src/app.rs
++++ b/apps/desktop/src/app.rs
+@@ -79,5 +79,7 @@
+ #[derive(Default)]
+ pub struct App {
++    #[cfg(feature = "web-preview")]
++    pub demo: rune::Tracked<String>,
+     /// Decoupled shell kernel registries (lifecycle scheduler, tracked feature slots, overlays,
+     /// and commands).
+     pub kernel: opencode_kernel::Kernel<App>,
+@@ -337,7 +339,6 @@
+         let mut app = Self::empty();
+         *app.window = windows::Window::unsaved();
+         app.load_fixture(FIXTURE);
+-        crate::stories::scenes::streaming_scene(&mut app);
+         app.finish_bootstrap(false);
+         app
+     }
+--- a/apps/desktop/src/lib.rs
++++ b/apps/desktop/src/lib.rs
+@@ -437,7 +437,7 @@
+         // and non-eligible Windows adapters).
+         .resize_sync(rune::ResizeSync::On);
+     #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
+-    let app = if stories::playground_enabled() {
++    let app = if !cfg!(feature = "web-preview") && stories::playground_enabled() {
+         app.playground(stories::playground())
+     } else {
+         app
+--- a/apps/desktop/src/plugin_host/services/net/mod.rs
++++ b/apps/desktop/src/plugin_host/services/net/mod.rs
+@@ -281,6 +281,22 @@
+         None => serde_json::json!({}),
+         Some(v) => serde_json::json!({ "input": Data::from_val(ctx, v).to_json() }),
+     });
++    #[cfg(feature = "web-preview")]
++    if rpc_id == "lazers.tasks" {
++        use wasm_bindgen::prelude::*;
++        #[wasm_bindgen]
++        extern "C" {
++            fn demoRead(method: &str, input: &str) -> String;
++        }
++        let json = demoRead(method, &body.as_ref().unwrap()["input"].to_string());
++        done.resolve(spec::ServerResponse {
++            ok: !json.is_empty(), status: if json.is_empty() { 403 } else { 200 },
++            json: serde_json::from_str(&json).ok(),
++            error: json.is_empty().then(|| "This demo uses sample data.".into()),
++            ..Default::default()
++        });
++        return Ok(());
++    }
+     let path = format!(
+         "/api/rpc/{}/{}",
+         super::session::encode_uri(rpc_id),
+--- a/apps/desktop/src/plugin_host/ui/panels.rs
++++ b/apps/desktop/src/plugin_host/ui/panels.rs
+@@ -488,6 +488,8 @@
+     if !ctx.mobile {
+         (ctx.pane.name(), compact).hash(&mut ph);
+     }
++    #[cfg(feature = "web-preview")]
++    app.demo.hash(&mut ph);
+     nested_data.is_some().hash(&mut ph);
+     if let Some(nd) = nested_data {
+         hash_json(nd, &mut ph);
+@@ -508,6 +510,10 @@
+             ("width", Data::Integer(w_px)),
+             ("height", Data::Integer(h_px)),
+         ]);
++        #[cfg(feature = "web-preview")]
++        if let Data::Map(fields) = &mut data {
++            fields.insert("demo".into(), Data::String((*app.demo).clone()));
++        }
+         if !ctx.mobile && let Data::Map(fields) = &mut data {
+             fields.insert("pane".to_owned(), Data::String(ctx.pane.name().to_owned()));
+             fields.insert("compact".to_owned(), Data::Bool(compact));
+--- a/apps/desktop/src/shell/view/mod.rs
++++ b/apps/desktop/src/shell/view/mod.rs
+@@ -242,6 +242,19 @@
+         }
+         None if s.window.is_settings() => settings_window::shell(s, cx),
+         None if crate::servers::connect_screen::should_show(s) => crate::servers::connect_screen::view(s, p, cx),
++        #[cfg(feature = "web-preview")]
++        None => {
++            let _ = rune::Tracked::version(&s.plugins);
++            let _ = &*s.demo;
++            crate::plugin_host::panels::render(s, p, &crate::panels::PanelViewCtx {
++                plugin: "lazers", session_id: "ses-demo", directory: "/workspace/lazers-demo",
++                project_id: "demo-project", pane: crate::panels::SessionPane::Side,
++                pane_size: cx.window_size(), env_scale: opencode_ui::scroller::device_scale(),
++                tab: &crate::panels::PanelTabDesc::new("tasks", "Tasks"),
++                visible: true, focused: true, mobile: false,
++            })
++        }
++        #[cfg(not(feature = "web-preview"))]
+         None => shell(s, cx, zoom),
+     };
+     inner = inner
+--- a/apps/desktop/src/shell/web_api.rs
++++ b/apps/desktop/src/shell/web_api.rs
+@@ -39,6 +39,10 @@
+     crate::rune_app(spec)
+ }
+ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
++    #[cfg(feature = "web-preview")]
++    if now < 15.0 && !crate::plugin_host::ensure_plugin_running(s, "lazers") {
++        tx.wake_after(std::time::Duration::from_millis(100));
++    }
+     crate::poll(s, now, tx)
+ }
+ pub fn rest(s: &mut App, tx: &mut Tx) -> bool {
+--- a/apps/web/src/web.rs
++++ b/apps/web/src/web.rs
+@@ -161,6 +161,12 @@
+         };
+         let app = attach_fonts(web_api::rune_app(app_spec).args(args));
+         let handle = app.handle();
++        let updates = handle.clone();
++        let change = Closure::<dyn FnMut(String)>::new(move |value: String| {
++            updates.update(move |s, _| *s.demo = value);
++        });
++        js_sys::Reflect::set(&js_sys::global(), &"updateTasks".into(), change.as_ref()).unwrap();
++        change.forget();
+         let wake = web_api::launch_inbox_waker(handle.clone());
+         let i18n_wake = wake.clone();
+         opencode_i18n::on_loaded(move || i18n_wake());
