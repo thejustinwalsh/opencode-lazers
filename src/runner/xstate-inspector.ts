@@ -1,5 +1,6 @@
 import { routedCompletionMachine, type RoutedCompletionState } from "./routed-completion.ts"
 import { lifecycleMachines } from "./lifecycle-machines.ts"
+import type { StatelyInspectionEvent } from "@statelyai/inspect"
 
 export {
   completionActorID,
@@ -43,6 +44,18 @@ export const taskPhaseDefinition = JSON.stringify(lifecycleMachines.taskPhase.to
 export const integrationReviewDefinition = JSON.stringify(
   lifecycleMachines.integrationReview.toJSON(),
 )
+
+/** The same config Stately receives when an XState actor is inspected directly. */
+export function inspectionMachineConfig(kind: "completion" | "integration" | "task-phase") {
+  if (kind === "completion") return routedCompletionMachine.config
+  if (kind === "integration") return lifecycleMachines.integrationReview.config
+  return lifecycleMachines.taskPhase.config
+}
+
+/** Durable inspection roots are stable across watcher restarts, including event and snapshot messages. */
+export function inspectionEnvelope(event: StatelyInspectionEvent) {
+  return { ...event, rootId: event.sessionId }
+}
 
 export function inspectionContext(row: CompletionInspection) {
   return {

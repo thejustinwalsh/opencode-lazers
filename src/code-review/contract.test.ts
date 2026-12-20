@@ -163,6 +163,7 @@ test("shared review consumer RPC contracts publish the agreed operation names", 
   expect(Object.keys(CodeReview.methods)).toEqual([
     "findings",
     "resolve",
+    "files",
     "history",
     "shape",
     "source",

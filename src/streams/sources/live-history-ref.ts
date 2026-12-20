@@ -9,6 +9,9 @@ import { sourceRef, type SourceRef } from "../source.ts"
 export const LIVE_HISTORY_SOURCE = "observability.liveHistory"
 export const RADAR_HISTORY_SOURCE = "radar.history"
 
+export const LIVE_HISTORY_ACTIVITY_SQL =
+  "coalesce(json_extract(observations_json,'$[#-1].at'), recorded_at, at)"
+
 export const liveHistoryColumns = {
   seq: "int",
   at: "float",
@@ -28,6 +31,7 @@ export const liveHistoryColumns = {
   file_targets_json: "json",
   observations_json: "json",
   payload_available: "bool",
+  activity_at: "float",
 } as const satisfies Columns
 
 export type LiveHistoryFilter = {

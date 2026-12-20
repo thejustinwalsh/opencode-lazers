@@ -1,5 +1,5 @@
 import type { ConfiguredDecisions } from "../../planning/decision/configured.ts"
-import { systemOneClient } from "../../webgpu/system-one.ts"
+import { systemOneClient } from "../../planning/decision/system-one.ts"
 
 export type CommentBatch = {
   comments: string[]

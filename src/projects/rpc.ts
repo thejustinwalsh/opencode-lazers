@@ -6,7 +6,7 @@ import { Effect } from "effect"
 import { isAbsolute } from "node:path"
 import { timedRpc } from "../diagnostics/stall-probe.ts"
 import type { TaskRepository } from "../storage.ts"
-import { Projects, ReviewAttentionAction } from "./contract.ts"
+import { NativeSettingsOutput, Projects, ReviewAttentionAction } from "./contract.ts"
 import type {
   CompletionAttentionInput,
   CompletionSweep,
@@ -51,7 +51,12 @@ import { repoMapSource } from "../context/repo-map-store.ts"
 import { credentialLikeEnv, parseProfile, profileDiff } from "./profile.ts"
 import { proveProfile } from "./profile-proof.ts"
 import type { ProofWorkspace } from "./profile-proof.ts"
-import { activeProfileForKey, activateRevision, profileRevisions } from "./profile-store.ts"
+import {
+  activeProfileForKey,
+  activeProfileRevisionForKey,
+  activateRevision,
+  profileRevisions,
+} from "./profile-store.ts"
 import type { ProfileRevisionRow } from "./profile-store.ts"
 import { reviewTimingDefs } from "./setting-schemas.ts"
 import type { GlobalSettings, ProjectSettings } from "./settings.ts"
@@ -62,6 +67,8 @@ import {
   writeProjectAgentSupplement,
 } from "./agent-instructions/store.ts"
 import { projectAgentInstructionView } from "./agent-instructions/view.ts"
+
+import { projectSetupSummaryIn } from "./setup/summary.ts"
 
 type Controls = TaskRepository
 
@@ -241,7 +248,7 @@ export function projectsOperations(
   ): Promise<{ key: string; code: string } | Extract<ProjectsOutcome, { ok: false }>> => {
     const session = await options.sessionOf?.(sessionID).catch(() => null)
     const key = projectKeyOfDirectory(repository, repository.projectDirectory)
-    if (!session?.agent || !key)
+    if (session?.id !== sessionID || !key)
       return {
         ok: false,
         refusal: "PROJECT_NOT_LOADED",
@@ -256,6 +263,32 @@ export function projectsOperations(
   })
   return {
     profile: (key: string) => profileViewOf(repository, key),
+    verification(before?: number) {
+      const project = projectForDirectory(repository, repository.projectDirectory)
+      if (!project) return null
+      return repository.read((db) => {
+        const summary = projectSetupSummaryIn(db, { ...project, checkouts: project.paths })
+        const active = activeProfileRevisionForKey(repository, project.key)
+        const page = db
+          .query<
+            { revision: number; author: string; reason: string; createdAt: number },
+            [string, number]
+          >(
+            `SELECT revision, author_kind AS author, reason, created_at AS createdAt
+           FROM lazers_profile_revisions
+           WHERE project_key=? AND state='superseded' AND revision<?
+           ORDER BY revision DESC LIMIT 11`,
+          )
+          .all(project.key, before ?? Number.MAX_SAFE_INTEGER)
+        const history = page.slice(0, 10)
+        return {
+          summary,
+          active: active ? revisionView(active) : null,
+          history,
+          next: page.length > history.length ? history.at(-1)!.revision : null,
+        }
+      })
+    },
     async saveProfile(input: {
       key: string
       profile: unknown
@@ -683,7 +716,27 @@ export function registerProjects(
     Effect.runPromise(ctx.agent.get({ agentID: Agent.ID.make(agentID) }))
       .then((agent) => agent.data)
       .catch(() => null)
+  const assertNativeSettingsRead = (sessionID: string) =>
+    Effect.promise(async () => {
+      const session = await Effect.runPromise(
+        ctx.session.get({ sessionID: Session.ID.make(sessionID) }),
+      )
+      if (session.id !== sessionID || session.projectID !== options.projectID || !session.agent)
+        throw new Error("LAZERS settings require a live session in this OpenCode project.")
+      return Effect.runPromise(
+        ctx.permission.assert({
+          sessionID: Session.ID.make(sessionID),
+          agent: Agent.ID.make(session.agent),
+          action: "read",
+          resources: ["*"],
+        }),
+      )
+    })
   return timedRpc(ctx.rpc).register(Projects, {
+    nativeSettings: (input) =>
+      assertNativeSettingsRead(input.sessionID).pipe(
+        Effect.flatMap(() => Effect.sync(() => NativeSettingsOutput.parse(operations.list()))),
+      ),
     setupStatus: (input) => Effect.promise(() => operations.setupStatus(input.sessionID)),
     startSetup: (input) =>
       Effect.promise(() => operations.startSetup(input.sessionID, input.skillsOnly)),
@@ -698,6 +751,7 @@ export function registerProjects(
     claimCompletionToast: (input) => Effect.promise(() => operations.claimCompletionToast(input)),
     acknowledgeCompletionAttention: (input) =>
       Effect.promise((signal) => operations.acknowledgeCompletionAttention(input, signal)),
+    verification: ({ before }) => Effect.sync(() => operations.verification(before)),
     saveProfile: (input) =>
       Effect.tryPromise({
         try: () => operations.saveProfile(input),

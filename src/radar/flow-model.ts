@@ -1,4 +1,5 @@
 import type { RadarLive } from "./live-view.ts"
+import { FLOW_WINDOW_MS } from "./flow-window.ts"
 import {
   callSummary,
   formatAge,
@@ -15,7 +16,7 @@ export { quietSentences } from "./flow-quiet.ts"
  * from calls and model requests the live read observed; a destination nobody used in the window
  * is not listed and a figure the read does not carry is omitted.
  */
-const FLOW_WINDOW_MS = 120_000
+
 export const FEED_CAP = 150
 
 type Live = RadarLive

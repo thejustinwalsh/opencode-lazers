@@ -13,6 +13,8 @@ import { Effect } from "effect"
 import { TaskRepository } from "../storage.ts"
 import {
   ModelConfigureRPCInputSchema,
+  ModelComparisonRPCInputSchema,
+  ModelSettingsRPCInputSchema,
   ModelPriceSourceConfigureRPCInputSchema,
   ModelPriceSourceSettingsRPCInputSchema,
   ModelMappingWriteOutputSchema,
@@ -81,6 +83,7 @@ import type { PriceInputs } from "./price-state.ts"
 import {
   MODELS_DECISION_CONTRACT_VERSION,
   ModelDecisionReadInputSchema,
+  ModelDecisionRowsInputSchema,
 } from "./decision-contract.ts"
 import { ModelEvidenceReadStore, ModelEvidenceStore } from "./source-store.ts"
 import { ModelSettingsService } from "./service.ts"
@@ -528,6 +531,54 @@ export function registerModelsServer(
       yield* Effect.addFinalizer(() => Effect.sync(releaseRefreshTimer))
     }
     yield* timedRpc(ctx.rpc).register(Models, {
+      settings: (input) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const request = ModelSettingsRPCInputSchema.parse(input)
+            await authorizeCaller(request, "lz-get-model-settings", projectDirectory, signal, {
+              reading: true,
+            })
+            return readSettings(request.taskID, signal)
+          },
+          catch: failure,
+        }).pipe(Effect.orDie),
+      comparison: (input) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const request = ModelComparisonRPCInputSchema.parse(input)
+            if (!("sessionID" in request)) throw new Error("Models scope is unavailable")
+            await authorizeModels(
+              ctx,
+              request.sessionID,
+              projectID,
+              "lz-read-model-decision",
+              [projectDirectory],
+              signal,
+              { reading: true },
+            )
+            const filters = request.filters
+            const overview = await decisionReader.overview(
+              ModelDecisionReadInputSchema.parse({
+                schemaVersion: MODELS_DECISION_CONTRACT_VERSION,
+                scope: { projectDirectory },
+                filters,
+              }),
+              { signal },
+            )
+            const rows = await decisionReader.rows(
+              ModelDecisionRowsInputSchema.parse({
+                schemaVersion: MODELS_DECISION_CONTRACT_VERSION,
+                scope: { projectDirectory },
+                filters,
+                snapshotID: overview.context.snapshotID,
+                limit: request.limit,
+              }),
+              { signal },
+            )
+            return { overview, rows }
+          },
+          catch: failure,
+        }).pipe(Effect.orDie),
       configure: (input, context) => {
         let request: ReturnType<typeof ModelConfigureRPCInputSchema.parse>
         try {

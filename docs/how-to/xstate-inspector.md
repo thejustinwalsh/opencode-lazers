@@ -1,23 +1,42 @@
-# Inspecting a routed task
+# Inspecting LAZERS state machines
 
-LAZERS exposes an opt-in developer inspector for one durable task. It reads the task's routed
-completion, task-phase and integration-review rows and sends only IDs, states, machine snapshots,
-failure counters and transition types to Stately. Authored packets, check output, prompts and
-credentials stay out of the inspector stream.
+In native OpenCode, open **Settings → LAZERS Developer**, enable **Developer mode**, then
+select **Open Inspector**. LAZERS starts its own inspection endpoint and discovers the XState
+machine definitions and observable persisted instances in the service's active projects. There
+is no task or relay configuration required. Developer mode is a saved service-wide preference;
+disabling it closes the endpoint and stops its database observation.
 
-Install dependencies, then start the relay in one terminal.
+The browser renders each machine locally with the host’s Graphviz `dot` command. Install Graphviz with `brew install graphviz` on macOS or your operating system’s package manager. Graphs require no Stately account or internet connection. Select any machine, then a persisted instance to highlight its current state, outgoing edges and most recent recorded transition. The timeline follows committed transitions while the inspector is open. The All edges control shows the complete definition.
+
+The browser's discovery catalog distinguishes machine definitions from persisted instances.
+LAZERS uses pure XState transitions over durable SQL state, so these instances are read-only
+observations of the real state machines, not a second runtime executing the machines. The
+catalog includes definitions that have no current instance. State-bearing tables without an
+authoritative event journal are shown from their current persisted state; event names are not
+invented for them. No authored prompts, check output, or credentials are sent to the local viewer.
+
+The inspection endpoint binds to loopback by default and advertises a private URL. In a
+proxied development environment, `LAZERS_DEVELOPER_PORT` and `LAZERS_DEVELOPER_URL` can supply
+the listener port and externally accessible HTTPS origin. The viewer uses that same origin
+for its WebSocket. The URL changes whenever the endpoint restarts.
+
+## Task-specific command-line inspection
+
+For headless debugging, the existing standalone helper can still inspect one routed task.
+Start the optional relay in a repository checkout with:
 
 ```sh
 portless run --name lazers-stately -- bun scripts/xstate-inspector-server.ts
 ```
 
-Open the **Visualiser bridge** URL printed by the relay first. In another terminal, paste the **Watch a task** command printed by the relay and replace `PROJ-20` with the task reference from Tasks. If you refresh the browser, restart the watcher to resend the current actors and their machine definitions.
+Open the **Visualiser bridge** URL, then use the **Watch a task** command printed by the relay.
+The bridge replays a bounded history for viewers that connect after the watcher.
 
 The default database is the same `taskDatabasePath()` used by the plugin: `$XDG_DATA_HOME` when
 set, otherwise `$HOME/.local/share`, followed by `opencode/plugins/lazers/tasks.sqlite`. Pass
 `--db` when inspecting a service with an explicit `dataDirectory`.
 
-The bridge embeds Stately’s visualizer and uses the relay’s loopback WebSocket. For a single snapshot without a relay, run `bun scripts/xstate-inspect-task.ts --task PROJ-20 --once`. The watcher sends machine definitions, IDs, event names and counters to the visualizer. Its payload excludes authored packets, prompts and check output.
+The bridge embeds Stately’s visualizer and uses a same-origin WebSocket. For a single snapshot without a relay, run `bun scripts/xstate-inspect-task.ts --task PROJ-20 --once`. The watcher sends machine definitions, IDs, event names and counters to the visualizer. Its payload excludes authored packets, prompts and check output.
 
 The watcher reconstructs the machines from the latest durable rows when it starts. It creates
 these actors from the runtime definitions:

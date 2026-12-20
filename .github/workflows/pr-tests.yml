@@ -44,3 +44,5 @@ jobs:
           git config --global user.name "LAZERS CI"
           git config --global user.email ci@example.invalid
           bun run test --parallel=4
+      - name: Explore dispatch and recovery properties
+        run: bun run test:dispatch-properties

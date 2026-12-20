@@ -271,6 +271,42 @@ fi`,
       expect(database.query("SELECT state FROM runner_nodes WHERE task_id=?").get(taskID)).toEqual({
         state: "running",
       })
+      // Rune reads this while the worker is still bound. The real HTTP encoder rejects even
+      // nested optional fields with explicit undefined values.
+      const detailURL = new URL("/api/rpc/lazers.tasks/nativeDetail", fixture.endpoint)
+      detailURL.searchParams.set("location[directory]", fixture.root)
+      const detailResponse = await fetch(detailURL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { sessionID: owner.id, taskID } }),
+      })
+      expect(detailResponse.status).toBe(200)
+      expect(await detailResponse.json()).toMatchObject({
+        output: {
+          status: "found",
+          nativeProgress: 1,
+          nativeMeta: expect.stringMatching(/step 1$/),
+          nativeLane: {
+            count: expect.any(Number),
+            segments: expect.arrayContaining([expect.objectContaining({ kind: "active" })]),
+          },
+          execution: { state: "running", handoff: { binding: { sessionID: worker } } },
+        },
+      })
+      const trajectoryURL = new URL(detailURL)
+      trajectoryURL.pathname = "/api/rpc/lazers.tasks/nativeTrajectory"
+      const trajectoryResponse = await fetch(trajectoryURL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ input: { sessionID: owner.id, taskID } }),
+      })
+      expect(trajectoryResponse.status).toBe(200)
+      expect(await trajectoryResponse.json()).toMatchObject({
+        output: {
+          total: expect.any(Number),
+          rows: expect.arrayContaining([expect.objectContaining({ kind: "transition" })]),
+        },
+      })
       await lifecycle.restart()
       await client.agent.list({ location: { directory: fixture.root } })
       expect(

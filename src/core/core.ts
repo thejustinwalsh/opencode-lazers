@@ -43,7 +43,7 @@ import { nativeContextPermission } from "../context/tools.ts"
 import { configuredAccess, createPriceSourceSettingsStore } from "../models/server.ts"
 import { marketObservationBasis, readDecisionPriceState } from "../models/price-state.ts"
 import { projectKeyFor, registerProject } from "../project-key.ts"
-import { spendCeilingFor } from "../projects/settings.ts"
+import { globalSettings, spendCeilingFor } from "../projects/settings.ts"
 import { startProgressDisplayBackfill } from "../progress/display-backfill.ts"
 import { ProgressRecorder } from "../progress/recorder.ts"
 import { nativeHost } from "../runner/native.ts"
@@ -62,7 +62,6 @@ import { RetentionService } from "../retention/service.ts"
 import { verificationTimeoutDefaults } from "../runner/verification-timeout.ts"
 import { TaskRepository, taskDatabasePath } from "../storage.ts"
 import { ManagedUsageStore } from "../managed-usage/store.ts"
-import { InferenceBroker } from "../webgpu/broker.ts"
 import { agentRouteReader } from "../models/agent-route-apply.ts"
 import { GambitService } from "../gambits/service.ts"
 import { prepareRepairGambits } from "../gambits/delivery/repair.ts"
@@ -72,6 +71,7 @@ import { moduleGeneration } from "./generation.ts"
 import { LruMap, SESSION_MEMO_ENTRIES } from "./process-shared.ts"
 import { acquireCore } from "./registry.ts"
 import type { CoreHandle } from "./registry.ts"
+import { XStateInspectorManager } from "../runner/xstate-inspector-manager.ts"
 
 /** Construction counters, process-wide. Tests compare adapters against core constructions. */
 const countersKey = Symbol.for("lazers.core.counters.v1")
@@ -84,6 +84,7 @@ const built = (name: string) => {
 }
 
 export type LazersCore = {
+  readonly inspector: XStateInspectorManager
   readonly workerAgentSetup: WorkerAgentWorktreeSetup
   readonly repository: TaskRepository
   readonly runnerStore: RunnerStore
@@ -95,7 +96,6 @@ export type LazersCore = {
   readonly gambits: GambitService
   readonly usageCache: UsageCache
   readonly retention: RetentionService
-  readonly inferenceBroker: InferenceBroker
   readonly verificationDefaults: ReturnType<typeof verificationTimeoutDefaults>
   /** Scheduler tick wake-up for this project (exactly one participant). */
   wake(): void
@@ -158,6 +158,12 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     hardTimeoutMs: info.options.verificationHardTimeoutMs,
   })
   const repository = new TaskRepository(taskDatabasePath(dataDirectory), info.projectDirectory)
+  const inspector = new XStateInspectorManager({
+    databasePath: repository.path,
+    projectDirectory: repository.projectDirectory,
+    enabled: globalSettings(repository).developerMode,
+    generation: info.generation ?? moduleGeneration(),
+  })
   const delegatedAgentProjectKey = projectKeyFor(info.projectDirectory).then(
     (identity) => identity.key,
   )
@@ -471,7 +477,6 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     ),
   } satisfies TrajectoryHostRuntime & FindingsHostRuntime)
   const usageCache = new UsageCache()
-  const inferenceBroker = new InferenceBroker()
 
   const retention = new RetentionService({ repository, host: nativeRunnerHost })
   built("retention")
@@ -529,6 +534,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   const registration = scheduler
 
   const core: LazersCore = {
+    inspector,
     workerAgentSetup,
     repository,
     runnerStore,
@@ -540,7 +546,6 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     gambits,
     usageCache,
     retention,
-    inferenceBroker,
     verificationDefaults,
     wake: () => scheduler?.request(),
     indexFor,
@@ -548,6 +553,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   }
   const releaseFallowAnalyzer = acquireFallowAnalyzer()
   const disposeCore = async () => {
+    inspector.dispose()
     scheduler = undefined
     unbindHostRuntime()
     displayBackfill.stop()
@@ -574,7 +580,6 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     }
     for (const index of indexes.values()) index.close()
     indexes.clear()
-    inferenceBroker.close()
     repository.close()
     await releaseFallowAnalyzer()
   }

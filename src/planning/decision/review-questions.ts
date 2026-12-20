@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import type { TaskProposal } from "../task.ts"
+import type { TaskProposal } from "../../task.ts"
 import type { SystemOneQuestion } from "./system-one.ts"
 
 export const REVIEW_VERSION = "task-hardening-v4"

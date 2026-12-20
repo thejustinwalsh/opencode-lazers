@@ -11,6 +11,7 @@ import { TaskRepository } from "../storage.ts"
 import { effectivePause } from "./pause.ts"
 import { activeProfile } from "./profile-store.ts"
 import { projectsOperations, registerProjects } from "./rpc.ts"
+import type { NativeSettingsView } from "./contract.ts"
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -384,6 +385,55 @@ test("registered capacity RPCs assert session permission before reading or writi
   ).rejects.toThrow("live session in this OpenCode project")
 })
 
+test("native settings returns the bounded project aggregate after session authorization", async () => {
+  const f = await fixture()
+  const permissionCalls: {
+    action: string
+    resources: string[]
+    sessionID: string
+    agent: string
+  }[] = []
+  let handlers: Record<string, (input: never) => Effect.Effect<unknown>> | undefined
+  const ctx = {
+    rpc: {
+      register: (_definition: unknown, registered: Record<string, unknown>) => {
+        handlers = registered as typeof handlers
+        return Effect.succeed({ events: { emit: () => Effect.void }, dispose: () => {} })
+      },
+    },
+    permission: {
+      assert: (input: (typeof permissionCalls)[number]) => {
+        permissionCalls.push(input)
+        return Effect.void
+      },
+    },
+    session: {
+      get: ({ sessionID }: { sessionID: string }) =>
+        Effect.succeed({ id: sessionID, projectID: "opencode-a", agent: "architect" }),
+    },
+  }
+  await Effect.runPromise(
+    Effect.scoped(
+      registerProjects(ctx as never, f.a, {
+        loaded: () => [f.a.projectDirectory],
+        projectID: "opencode-a",
+      }),
+    ),
+  )
+  const result = (await Effect.runPromise(
+    handlers!.nativeSettings!({ sessionID: "session-a" } as never),
+  )) as NativeSettingsView
+  expect(result.projects.map((project) => project.key)).toEqual([f.keyA, f.keyB])
+  expect(result.projects[0]).toMatchObject({
+    loaded: true,
+    settings: { planWorkspaceMode: "isolated" },
+  })
+  expect(result.globalSettings).toMatchObject({ decisionSlicer: "windows" })
+  expect(permissionCalls).toEqual([
+    { action: "read", resources: ["*"], sessionID: "session-a", agent: "architect" },
+  ])
+})
+
 test("agent-instruction Projects RPC reads, compares revisions, and enforces per-agent permissions", async () => {
   const f = await fixture()
   const permissionCalls: {
@@ -573,6 +623,12 @@ test("profile: a stored repository-map source filter shows as the legacy source"
 
 test("a save proves the commands and is the active revision at once; a second save supersedes it", async () => {
   const f = await profileFixture()
+  expect(f.ops.verification()).toMatchObject({
+    summary: { key: f.key, state: "no-profile" },
+    active: null,
+    history: [],
+    next: null,
+  })
   const outcome = await f.ops.saveProfile({ key: f.key, profile: goodProfile, reason: "first" })
   expect(outcome).toMatchObject({ ok: true, revision: 1 })
   if (!outcome.ok) throw new Error("unreachable")
@@ -600,6 +656,18 @@ test("a save proves the commands and is the active revision at once; a second sa
   expect(view.history.map((revision) => [revision.revision, revision.state])).toEqual([
     [1, "superseded"],
   ])
+  expect(f.ops.verification()).toMatchObject({
+    summary: { key: f.key, state: "active", revision: 2, proofCounts: { proven: 1, failed: 0 } },
+    active: {
+      author: { kind: "owner" },
+      reason: "second",
+      profile: { verify: [{ id: "ok", command: "true # again" }] },
+      proofs: [{ key: "verify:ok", outcome: "proven" }],
+    },
+    history: [{ revision: 1, reason: "first" }],
+    next: null,
+  })
+  expect(f.ops.verification(1)?.history).toEqual([])
 })
 
 test("an invalid profile is refused with its field and stores nothing", async () => {
@@ -633,13 +701,13 @@ test("credential-looking env names are listed with the revision", async () => {
 
 // --- setup notice ---
 
-test("setupStatus answers for this project's sessions only, and startSetup opens a prompted session", async () => {
+test("setup accepts this project’s session before an agent is selected and rejects foreign sessions", async () => {
   const f = await profileFixture()
   const calls: { method: string; input: Record<string, any> }[] = []
   const { Effect } = await import("effect")
   const ops = projectsOperations(f.repository, {
     loaded: () => [f.directory],
-    sessionOf: async (id) => (id === "mine" ? { id, agent: "architect", archived: false } : null),
+    sessionOf: async (id) => (id === "mine" ? { id, archived: false } : null),
     setupSession: {
       create: (input: any) => Effect.sync(() => void calls.push({ method: "create", input })),
       prompt: (input: any) => Effect.sync(() => void calls.push({ method: "prompt", input })),

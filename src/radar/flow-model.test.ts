@@ -376,9 +376,27 @@ test("bounded activity windows are not described as complete inactivity", () => 
   })
   expect(quietSentences(response)).toEqual({
     heading: "Activity window is partial",
-    line: "Some stored session activity is outside the current window; Flow cannot confirm inactivity.",
+    line: "Some recent session activity is outside the displayed range; Flow cannot confirm inactivity.",
     state: "",
   })
+})
+
+test("older activity outside the two-minute window does not make a quiet Radar partial", () => {
+  const response = live({
+    sessions: [architect],
+    activityCoverage: {
+      complete: false,
+      missingSessions: 0,
+      unreadTranscripts: 0,
+      unavailableTranscripts: 0,
+      pendingStreams: 0,
+      truncatedStreams: 0,
+      failedReads: false,
+      recentTruncatedAt: NOW - 119_000,
+    },
+  })
+  expect(quietSentences(response, NOW).heading).toBe("Activity window is partial")
+  expect(quietSentences(response, NOW + 1_001).heading).toBe("Nothing is flowing")
 })
 
 test("a worker whose model steps are still being read is not shown as quiet and final", () => {

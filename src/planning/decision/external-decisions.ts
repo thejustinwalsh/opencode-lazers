@@ -1,5 +1,5 @@
-import { describe } from "../../webgpu/system-one.ts"
-import type { SystemOneAnswer, SystemOneQuestion } from "../../webgpu/system-one.ts"
+import { describe } from "./system-one.ts"
+import type { SystemOneAnswer, SystemOneQuestion } from "./system-one.ts"
 import type { z } from "zod"
 type TypedAnswers = Record<string, z.infer<typeof SystemOneAnswer>>
 

@@ -366,9 +366,7 @@ export function profileRevisions(repository: Reader, projectKey: string): Profil
   )
 }
 
-function activeOf(db: Database, row: RevisionSql | null | undefined): ActiveProfile | undefined {
-  if (!row) return undefined
-  const revision = toRevision(db, row)
+function activeOf(revision: ProfileRevisionRow | undefined): ActiveProfile | undefined {
   if (!revision) return undefined
   return {
     revisionID: revision.id,
@@ -380,22 +378,27 @@ function activeOf(db: Database, row: RevisionSql | null | undefined): ActiveProf
   }
 }
 
-/** The active revision of a project; a corrupt one reads as no profile. */
+/** The active revision, including its author and recorded proof details. */
+export function activeProfileRevisionForKey(
+  repository: Reader,
+  projectKey: string,
+): ProfileRevisionRow | undefined {
+  return repository.read((db) => {
+    const row = db
+      .query<RevisionSql, [string]>(
+        `SELECT ${COLUMNS} FROM lazers_profile_revisions
+         WHERE project_key=? AND state='active' ORDER BY revision DESC LIMIT 1`,
+      )
+      .get(projectKey)
+    return row ? toRevision(db, row) : undefined
+  })
+}
+
 export function activeProfileForKey(
   repository: Reader,
   projectKey: string,
 ): ActiveProfile | undefined {
-  return repository.read((db) =>
-    activeOf(
-      db,
-      db
-        .query<RevisionSql, [string]>(
-          `SELECT ${COLUMNS} FROM lazers_profile_revisions
-           WHERE project_key=? AND state='active' ORDER BY revision DESC LIMIT 1`,
-        )
-        .get(projectKey),
-    ),
-  )
+  return activeOf(activeProfileRevisionForKey(repository, projectKey))
 }
 
 /** The active revision of the project a checkout directory belongs to. */
@@ -409,14 +412,12 @@ export function activeProfile(
 
 /** A revision by id, active or superseded, so an unattended run keeps the revision it started with. */
 export function profileRevisionByID(repository: Reader, id: number): ActiveProfile | undefined {
-  return repository.read((db) =>
-    activeOf(
-      db,
-      db
-        .query<RevisionSql, [number]>(`SELECT ${COLUMNS} FROM lazers_profile_revisions WHERE id=?`)
-        .get(id),
-    ),
-  )
+  return repository.read((db) => {
+    const row = db
+      .query<RevisionSql, [number]>(`SELECT ${COLUMNS} FROM lazers_profile_revisions WHERE id=?`)
+      .get(id)
+    return row ? activeOf(toRevision(db, row)) : undefined
+  })
 }
 
 /**

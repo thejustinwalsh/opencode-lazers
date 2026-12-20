@@ -17,7 +17,7 @@ Select Architect in OpenCode to start a task. The runtime assigns Implementor, A
 - [Understand the workflow](https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/explanation/workflow.md) across Architect, the runtime, workers, and you.
 - [Read the changelog](https://github.com/thejustinwalsh/opencode-lazers/blob/main/CHANGELOG.md) for published fixes and features.
 
-LAZERS runs through OpenCode's service and Desktop. It does not need a separate LAZERS service. Local inference is optional.
+LAZERS runs through OpenCode's service and Desktop. It does not need a separate LAZERS service.
 
 ## Choose how to deliver
 

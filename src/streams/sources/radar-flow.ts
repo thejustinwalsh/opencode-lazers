@@ -1,6 +1,7 @@
 import { defineSource, operatorDirectories, type StreamContext } from "../source.ts"
 import {
   RADAR_FLOW_SOURCES,
+  RADAR_STEP_ACTIVITY_SQL,
   radarStepColumns,
   radarTranscriptColumns,
   type RadarStepsFilter,
@@ -76,9 +77,14 @@ async function checked<
 /** One session's steps, newest first, through `transcript_steps_order`. */
 defineSource({
   name: RADAR_FLOW_SOURCES.steps,
-  table: "transcript_steps",
+  table: `(SELECT *, ${RADAR_STEP_ACTIVITY_SQL} AS activity_at FROM transcript_steps) AS radar_activity_steps`,
+  tables: ["transcript_steps"],
   key: ["id"],
   orders: {
+    activity: [
+      { column: "activity_at", direction: "desc" },
+      { column: "id", direction: "desc" },
+    ],
     recent: [
       { column: "ordinal", direction: "desc" },
       { column: "id", direction: "desc" },

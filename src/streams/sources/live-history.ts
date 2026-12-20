@@ -2,6 +2,7 @@ import { defineSource, operatorDirectories, type SourceDefinition } from "../sou
 import { radarOwnerDirectories } from "../../radar/session-identity.ts"
 import {
   LIVE_HISTORY_SOURCE,
+  LIVE_HISTORY_ACTIVITY_SQL,
   RADAR_HISTORY_SOURCE,
   liveHistoryColumns,
   type LiveHistoryFilter,
@@ -18,10 +19,16 @@ import {
  */
 const history: SourceDefinition<LiveHistoryFilter, typeof liveHistoryColumns> = {
   name: LIVE_HISTORY_SOURCE,
-  table: "runner_progress_display",
+  table: `(SELECT *, ${LIVE_HISTORY_ACTIVITY_SQL} AS activity_at FROM runner_progress_display) AS progress_activity`,
   tables: ["runner_progress_display"],
   key: ["seq"],
-  orders: { recent: [{ column: "seq", direction: "desc" }] },
+  orders: {
+    recent: [{ column: "seq", direction: "desc" }],
+    activity: [
+      { column: "activity_at", direction: "desc" },
+      { column: "seq", direction: "desc" },
+    ],
+  },
   /**
    * What the replaced `liveHistory` read checked, kept: the caller's session may read this
    * project (permission), a session view reads only its own session, and the rows are the

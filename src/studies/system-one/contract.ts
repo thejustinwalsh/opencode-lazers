@@ -1,4 +1,4 @@
-import type { SystemOneQuestion } from "../../webgpu/system-one.ts"
+import type { SystemOneQuestion } from "../../planning/decision/system-one.ts"
 
 export type SystemOneStudyCase = {
   id: string

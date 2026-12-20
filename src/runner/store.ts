@@ -1016,6 +1016,10 @@ export class RunnerStore {
       schemaModules.runner.generation,
       schemaModules.runner.tables,
       (db, previousGeneration) => {
+        if (previousGeneration === 36) {
+          installProgressDisplaySchema(db)
+          return
+        }
         retireConflictScans(db)
         retireUnusedIndexes(db)
         installIdentityKeys(db)

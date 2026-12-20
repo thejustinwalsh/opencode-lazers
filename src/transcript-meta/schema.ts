@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite"
+import { RADAR_STEP_ACTIVITY_SQL } from "../streams/sources/radar-flow-ref.ts"
 import { schemaModules } from "../database-schema.ts"
 import { ensureProjectionStateSchema, resetProjectionState } from "../projections/lifecycle.ts"
 import type { ProjectionSpec } from "../projections/owner.ts"
@@ -78,6 +79,7 @@ const TABLES_SQL = `
     UNIQUE(project_directory, session_id, message_id)
   );
   CREATE INDEX transcript_steps_order ON transcript_steps(project_directory, session_id, ordinal);
+  CREATE INDEX transcript_steps_activity ON transcript_steps(project_directory,session_id,(${RADAR_STEP_ACTIVITY_SQL}) DESC,id DESC);
   CREATE TABLE transcript_sessions (
     id INTEGER PRIMARY KEY,
     project_directory TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -160,9 +162,13 @@ export function ensureTranscriptMetaSchema(repository: TaskRepository) {
   void new RunnerStore(repository)
   ensureHostSessionStateSchema(repository)
   ensureProjectionStateSchema(repository)
-  repository.installSchema("transcript-meta", MODULE.generation, MODULE.tables, (db) =>
-    installTranscriptMetaSchema(db),
-  )
+  repository.installSchema("transcript-meta", MODULE.generation, MODULE.tables, (db, previous) => {
+    if (previous === 4)
+      db.exec(
+        `CREATE INDEX IF NOT EXISTS transcript_steps_activity ON transcript_steps(project_directory,session_id,(${RADAR_STEP_ACTIVITY_SQL}) DESC,id DESC)`,
+      )
+    else installTranscriptMetaSchema(db)
+  })
   const present = repository.read(
     (db) =>
       db

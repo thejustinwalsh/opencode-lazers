@@ -106,8 +106,8 @@ export const schemaModules = {
     tables: ["project_completion_toast_claims", "project_completion_attention_pending"],
   },
   runner: {
-    // 36: read the accepted report for an exact attempt even after notice coalescing.
-    generation: 36,
+    // 37: index the recent activity order without rebuilding stored progress rows.
+    generation: 37,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",
@@ -402,7 +402,7 @@ export const schemaModules = {
     tables: ["task_events", "task_events_dirty"],
   },
   "native-call-display": {
-    generation: 1,
+    generation: 2,
     source: "src/progress/native-call-display.ts",
     tables: ["native_tool_call_display"],
   },
@@ -427,7 +427,7 @@ export const schemaModules = {
     tables: ["host_session_state", "host_session_dirty"],
   },
   "transcript-meta": {
-    generation: 4,
+    generation: 5,
     source: "src/transcript-meta/schema.ts",
     tables: [
       "transcript_steps",

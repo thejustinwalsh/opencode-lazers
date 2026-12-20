@@ -58,6 +58,7 @@ const TABLE_SQL = `
   );
   CREATE INDEX native_tool_call_display_session
     ON native_tool_call_display(project_directory, session_id, first_observed_at DESC, id);
+  CREATE INDEX native_tool_call_display_activity ON native_tool_call_display(project_directory,session_id,last_observed_at DESC,id DESC);
 `
 
 const WATCHED =
@@ -94,8 +95,17 @@ function installNativeCallDisplaySchema(db: Database) {
 /** Install through the module registry; needs `native_tool_calls` (the runner schema) first. */
 export function ensureNativeCallDisplaySchema(repository: TaskRepository) {
   ensureProjectionStateSchema(repository)
-  repository.installSchema("native-call-display", MODULE.generation, MODULE.tables, (db) =>
-    installNativeCallDisplaySchema(db),
+  repository.installSchema(
+    "native-call-display",
+    MODULE.generation,
+    MODULE.tables,
+    (db, previous) => {
+      if (previous === 1)
+        db.exec(
+          "CREATE INDEX IF NOT EXISTS native_tool_call_display_activity ON native_tool_call_display(project_directory,session_id,last_observed_at DESC,id DESC)",
+        )
+      else installNativeCallDisplaySchema(db)
+    },
   )
 }
 

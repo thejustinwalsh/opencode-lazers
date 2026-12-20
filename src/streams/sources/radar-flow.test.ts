@@ -153,6 +153,26 @@ test("radar.steps: one session's steps newest first, in the service's project", 
     )
     expect(rows.map((row) => row.message_id)).toEqual(["m2", "m1"])
     expect(rows[0]).toMatchObject({ model_id: "gpt-6-luna", input_tokens: 5, output_tokens: 1 })
+    fixture.repository.atomic((db) =>
+      db
+        .query("UPDATE transcript_steps SET completed_at=500 WHERE session_id=? AND message_id=?")
+        .run("ses-worker", "m1"),
+    )
+    const byActivity = await open(
+      streams,
+      "radar.steps",
+      { scope: { kind: "project", sessionID: "ses-worker" }, sessionID: "ses-worker" },
+      "activity",
+    )
+    expect(byActivity.map((row) => [row.message_id, row.activity_at])).toEqual([
+      ["m1", 500],
+      ["m2", 12],
+    ])
+    fixture.repository.atomic((db) =>
+      db
+        .query("UPDATE transcript_steps SET completed_at=11 WHERE session_id=? AND message_id=?")
+        .run("ses-worker", "m1"),
+    )
   } finally {
     streams.dispose()
   }

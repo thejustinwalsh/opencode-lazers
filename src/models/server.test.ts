@@ -340,6 +340,7 @@ async function register(
     ...native,
     tools,
     methods: () => withStreamedReads(native.methods() as unknown as ModelRPC, repository),
+    nativeMethods: () => native.methods() as unknown as ModelRPC,
     close: () => (scope ? Effect.runPromise(Scope.close(scope, Exit.void)) : Promise.resolve()),
   }
 }
@@ -1005,7 +1006,7 @@ test("operator settings require the exact registered live checkout and no native
   })
   harness.setActor(null)
   const operator = { kind: "project", key, directory: root }
-  const methods = harness.methods()
+  const methods = harness.nativeMethods()
   const update = {
     target: { scope: "project" },
     persona: "ui",
@@ -1037,6 +1038,25 @@ test("operator settings require the exact registered live checkout and no native
       status: "conflict",
       currentRevision: 1,
     })
+    expect(await Effect.runPromise(methods.settings({ operator }))).toMatchObject({
+      personas: expect.arrayContaining([
+        expect.objectContaining({
+          persona: "ui",
+          layers: {
+            project: expect.objectContaining({ route: update.route }),
+            shared: null,
+            task: null,
+          },
+        }),
+      ]),
+    })
+    await expect(
+      Effect.runPromise(
+        methods.settings({
+          operator: { kind: "project", key: other.key, directory: otherDirectory },
+        }),
+      ),
+    ).rejects.toThrow("not served by this location")
     expect(await Effect.runPromise(methods.priceSources({ operator }))).toMatchObject({
       policy: { revision: 0 },
     })

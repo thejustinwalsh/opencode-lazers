@@ -689,6 +689,44 @@ test("side inventories page unchanged files and source windows keep exact histor
   expect(source.text).toBe("export const answer = 1\n")
 })
 
+test("native file adapter returns a bounded changed inventory for the pinned comparison", async () => {
+  const f = makeCodeReviewFixture({ roots, repositories })
+  const comparison = await f.resolver.resolve(
+    { taskID: f.taskID, mode: "task" } as never,
+    new AbortController().signal,
+  )
+  const page = f.resolver.files({
+    comparisonID: comparison.identity.comparisonID,
+    side: "head",
+    changedOnly: true,
+    limit: 1,
+  })
+  expect(page.comparisonID).toBe(comparison.identity.comparisonID)
+  expect(page.files).toHaveLength(1)
+  expect(page.files[0]).toMatchObject({ side: "head", changed: true })
+  expect(page.truncated).toBe(true)
+
+  const secondPage = f.resolver.files({
+    comparisonID: comparison.identity.comparisonID,
+    side: "head",
+    changedOnly: true,
+    afterPath: page.nextPath ?? undefined,
+    limit: 1,
+  })
+  const requestedPath = secondPage.files[0]?.path
+  expect(requestedPath).toBeTruthy()
+  if (!requestedPath) throw new Error("The second changed-file page was empty")
+  const exact = f.resolver.files({
+    comparisonID: comparison.identity.comparisonID,
+    side: "head",
+    changedOnly: true,
+    path: requestedPath,
+    limit: 1,
+  })
+  expect(exact).toMatchObject({ truncated: false, nextPath: null })
+  expect(exact.files.map((file) => file.path)).toEqual([requestedPath])
+})
+
 test("Live captures staged, unstaged and untracked source immutably without task-ownership claims", async () => {
   const f = makeCodeReviewFixture({ roots, repositories })
   const staged = join(f.workerWorkspace, "src/staged.ts")

@@ -153,8 +153,12 @@ export const radarNativeCallsSource = defineSource({
   name: RADAR_SOURCES.nativeCalls,
   table: "native_tool_call_display",
   key: ["id"],
-  // `first_observed_at` never changes, so a window does not re-anchor when a call updates.
+  // The history order keeps its anchor; Flow follows the most recently observed phase.
   orders: {
+    activity: [
+      { column: "last_observed_at", direction: "desc" },
+      { column: "id", direction: "desc" },
+    ],
     recent: [
       { column: "first_observed_at", direction: "desc" },
       { column: "project_directory", direction: "asc" },
