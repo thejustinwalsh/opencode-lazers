@@ -2,13 +2,31 @@
 
 LAZERS 0.4.0 targets OpenCode Desktop 2.6.4. One package supplies the LAZERS service plugin and its native Rune Desktop extension.
 
+## Check existing load paths
+
+Use this inventory before a fresh install. For an upgrade, first quit Desktop,
+stop its service, and back up LAZERS data; then inspect these paths while both
+are stopped. Roots vary by platform and XDG configuration, so use the roots
+configured by the current OpenCode and Desktop installations:
+
+- **OpenCode service:** applicable global, system, and project
+  `opencode.json`/`opencode.jsonc`; auto-discovered `plugin/` and `plugins/`
+  directories in OpenCode config/data roots; and project `.opencode/plugins/`.
+- **Desktop GUI:** `plugins/` under the Desktop data root; the sibling shared
+  `rune-opencode/plugins/`; `plugins-override/` under the Desktop config root;
+  `plugins/` under the OpenCode config root; and any `--plugin-dir` overrides.
+
+Record each LAZERS source's scope and path, plus every registration `options`
+value, especially the exact absolute `dataDirectory`. Remove only stale LAZERS
+copies or overrides (after backing up an upgrade); keep unrelated plugins.
+This offline inventory checks paths only, not which GUI source is loaded.
+
 ## Fresh install
 
-Use this section only when LAZERS is not already installed. If an older LAZERS
-entry or copy exists, use [Upgrade an existing installation](#upgrade-an-existing-installation)
-so the old service is stopped and its data is backed up before config changes.
+Use this section only if the inventory found no existing LAZERS entry or copy.
+If it found one, use [Upgrade an existing installation](#upgrade-an-existing-installation).
 
-For a global installation, use the CLI:
+For an explicitly global installation, use the CLI:
 
 ```sh
 opencode plugin add opencode-lazers@0.4.0
@@ -21,50 +39,45 @@ Keep unrelated plugin entries and one effective LAZERS service registration
 per project; do not add a project entry when a global LAZERS registration
 already serves that project.
 
-OpenCode loads the server plugin and native Rune extension from this same
-package. Restart Desktop and its service, then select **Architect** and open
-**Tasks**.
+After the install, start Desktop and its service. From the intended project
+directory, run `opencode plugin list` to verify the active service plugin and
+its package source for that project's effective config, not global config in
+isolation. In Desktop's plugin inspector, check the `Path`/package source where
+available; approve a trust prompt only when it names the intended package.
+Then open **Tasks**.
 
 ## Upgrade an existing installation
 
 An upgrade keeps the existing registration scope and options. Complete these
-steps in order; do not change configuration while the prior service is running.
+steps in order; inspect and edit files only while Desktop and its service are
+stopped.
 
-1. Stop the prior OpenCode/LAZERS service cleanly. Do not cancel native workers
-   or remove their workspaces as an upgrade step.
+1. Quit OpenCode Desktop, then stop its service cleanly. Do not cancel native
+   workers or remove their workspaces as an upgrade step.
 2. Back up the existing LAZERS data using your normal stopped-service
    procedure. Do not copy only a SQLite main file while a writer may still own
    its WAL.
-3. Before editing config, record each existing LAZERS service registration:
-   its scope, package/path and all `options` values, especially the exact
-   absolute `dataDirectory`. Inspect applicable global, system and project
-   `opencode.json`/`opencode.jsonc` files. Also inspect OpenCode's global
-   `plugins/` directory (usually `~/.config/opencode/plugins/`) and project
-   `.opencode/plugins/` directories for auto-discovered service or Desktop
-   copies. Keep unrelated entries and plugin directories.
-4. Inspect Desktop's native plugin sources separately from the service
-   registration. Folder and development/override sources can select a GUI
-   independently; inspect the Desktop's loaded source/origin, native plugin
-   folders, and any `--plugin-dir` development override (including
-   `--plugin-hot` when enabled). Remove only stale LAZERS native copies or
-   overrides. Confirm the loaded GUI origin is the intended 0.4.0 package's
-   `./gui-experimental` export, whose Rune manifest is
-   `desktop/rune/plugin.toml`, and confirm the service package registration
-   separately. A correct service entry does not rule out a shadowing Desktop
-   source.
-5. Replace the registration in its existing scope:
+3. Use the [shared load-path inventory](#check-existing-load-paths). Record the
+   original registration scope and options. Inspect only files and paths while
+   stopped; do not invoke OpenCode CLI commands that might start the service.
+4. Edit the configuration at the existing scope, preserving every intentional
+   option and the exact absolute `dataDirectory`:
 
-   - **Global installation:** `opencode plugin add` writes global config.
-     Update the one global LAZERS entry to `opencode-lazers@0.4.0` and reapply
-     all its previous `options` on that entry.
+   - **Global installation:** replace the package value in the existing global
+     entry with `opencode-lazers@0.4.0` and keep its previous `options` there.
+     The CLI installer writes global config; do not run it during this offline
+     upgrade.
    - **Project-only installation:** replace the package/path in that project's
      existing plugin entry in place. Do not run `opencode plugin add`, create a
      global LAZERS entry, or move project-specific options into global config.
 
-   Preserve intentional options at their original scope. In particular, keep
-   a project-specific `dataDirectory` on that project's entry so another
-   project cannot inherit it. For example, replace only the package value in
-   the existing global or project entry:
+   If the previous install was discovery-only, move its stale LAZERS copy out
+   of the discovered `plugin/` or `plugins/` directory after the backup, then
+   add one package registration at the same global or project scope. Never
+   turn a project-only install into a global one. Keep project-specific options
+   such as `dataDirectory` on that project's entry so other projects cannot
+   inherit them. For example, replace only the package value in the existing
+   entry:
 
    ```jsonc
    {
@@ -83,30 +96,32 @@ steps in order; do not change configuration while the prior service is running.
    duplicate LAZERS entries for the effective location; do not add a second
    registration alongside an intentional one.
 
-6. Before restart, verify the service registration at its original scope. For
-   global installs, `opencode plugin list` checks the global package entry;
-   for project-only installs, inspect the project's effective config. Verify
-   the Desktop GUI source/origin separately so a folder or override does not
-   shadow the native package.
-7. Restart the regular service and Desktop. Required schema changes run
+5. Start Desktop and its service once. From the intended project directory,
+   run `opencode plugin list` to verify the active service plugin and package
+   source for the effective project config, not global config in isolation. In
+   Desktop's plugin inspector, check the `Path`/package source where available
+   before approving any trust prompt; approve only the intended package. Then
+   open **Tasks**.
+6. Confirm existing task history in Tasks and Trajectory, including prior
+   attempts and checks. Also confirm Changes comparisons/discussions, audits,
+   settings/routes and integration history. Required schema changes run
    automatically before features activate; no database reset or manual schema
    command is needed.
-8. Confirm existing task history in Tasks and Trajectory, including prior
-   attempts and checks. Also confirm Changes comparisons/discussions, audits,
-   settings/routes and integration history.
 
 If startup fails, keep the database and the reported module/reason. Required
 schema/data/version changes roll back together. Deploy a compatible fixed build
 and retry; do not restore an old backup over live work or downgrade a database
 with newer schema generations. Concurrent old/new writers are unsupported.
 
-To update later, use `opencode plugin add opencode-lazers@X.Y.Z` with the
-published version. See the [official plugin installation
-guide](https://opencode.ai/docs/plugins/).
+For later versions, follow the scope-preserving
+[upgrade steps](#upgrade-an-existing-installation); `opencode plugin add` is
+for fresh, explicitly global installs only. See the [official plugin
+installation guide](https://opencode.ai/docs/plugins/).
 
 ## Historical v0.1.0 archive
 
 The published v0.1.0 archive targets OpenCode Desktop 2.2.6. These instructions remain available for that release.
+They apply only to v0.1.0; use the current upgrade steps above for 0.4.0.
 
 ### Install v0.1.0
 
@@ -173,17 +188,6 @@ prompts, or live actions in Desktop.
 The packer writes generated `dist/` files in this checkout. Run it only when
 the regular service is not loading this checkout. It does not change an
 installed package.
-
-A separate native live smoke test is appropriate only when an independently
-configured OpenCode Desktop 2.6.4 and its matching sidecar are already
-confirmed isolated from the regular installation. Confirm that the sidecar's
-inherited service state, effective service config, and `dataDirectory` are
-separate; use a disposable project; and verify that the loaded GUI origin is
-the intended qualified archive's package, with no stale folder or development
-override shadowing it. A scratch Desktop app root alone does not isolate the
-sidecar or service. If those conditions are not already met, stop after
-archive/package qualification; do not launch another Desktop instance or
-change the regular service to create an isolation setup.
 
 ## Local inference in earlier installs
 
