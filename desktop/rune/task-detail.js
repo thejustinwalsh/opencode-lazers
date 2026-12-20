@@ -47,6 +47,8 @@ function textControl(props) {
         color: props.color ?? "text-weak",
         shrink: true,
         grow: props.grow,
+        minW: 0,
+        truncate: true,
         noWrap: true,
       }),
       props.endIcon ? ui.icon(props.endIcon, { size: 10, color: "icon-weak" }) : null,
@@ -741,18 +743,30 @@ function renderTaskDetail(state, actions) {
                         .filter((stat) => stat.value)
                         .slice(0, 4)
                         .map((stat) =>
-                          ui.col({ key: stat.label, gap: 2, w: 0, minW: 0, grow: 1 }, [
-                            ui.text(stat.label, {
-                              ...label,
-                              size: controls.metrics.statLabel,
-                              noWrap: true,
-                            }),
-                            ui.text(stat.value ?? "", {
-                              size: controls.metrics.statValue,
-                              mono: true,
-                              noWrap: true,
-                            }),
-                          ]),
+                          ui.col(
+                            {
+                              key: stat.label,
+                              gap: 2,
+                              w: 0,
+                              minW: 0,
+                              grow: stat.label === "Model" ? 3.2 : stat.label === "Calls" ? 1.7 : 1,
+                            },
+                            [
+                              ui.text(stat.label, {
+                                ...label,
+                                size: controls.metrics.statLabel,
+                                noWrap: true,
+                              }),
+                              ui.text(stat.value ?? "", {
+                                size: controls.metrics.statValue,
+                                w: "full",
+                                truncate: true,
+                                help: stat.value,
+                                mono: true,
+                                noWrap: true,
+                              }),
+                            ],
+                          ),
                         ),
                     ),
                     ui.divider(),

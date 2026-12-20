@@ -142,7 +142,7 @@ function taskOption(view, item, selected, onPress) {
             mono: true,
             tabular: true,
             color: "text-weak",
-            w: 43,
+            minW: 43,
             noWrap: true,
           })
         : null,
@@ -154,6 +154,8 @@ function taskOption(view, item, selected, onPress) {
             : "text-strong",
         grow: 1,
         shrink: true,
+        minW: 0,
+        truncate: true,
         noWrap: true,
       }),
       statusGlyph(view, item.status ?? item.state),
