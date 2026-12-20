@@ -578,8 +578,11 @@ function renderTaskDetail(state, actions) {
             task ? "· " + (task.nativeHeading ?? task.task.proposal.objective) : "No task selected",
             {
               ...label,
+              w: 0,
+              minW: 0,
               grow: 1,
               shrink: true,
+              truncate: true,
               noWrap: true,
               color: "text-base",
             },

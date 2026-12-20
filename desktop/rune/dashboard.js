@@ -20,8 +20,7 @@ const { createRadarStreamManager } = require("./radar-streams")
  * @param {{openTask: (scope: Endpoint, taskID: string) => void, openTrajectory: (scope: Endpoint, taskID: string) => void, openReview: (scope: Endpoint, request: any) => void}} options
  */
 function registerDashboard(ctx, options) {
-  const { Dialog, Windows, Layout, Server, Servers, Sessions, Tabs, Store, Toast, Theme } =
-    ctx.services
+  const { Windows, Layout, Server, Servers, Sessions, Tabs, Store, Toast, Theme } = ctx.services
   const changed = ctx.CreateSignal()
   const saved = Store.Value(
     "dashboard-view",
@@ -83,7 +82,6 @@ function registerDashboard(ctx, options) {
       Toast.Error("Could not open session.")
       return
     }
-    Dialog.Close()
     close()
   }
 
@@ -133,7 +131,6 @@ function registerDashboard(ctx, options) {
         throw new Error("Could not open the task's session.")
       const owner = { id: sessionID, server: current.server, directory }
       action(owner, row)
-      Dialog.Close()
       close()
     } catch (cause) {
       if (at === revision && opened)
@@ -331,7 +328,7 @@ function registerDashboard(ctx, options) {
     void discover()
   }
   function open() {
-    if (opened && Dialog.IsOpen("dashboard")) return
+    if (opened) return
     const servers = Servers.List()
     const prior = saved.Get().server
     server =
@@ -342,7 +339,10 @@ function registerDashboard(ctx, options) {
     project = saved.Get().scope[server] ?? ""
     opened = true
     retired.clear()
-    Dialog.Open("dashboard")
+    changed.Fire()
+    task.defer(() => {
+      if (opened) Layout.Focus("dashboard-close")
+    })
     void discover()
   }
   Servers.Changed.Connect(() => {
@@ -379,7 +379,8 @@ function registerDashboard(ctx, options) {
           key: "dashboard-toolbar",
           w: "full",
           minW: 0,
-          px: 16,
+          pl: 16,
+          pr: 92,
           py: 10,
           align: "center",
           gap: 10,
@@ -389,31 +390,45 @@ function registerDashboard(ctx, options) {
           ui.icon("eye", { size: 16, color: "icon-base" }),
           ui.text("Dashboard", { size: 14, weight: "semibold", color: "text-strong" }),
           ui.box({ w: 1, h: 20, fill: "border-base" }),
-          ui.text("Server", { size: 12, color: "text-weak" }),
-          ui.select({
-            key: "dashboard-server",
-            label: "Dashboard server",
-            value: server,
-            options: Servers.List().map((entry) => ({
-              value: entry.key,
-              label: entry.name || entry.key,
-            })),
-            w: 155,
-            onChange: (event) => event.value && selectServer(event.value),
-          }),
-          ui.text("Scope", { size: 12, color: "text-weak" }),
-          ui.select({
-            key: "dashboard-project",
-            label: "Dashboard scope",
-            value: project,
-            options: [
-              { value: "", label: "All projects" },
-              ...projects.map((item) => ({ value: item.key, label: item.name })),
+          ui.frame(
+            {
+              direction: "row",
+              gap: 8,
+              align: "center",
+              keys: ["shift+Tab"],
+              onKey: () => Layout.Focus("dashboard-close"),
+            },
+            [
+              ui.text("Server", { size: 12, color: "text-weak" }),
+              ui.select({
+                key: "dashboard-server",
+                label: "Dashboard server",
+                value: server,
+                options: Servers.List().map((entry) => ({
+                  value: entry.key,
+                  label: entry.name || entry.key,
+                })),
+                w: 155,
+                onChange: (event) => event.value && selectServer(event.value),
+              }),
             ],
-            w: 155,
-            disabled: !registry,
-            onChange: (event) => typeof event.value === "string" && void selectProject(event.value),
-          }),
+          ),
+          ui.row({ gap: 8, align: "center" }, [
+            ui.text("Scope", { size: 12, color: "text-weak" }),
+            ui.select({
+              key: "dashboard-project",
+              label: "Dashboard scope",
+              value: project,
+              options: [
+                { value: "", label: "All projects" },
+                ...projects.map((item) => ({ value: item.key, label: item.name })),
+              ],
+              w: 155,
+              disabled: !registry,
+              onChange: (event) =>
+                typeof event.value === "string" && void selectProject(event.value),
+            }),
+          ]),
           ui.iconButton({
             key: "dashboard-refresh",
             icon: "refresh",
@@ -432,16 +447,6 @@ function registerDashboard(ctx, options) {
                 }),
               ])
             : null,
-          ui.button({
-            key: "dashboard-close",
-            text: "Close",
-            variant: "ghost",
-            label: "Close Dashboard",
-            onPress: () => {
-              Dialog.Close()
-              close()
-            },
-          }),
         ],
       ),
     )
@@ -526,22 +531,70 @@ function registerDashboard(ctx, options) {
       ),
     ])
   }
-  ctx.AddDialog({
-    id: "dashboard",
-    title: "LAZERS Dashboard",
-    size: "fullscreen",
-    render: (view) => {
+  // The host's dialog presets cannot set an inset. The window overlay gives the
+  // Dashboard a centered card with identical clearance from each window edge.
+  ctx.AddSlot({
+    id: "dashboard-overlay",
+    at: "window.overlay",
+    render: (view, props) => {
+      changed.Version()
+      if (!opened) return null
       const bounds = Windows.ParentBounds()
       const narrow = Layout.Narrow()
-      return render(view, {
-        width: Math.max(
-          320,
-          (narrow ? Math.min(bounds?.width ?? 680, 680) : (bounds?.width ?? 1350)) - 32,
+      const inset = 48
+      const width = props.width ?? bounds?.width ?? (narrow ? 680 : 1350)
+      const height = props.height ?? bounds?.height ?? 900
+      const pin = { left: inset, right: inset, top: inset, bottom: inset }
+      return ui.box({ key: "dashboard-overlay", w: "full", h: "full" }, [
+        ui.box({
+          key: "dashboard-scrim",
+          pin: { left: 0, right: 0, top: 0, bottom: 0 },
+          fill: view.dark ? "#00000055" : "#00000033",
+          focusable: false,
+          onPress: close,
+        }),
+        ui.frame(
+          {
+            key: "dashboard-card",
+            pin,
+            direction: "col",
+            role: "region",
+            label: "LAZERS Dashboard",
+            focusReturn: "plugin-titlebar-lazers.dashboard",
+            keys: ["Escape"],
+            onKey: close,
+            radius: 12,
+            border: "border-base",
+            shadow: "overlay",
+            clip: true,
+            fill: "bg-base",
+            onPress: () => {},
+          },
+          [
+            render(view, {
+              width: Math.max(0, width - 2 * inset - 2),
+              height: Math.max(0, height - 2 * inset - 2),
+            }),
+            ui.frame(
+              {
+                pin: { top: 10, right: 16 },
+                keys: ["Tab"],
+                onKey: () => Layout.Focus("dashboard-server-trigger"),
+              },
+              [
+                ui.button({
+                  key: "dashboard-close",
+                  text: "Close",
+                  variant: "ghost",
+                  label: "Close Dashboard",
+                  onPress: close,
+                }),
+              ],
+            ),
+          ],
         ),
-        height: Math.max(300, (bounds?.height ?? 900) - 56),
-      })
+      ])
     },
-    onDismiss: close,
   })
   ctx.AddTitlebarItem({
     id: "dashboard",
