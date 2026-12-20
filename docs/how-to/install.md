@@ -2,6 +2,8 @@
 
 LAZERS 0.4.0 targets OpenCode Desktop 2.6.4. One package supplies the LAZERS service plugin and its native Rune Desktop extension.
 
+This guide is for user-managed OpenCode installs. If OpenCode is managed by your organization (including macOS MDM or Windows Group Policy), contact your administrator before installing, upgrading, or changing settings. Do not add a separate user-level LAZERS registration.
+
 ## Check existing load paths
 
 Use this inventory as a checklist of effective sources, not proof that no
@@ -29,29 +31,16 @@ assuming Desktop and the service share the same environment:
   `--plugin-dir` override.
 
 Record each LAZERS source's scope and path, plus every registration `options`
-value, especially the exact absolute `dataDirectory`. Before calling an
-installation fresh, get confirmation from the owner of every applicable
-managed or externally supplied OpenCode configuration. This includes macOS MDM
-preferences (`/Library/Managed Preferences/<user>/ai.opencode.managed.plist`
-or `/Library/Managed Preferences/ai.opencode.managed.plist`), Windows Group
-Policy or Intune (`HKLM\SOFTWARE\Policies\opencode`, `Config` value), and
-site/Console remote overrides (`remote_config.url` or a
-`.well-known/opencode` manifest) described in the [official config
-guide](https://opencode.ai/docs/config/). If an owner manages an existing
-LAZERS registration, have them replace it at the same scope with its options
-preserved; do not add a competing user-level registration. Coordinate changes
-to system- or administrator-managed entries and folders with their owner. For
-user-managed paths, remove only stale LAZERS copies or overrides (after
-backing up an upgrade); keep unrelated plugins.
+value, especially the exact absolute `dataDirectory`. Remove only stale LAZERS
+copies or overrides (after backing up an upgrade); keep unrelated plugins.
+This offline inventory checks paths only, not which GUI source is loaded.
 
 ## Fresh install
 
-Use this section only if the inventory and all applicable configuration owners
-confirm there is no existing LAZERS entry or copy. If an owner manages one,
-route its replacement through them at the same scope and with its options
-preserved; do not add a competing user-level entry. If confirmation is
-unavailable, do not treat the install as fresh. Otherwise, if the inventory
-found a user-managed LAZERS entry or copy, use [Upgrade an existing
+**Managed-install reminder:** follow the boundary above before proceeding.
+
+Use this section only if the inventory found no existing LAZERS entry or copy.
+If it found one, use [Upgrade an existing
 installation](#upgrade-an-existing-installation).
 
 For an explicitly global installation, use the CLI:
@@ -71,6 +60,9 @@ After installation, follow the shared
 [post-start verification](#verify-a-running-install).
 
 ## Upgrade an existing installation
+
+**Managed-install reminder:** follow the boundary above before stopping the
+service or changing settings.
 
 An upgrade keeps the existing registration scope and options. Complete these
 steps in order; inspect and edit files only while Desktop and its service are
