@@ -27,8 +27,11 @@ gzip -9n < "$out/app_bg.wasm" > "$out/runtime.bin"
 rm "$out/app_bg.wasm"
 cp "$pack/web-plugins/lazers.psbcpack" "$out/plugins/"
 cp -R apps/web/fonts LICENSE THIRD_PARTY_NOTICES.md "$out/"
-theme=$(cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown |
-  bun -e 'console.log(require("node:path").dirname((await Bun.stdin.json()).packages.find(p=>p.name==="rune-theme-opencode").manifest_path))')
-node scripts/web-icons.mjs "$theme" "$out/icons"
+cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown > "$work/metadata.json"
+crate_dir() {
+  bun -e 'console.log(require("node:path").dirname((await Bun.stdin.json()).packages.find(p=>p.name===process.argv[1]).manifest_path))' "$1" < "$work/metadata.json"
+}
+cp "$(crate_dir rune-highlights)/vendor/highlights.wasm" "$out/"
+node scripts/web-icons.mjs "$(crate_dir rune-theme-opencode)" "$out/icons"
 rm -rf "$site/public/rune"
 mv "$out" "$site/public/rune"
