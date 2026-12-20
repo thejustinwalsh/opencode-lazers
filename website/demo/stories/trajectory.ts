@@ -239,8 +239,7 @@ export default defineStory<TrajectoryData>({
   chapters: [
     {
       name: "pick",
-      caption:
-        "Switch Trajectory from the current session to the whole project and pick any task to inspect.",
+      caption: "Open LZ-212 to trace both attempts from the first failed check through acceptance.",
     },
     {
       name: "live",
@@ -251,7 +250,7 @@ export default defineStory<TrajectoryData>({
     {
       name: "inspect",
       caption:
-        "Click any check or tool mark for exact stdout/stderr, and zoom the timeline to separate rapid edits.",
+        "Select a mark to inspect a tool call or verification result. Zoom in to separate rapid edits.",
       setup: pick,
     },
     {

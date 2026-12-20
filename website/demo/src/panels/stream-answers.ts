@@ -67,6 +67,22 @@ export function streamAnswers(
   }
 
   return {
+    /** Return the unencoded rows for an offline host bridge. The production panel still consumes
+     * the framed answer below; Rune demos use this to inject the same rows without a network. */
+    rows: (input: {
+      source: string
+      filter?: Record<string, unknown>
+      order?: string
+      window?: number
+      position?: number
+    }) =>
+      rowsOf({
+        source: input.source,
+        filter: input.filter ?? {},
+        order: input.order ?? "recent",
+        window: input.window ?? 100,
+        position: input.position ?? 0,
+      }),
     open: (input: {
       stream: string
       source: string

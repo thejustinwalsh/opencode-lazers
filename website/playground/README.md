@@ -1,18 +1,29 @@
-# Tasks in the browser
+# LAZERS panels in the browser
 
-Run `bun run playground` from `website` before `bun run build`. Use the repository Bun version, Node, rustup and wasm-bindgen-cli 0.2.129. The playground script downloads OpenCode 2.6.4 into a temporary directory, installs its wasm32 target, and builds the upstream offline playground. It keeps Cargo artifacts in `website/node_modules/.cache/rune-target` unless CARGO_TARGET_DIR is set. Pages runs both builds. Without generated assets, local site builds retain the Solid demo.
+From `website`, run `bun run playground` before `bun run build`. Use the repository Bun version, Node, rustup and wasm-bindgen-cli 0.2.129. The playground build downloads OpenCode 2.6.4 into a temporary directory, applies the web-only patch and builds its offline host. Cargo uses `website/node_modules/.cache/rune-target` unless CARGO_TARGET_DIR is set. Pages runs both builds. Local builds without the generated runtime use the Solid stories.
 
-The patch selects the Tasks panel as the viewport, loads only the LAZERS plugin and redirects Tasks RPCs to the local story. The staging script copies the production Rune components, substitutes the fixture session and exposes chapter selections to the panel. It fails when an injection point changes. No project or live server is required. Only list and detail reads are implemented. Navigation to other panels and writes are outside this demo.
+One iframe, WebGPU device and plugin VM serve Tasks, Radar, Trajectory and Agents. The most visible panel plays. The current panel keeps a lead within ten percentage points, and a gesture takes control until 90 seconds of inactivity or chapter selection. Inactive plates show the captured panels in `public/panels`. The player switches to Solid on boot failure. The opaque runtime.bin suffix keeps static hosts from decoding gzip before the streaming loader.
 
-Use `/demo/index.html#panel=tasks&story=hero&at=inspect` and `/demo/index.html#panel=tasks&story=qa-tasks` on the website. Check for the performance mark `tasks-data-ready` and a successful lazers.psbcpack request. A failed boot returns to Solid with `solid=1` in the hash. The opaque tasks.bin suffix keeps static hosts from decoding the gzip stream before the loader.
+The staging scripts copy the shipped Rune components into a disposable plugin and bind offline story data to the host reads. The patch enables element shaders in the pinned playground and includes Radar's WGSL. No project, server, provider credentials or live GitHub writes are involved. The walkthroughs cover the recorded data only. Cross-panel navigation, live benchmarks, and persistent settings changes are outside this playground.
 
-For native comparison, from the website directory, with a temporary output directory and the 2.6.4 desktop executable:
+## Compare with Desktop
+
+Check that one runtime.bin and one lazers.psbcpack serve all four stories. Check the panel-data-ready marks, actual visible rows and chart content. On WebGPU, verify Radar's pulse shader compiles and draws during inspect and stops when the panel is parked.
+
+| Browser fragment after /demo/index.html       | Native sample      | Desktop size |
+| --------------------------------------------- | ------------------ | ------------ |
+| #panel=tasks&story=hero&at=inspect            | sample file below  | 894x701      |
+| #panel=radar&story=radar&at=inspect           | radar:inspect      | 894x681      |
+| #panel=trajectory&story=trajectory&at=inspect | trajectory:inspect | 914x801      |
+| #panel=models&story=models&at=compare         | models:compare     | 914x841      |
+
+After building the stories, run from `website` with the 2.6.4 executable. For Tasks use the path to sample.json as the last argument of stage.ts. Use a fresh temporary directory per sample.
 
 ```sh
 work=$(mktemp -d)
 bun playground/native.ts > "$work/sample.json"
-bun playground/stage.ts "$work/plugins/lazers" "$work/sample.json"
-"$OPENCODE_DESKTOP" --plugin-dir "$work/plugins" --snap "$work/native.png" --tree "$work/tree.json" --at 3 --size 894x701 --theme dark --scale 1 --settle
+bun playground/stage.ts "$work/plugins/lazers" radar:inspect
+RUNE_DIRS_ROOT="$work/root" OPENCODE_CONFIG_DIR="$work/config" "$OPENCODE_DESKTOP" --plugin-dir "$work/plugins" --snap "$work/native.png" --tree "$work/tree.json" --at 3 --size 894x681 --theme dark --scale 1 --settle
 ```
 
-Compare the plugin-lazers-tasks rectangle from the native tree against the 420 × 600 inspector chapter. Test selection, search, chapter seeking and touch takeover in the embedded page. A user gesture pauses the clock until a chapter is chosen or 90 seconds pass without input. With reduced motion the idle view stays still.
+Compare the plugin-lazers panel rectangle in the native tree with the browser at the same dimensions. The native session identifier can wrap onto a second line.

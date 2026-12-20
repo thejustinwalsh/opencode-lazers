@@ -12,7 +12,7 @@ git apply "$site/playground/opencode.patch"
 bun "$site/playground/stage.ts" "$PWD/plugins/lazers"
 rustup target add wasm32-unknown-unknown
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$site/node_modules/.cache/rune-target}"
-export CARGO_PROFILE_RELEASE_QUICK_OPT_LEVEL=s CARGO_PROFILE_RELEASE_QUICK_STRIP=symbols
+export CARGO_PROFILE_RELEASE_QUICK_OPT_LEVEL=z CARGO_PROFILE_RELEASE_QUICK_LTO=thin CARGO_PROFILE_RELEASE_QUICK_STRIP=symbols
 cargo build --locked --profile release-quick -p opencode-web --lib --features playground \
   --target wasm32-unknown-unknown --message-format=json-render-diagnostics > "$work/build.jsonl"
 pack=$(bun -e 'for(const row of (await Bun.stdin.text()).trim().split("\n").map(JSON.parse))
@@ -23,7 +23,7 @@ mkdir -p "$out/plugins"
 wasm-bindgen --target web --out-name app --out-dir "$out" \
   "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release-quick/opencode_web.wasm"
 # Pages does not guarantee compression of large WASM. Stream the archive in the iframe.
-gzip -9n < "$out/app_bg.wasm" > "$out/tasks.bin"
+gzip -9n < "$out/app_bg.wasm" > "$out/runtime.bin"
 rm "$out/app_bg.wasm"
 cp "$pack/web-plugins/lazers.psbcpack" "$out/plugins/"
 cp -R apps/web/fonts LICENSE THIRD_PARTY_NOTICES.md "$out/"

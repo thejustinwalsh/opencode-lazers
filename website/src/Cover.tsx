@@ -419,7 +419,7 @@ const parts = [
   {
     id: "scheduler",
     name: "Scheduler",
-    text: "Runs the dependency queue, dispatches workers into isolated git worktrees, and gates acceptance on real checks.",
+    text: "Runs the dependency queue, dispatches workers in your chosen checkout mode, and gates acceptance on real checks.",
     mark: flag,
     rule: c.ruleC,
   },
@@ -440,7 +440,7 @@ const parts = [
 ] as const
 
 const LEDE =
-  "Stop babysitting one long chat thread. Describe what you want to ship in OpenCode: Architect maps your repo, asks the questions that actually change behavior, and breaks the job into scoped tasks with executable checks. The LAZERS runtime dispatches workers in isolated git worktrees, verifies every result before it counts, and hands proven diffs back to Architect to integrate."
+  "Stop babysitting one long chat thread. Describe what you want to ship in OpenCode: Architect maps your repo, asks the questions that actually change behavior, and breaks the job into scoped tasks with executable checks. LAZERS coordinates workers in a shared checkout or parallel worktrees, checks their changes, and tracks delivery through local integration or GitHub review."
 
 export function Cover() {
   const kit = useBeamKit("cover", 3, 16)

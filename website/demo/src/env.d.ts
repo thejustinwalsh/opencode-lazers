@@ -1,2 +1,2 @@
 declare module "*.css"
-declare const __RUNE_TASKS__: boolean
+declare const __RUNE__: boolean

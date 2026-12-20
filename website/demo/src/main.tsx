@@ -26,24 +26,15 @@ async function boot() {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches || settled
   if (params.get("theme") === "light") document.documentElement.dataset.theme = "light"
 
+  if (__RUNE__ && !params.has("solid")) {
+    const { rune } = await import("./rune")
+    return rune(params.has("shared") ? undefined : storyID, at, settled)
+  }
   const story = (await (await fetch(`./stories/${storyID}.json`)).json()) as Story<unknown>
   const post = (message: DemoMessageBody) =>
     parent !== window &&
     parent.postMessage({ demo: true, story: storyID, ...message }, location.origin)
 
-  if (__RUNE_TASKS__ && panelID === "tasks" && story.panel === "tasks" && !params.has("solid")) {
-    try {
-      const { rune } = await import("./rune")
-      await rune(story as Story<import("./panels/tasks-answers").TasksData>, at, reduced, post)
-      return
-    } catch (error) {
-      console.warn("Rune playground unavailable", error)
-      params.set("solid", "1")
-      location.hash = params.toString()
-      location.reload()
-      return
-    }
-  }
   const root = document.getElementById("root")!
   root.innerHTML = `<div class="oc-shell"><div class="oc-tabbar"><span>${story.title}</span></div><div class="oc-body"></div></div>`
   const body = root.querySelector<HTMLElement>(".oc-body")!

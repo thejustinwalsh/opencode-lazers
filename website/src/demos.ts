@@ -57,17 +57,16 @@ export const DEMOS = {
       {
         name: "inspect",
         caption:
-          "Select a worker to open its live activity lane, elapsed runtime, and recent tool calls.",
+          "Follow the active workers and their tool calls in Flow. Select a session to inspect activity.",
       },
       {
         name: "attention",
-        caption:
-          "When a worker hits an open question, Radar flags and holds it; Project scope reveals the full queue.",
+        caption: "Radar flags a worker waiting for an answer while the other worker continues.",
       },
       {
         name: "finish",
         caption:
-          "Verified tasks clear the active monitor, while Map renders the entire plan and worker tree.",
+          "Map groups workers by what they are doing. Watch one task run checks while another waits.",
       },
     ],
   },
@@ -81,7 +80,7 @@ export const DEMOS = {
       {
         name: "pick",
         caption:
-          "Switch Trajectory from the current session to the whole project and pick any task to inspect.",
+          "Open LZ-212 to trace both attempts from the first failed check through acceptance.",
       },
       {
         name: "live",
@@ -91,7 +90,7 @@ export const DEMOS = {
       {
         name: "inspect",
         caption:
-          "Click any check or tool mark for exact stdout/stderr, and zoom the timeline to separate rapid edits.",
+          "Select a mark to inspect a tool call or verification result. Zoom in to separate rapid edits.",
       },
       {
         name: "settle",
@@ -105,27 +104,27 @@ export const DEMOS = {
     panel: "models",
     size: { width: 440, height: 740 },
     summary:
-      "The Models panel: five models plotted by measured cost per accepted task using recorded OpenRouter catalog prices (2026-11-19), a live price refresh that re-prices historical usage, and role assignment routing.",
+      "The Agents panel: compare sample runs, see how updated prices affect historical costs, and explore role assignments.",
     steps: [
       {
         name: "compare",
         caption:
-          "Compare plots each model by real cost per accepted task—including retries—priced from your measured runs.",
+          "Compare shows estimated cost per accepted task, including retries, using sample runs.",
       },
       {
         name: "inspect",
         caption:
-          "Click any model point to inspect its average cost per accepted task and the individual task runs behind it.",
+          "Select a model point to see its measured usage and estimated cost per accepted task.",
       },
       {
         name: "refresh",
         caption:
-          "Refreshing prices re-evaluates recorded token usage against the latest catalog: DeepSeek V4 Pro's tokens stay fixed while its cost updates.",
+          "Refresh the price catalog to see how the cost of the same DeepSeek V4 Pro run changes.",
       },
       {
         name: "assign",
         caption:
-          "Assignments routes each role or persona to a provider and model—moving Implementor off Claude Opus 5.5 immediately shifts execution cost.",
+          "Assignments sets a provider and model for each role. Running workers keep their current model.",
       },
     ],
   },

@@ -31,6 +31,7 @@ export interface Step<D> {
   /** Shallow patch of the panel's data; the host answers later reads from the merged result. */
   data?: Partial<D>
   actions?: Action[]
+  rune?: object
 }
 
 export interface ChapterDef {

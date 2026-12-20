@@ -161,18 +161,17 @@ export default defineStory<RadarData>({
     {
       name: "inspect",
       caption:
-        "Select a worker to open its live activity lane, elapsed runtime, and recent tool calls.",
+        "Follow the active workers and their tool calls in Flow. Select a session to inspect activity.",
     },
     {
       name: "attention",
-      caption:
-        "When a worker hits an open question, Radar flags and holds it; Project scope reveals the full queue.",
+      caption: "Radar flags a worker waiting for an answer while the other worker continues.",
       setup: [row(203)],
     },
     {
       name: "finish",
       caption:
-        "Verified tasks clear the active monitor, while Map renders the entire plan and worker tree.",
+        "Map groups workers by what they are doing. Watch one task run checks while another waits.",
       setup: projectScope,
     },
   ],
