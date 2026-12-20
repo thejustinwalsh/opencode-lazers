@@ -4,10 +4,11 @@ LAZERS 0.4.0 targets OpenCode Desktop 2.6.4. One package supplies the LAZERS ser
 
 ## Check existing load paths
 
-Use this inventory before a fresh install. For an upgrade, first quit Desktop,
-stop its service, and back up LAZERS data; then inspect these paths while both
-are stopped. Roots vary by platform, so resolve them for each process rather
-than assuming Desktop and the service share the same environment:
+Use this inventory as a checklist of effective sources, not proof that no
+LAZERS registration exists. For an upgrade, first quit Desktop, stop its
+service, and back up LAZERS data; then inspect these paths while both are
+stopped. Roots vary by platform, so resolve them for each process rather than
+assuming Desktop and the service share the same environment:
 
 - **OpenCode service:** applicable global, system, and project
   `opencode.json`/`opencode.jsonc`; resolve its config root from the
@@ -28,17 +29,30 @@ than assuming Desktop and the service share the same environment:
   `--plugin-dir` override.
 
 Record each LAZERS source's scope and path, plus every registration `options`
-value, especially the exact absolute `dataDirectory`. Coordinate changes to
-system- or administrator-managed entries and folders with the administrator;
-do not remove or rewrite them unilaterally. For user-managed paths, remove only
-stale LAZERS copies or overrides (after backing up an upgrade); keep unrelated
-plugins. This offline inventory checks paths only, not which GUI source is
-loaded.
+value, especially the exact absolute `dataDirectory`. Before calling an
+installation fresh, get confirmation from the owner of every applicable
+managed or externally supplied OpenCode configuration. This includes macOS MDM
+preferences (`/Library/Managed Preferences/<user>/ai.opencode.managed.plist`
+or `/Library/Managed Preferences/ai.opencode.managed.plist`), Windows Group
+Policy or Intune (`HKLM\SOFTWARE\Policies\opencode`, `Config` value), and
+site/Console remote overrides (`remote_config.url` or a
+`.well-known/opencode` manifest) described in the [official config
+guide](https://opencode.ai/docs/config/). If an owner manages an existing
+LAZERS registration, have them replace it at the same scope with its options
+preserved; do not add a competing user-level registration. Coordinate changes
+to system- or administrator-managed entries and folders with their owner. For
+user-managed paths, remove only stale LAZERS copies or overrides (after
+backing up an upgrade); keep unrelated plugins.
 
 ## Fresh install
 
-Use this section only if the inventory found no existing LAZERS entry or copy.
-If it found one, use [Upgrade an existing installation](#upgrade-an-existing-installation).
+Use this section only if the inventory and all applicable configuration owners
+confirm there is no existing LAZERS entry or copy. If an owner manages one,
+route its replacement through them at the same scope and with its options
+preserved; do not add a competing user-level entry. If confirmation is
+unavailable, do not treat the install as fresh. Otherwise, if the inventory
+found a user-managed LAZERS entry or copy, use [Upgrade an existing
+installation](#upgrade-an-existing-installation).
 
 For an explicitly global installation, use the CLI:
 
