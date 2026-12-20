@@ -944,8 +944,8 @@ export function Checked() {
               change.
             </p>
             <p {...stylex.props(ck.note)}>
-              The v0.4.0 native extension does not bundle local voice inference. The browser demo
-              below is a separate, optional experiment.{" "}
+              The native extension does not bundle local voice inference. The browser demo below is
+              a separate, optional experiment.{" "}
               <a href="#local" {...stylex.props(ck.noteLink)}>
                 See how local inference works
               </a>
@@ -1038,8 +1038,8 @@ export function Local() {
                 <a href={links.typegpu} {...stylex.props(t.inkLink)}>
                   TypeGPU
                 </a>
-                . It is not part of the v0.4.0 native LAZERS extension and does not change your
-                OpenCode installation.
+                . It is not part of the native LAZERS extension and does not change your OpenCode
+                installation.
               </p>
               <p {...stylex.props(s.body)}>
                 <strong {...stylex.props(s.strong)}>System One decisions &amp; task review:</strong>{" "}
@@ -1098,7 +1098,7 @@ export function Local() {
             <dt {...stylex.props(lc.factKey)}>Browser controls</dt>
             <dd {...stylex.props(lc.factDef)}>
               This browser demo starts only after you interact with it. It does not add a voice
-              control to the v0.4.0 native Settings page.
+              control to the native Settings page.
             </dd>
           </div>
           <div {...stylex.props(lc.fact)}>
