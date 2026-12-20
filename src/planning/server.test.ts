@@ -6,7 +6,85 @@ import { join } from "node:path"
 import { setGlobalSetting } from "../projects/settings.ts"
 import { TaskRepository } from "../storage.ts"
 import { configuredDecisions } from "./decision/configured.ts"
-import { createPlanningDecisions } from "./server.ts"
+import { createPlanningDecisions, registerPlanningRpc } from "./server.ts"
+
+test("native Planning reads require an authorized live project session", async () => {
+  const { repository } = fixture()
+  const planningID = crypto.randomUUID()
+  let session: { id: string; projectID: string; agent?: string; time: { archived?: number } } = {
+    id: "ses_fresh",
+    projectID: "proj",
+    time: {},
+  }
+  const assertions: unknown[] = []
+  type Reads = {
+    nativeList(input: { sessionID: string; limit: number }): Effect.Effect<unknown>
+    nativeDetail(input: { sessionID: string; planningID: string }): Effect.Effect<unknown>
+  }
+  let reads!: Reads
+  const ctx = {
+    rpc: {
+      register: (_definition: unknown, handlers: Reads) =>
+        Effect.sync(() => {
+          reads = handlers
+          return { events: { emit: () => Effect.void } }
+        }),
+    },
+    session: {
+      get: ({ sessionID }: { sessionID: string }) =>
+        sessionID === session.id
+          ? Effect.succeed(session)
+          : Effect.fail({ _tag: "SessionNotFoundError" }),
+    },
+    permission: {
+      assert: (input: unknown) =>
+        Effect.sync(() => assertions.push(input)).pipe(
+          Effect.andThen(Effect.fail(new Error("native read denied"))),
+        ),
+    },
+  }
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* registerPlanningRpc(ctx as never, repository, "proj")
+        const readBoth = (sessionID: string) => [
+          () => reads.nativeList({ sessionID, limit: 25 }),
+          () => reads.nativeDetail({ sessionID, planningID }),
+        ]
+        const rejects = (sessionID: string, message: string) =>
+          Effect.promise(async () => {
+            for (const read of readBoth(sessionID))
+              await expect(Effect.runPromise(read())).rejects.toThrow(message)
+          })
+        const unavailable = "live session in this OpenCode project"
+        yield* rejects("ses_missing", unavailable)
+        for (const invalid of [
+          { id: "ses_foreign", projectID: "elsewhere", time: {} },
+          { id: "ses_archived", projectID: "proj", time: { archived: 1 } },
+        ]) {
+          session = invalid
+          yield* rejects(session.id, unavailable)
+        }
+        session = { id: "ses_fresh", projectID: "proj", time: {} }
+        expect(yield* reads.nativeList({ sessionID: session.id, limit: 25 })).toMatchObject({
+          items: [],
+        })
+        expect(yield* reads.nativeDetail({ sessionID: session.id, planningID })).toBeNull()
+        expect(assertions).toEqual([])
+        session = { ...session, agent: "architect" }
+        yield* rejects(session.id, "native read denied")
+        expect(assertions).toEqual(
+          Array(2).fill({
+            sessionID: "ses_fresh",
+            agent: "architect",
+            action: "read",
+            resources: [repository.projectDirectory],
+          }),
+        )
+      }),
+    ),
+  )
+})
 
 const cleanup: (() => void)[] = []
 afterEach(() => {

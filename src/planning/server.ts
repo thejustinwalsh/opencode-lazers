@@ -1,10 +1,12 @@
 import type { HostMessageClient } from "../core/host-messages.ts"
+import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Effect } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { timedHooks, timedRpc } from "../diagnostics/stall-probe.ts"
 import { globalSettings } from "../projects/settings.ts"
+import { readSession } from "../projects/read-access.ts"
 import type { TaskRepository } from "../storage.ts"
 import { externalDecider } from "./decision/deciders.ts"
 import type { ConfiguredDecisions } from "./decision/configured.ts"
@@ -97,38 +99,67 @@ export function registerPlanningDecisionHooks(
  * plans through the `planning.list` and `planning.detail` streams.
  */
 export function registerPlanningRpc(
-  ctx: Pick<Plugin.Context, "rpc">,
+  ctx: Pick<Plugin.Context, "rpc" | "session" | "permission">,
   repository: TaskRepository,
   projectID: string,
 ) {
   const store = new PlanningStore(repository)
+  const authorizeRead = (sessionID: string) =>
+    Effect.promise(() => readSession(ctx, sessionID)).pipe(
+      Effect.flatMap((session) => {
+        if (
+          !session ||
+          session.id !== sessionID ||
+          session.projectID !== projectID ||
+          session.time.archived !== undefined
+        )
+          return Effect.die(
+            new Error("Planning reads require a live session in this OpenCode project"),
+          )
+        // A fresh Desktop tab can inspect its plans before selecting an agent.
+        if (!session.agent) return Effect.void
+        return ctx.permission
+          .assert({
+            sessionID: Session.ID.make(session.id),
+            agent: Agent.ID.make(session.agent),
+            action: "read",
+            resources: [repository.projectDirectory],
+          })
+          .pipe(Effect.orDie)
+      }),
+    )
   return Effect.gen(function* () {
     const rpc = yield* timedRpc(ctx.rpc).register(PlanningRpc, {
       nativeList: (input) =>
-        Effect.sync(() => {
-          const page = store.planningPage(projectID, input.sessionID, input.after, input.limit)
-          return {
-            projectDirectory: repository.projectDirectory,
-            items: page.items.map((row) => ({
-              id: row.id,
-              title: row.title,
-              state: row.state,
-              revision: row.revision,
-              createdAt: row.createdAt,
-              updatedAt: row.updatedAt,
-            })),
-            next: page.next,
-          }
-        }),
+        authorizeRead(input.sessionID).pipe(
+          Effect.map(() => {
+            const page = store.planningPage(projectID, input.sessionID, input.after, input.limit)
+            return {
+              projectDirectory: repository.projectDirectory,
+              items: page.items.map((row) => ({
+                id: row.id,
+                title: row.title,
+                state: row.state,
+                revision: row.revision,
+                createdAt: row.createdAt,
+                updatedAt: row.updatedAt,
+              })),
+              next: page.next,
+            }
+          }),
+        ),
       nativeDetail: (input) =>
-        Effect.sync(() => {
-          const row = store.planning(input.planningID)
-          if (!row || row.projectKey !== projectID || row.sessionId !== input.sessionID) return null
-          const view = planningView(store, projectID, input.planningID)
-          return JSON.parse(
-            JSON.stringify(view ? { ...view, sections: planningViewModel(view) } : null),
-          )
-        }),
+        authorizeRead(input.sessionID).pipe(
+          Effect.map(() => {
+            const row = store.planning(input.planningID)
+            if (!row || row.projectKey !== projectID || row.sessionId !== input.sessionID)
+              return null
+            const view = planningView(store, projectID, input.planningID)
+            return JSON.parse(
+              JSON.stringify(view ? { ...view, sections: planningViewModel(view) } : null),
+            )
+          }),
+        ),
       resolve: (input) =>
         Effect.sync(() => {
           const row = store.planning(input.planningID)
