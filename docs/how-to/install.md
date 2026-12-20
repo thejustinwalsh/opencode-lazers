@@ -12,10 +12,12 @@ than assuming Desktop and the service share the same environment:
 - **OpenCode service:** applicable global, system, and project
   `opencode.json`/`opencode.jsonc`; resolve its config root from the
   config-only `OPENCODE_CONFIG_DIR` override or `$XDG_CONFIG_HOME/opencode`
-  (default `~/.config/opencode`). Inspect that config root's `plugin/` and `plugins/`
-  directories, plus `.opencode/plugin/` and `.opencode/plugins/` from the
-  project root through applicable ancestors to the working directory, and any
-  enabled personal project overlay. Its separate data root is
+  (default `~/.config/opencode`). Inspect both `plugin/` and `plugins/` under
+  that root and the applicable system configuration root (by default,
+  `/Library/Application Support/opencode` on macOS, `/etc/opencode` on Linux,
+  or `C:\ProgramData\opencode` on Windows). Also inspect `.opencode/plugin/`
+  and `.opencode/plugins/` at the working directory and every ancestor up to
+  filesystem root, plus any enabled personal project overlay. Its separate data root is
   `$XDG_DATA_HOME/opencode` (default `~/.local/share/opencode`); do not
   substitute that for the Desktop GUI's plugin roots.
 - **Desktop GUI:** inspect `plugins/` under the Desktop data root; sibling
@@ -26,9 +28,12 @@ than assuming Desktop and the service share the same environment:
   `--plugin-dir` override.
 
 Record each LAZERS source's scope and path, plus every registration `options`
-value, especially the exact absolute `dataDirectory`. Remove only stale LAZERS
-copies or overrides (after backing up an upgrade); keep unrelated plugins.
-This offline inventory checks paths only, not which GUI source is loaded.
+value, especially the exact absolute `dataDirectory`. Coordinate changes to
+system- or administrator-managed entries and folders with the administrator;
+do not remove or rewrite them unilaterally. For user-managed paths, remove only
+stale LAZERS copies or overrides (after backing up an upgrade); keep unrelated
+plugins. This offline inventory checks paths only, not which GUI source is
+loaded.
 
 ## Fresh install
 
