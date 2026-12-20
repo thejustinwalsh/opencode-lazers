@@ -6,15 +6,24 @@ LAZERS 0.4.0 targets OpenCode Desktop 2.6.4. One package supplies the LAZERS ser
 
 Use this inventory before a fresh install. For an upgrade, first quit Desktop,
 stop its service, and back up LAZERS data; then inspect these paths while both
-are stopped. Roots vary by platform and XDG configuration, so use the roots
-configured by the current OpenCode and Desktop installations:
+are stopped. Roots vary by platform, so resolve them for each process rather
+than assuming Desktop and the service share the same environment:
 
 - **OpenCode service:** applicable global, system, and project
-  `opencode.json`/`opencode.jsonc`; auto-discovered `plugin/` and `plugins/`
-  directories in OpenCode config/data roots; and project `.opencode/plugins/`.
-- **Desktop GUI:** `plugins/` under the Desktop data root; the sibling shared
-  `rune-opencode/plugins/`; `plugins-override/` under the Desktop config root;
-  `plugins/` under the OpenCode config root; and any `--plugin-dir` overrides.
+  `opencode.json`/`opencode.jsonc`; resolve its config root from the
+  config-only `OPENCODE_CONFIG_DIR` override or `$XDG_CONFIG_HOME/opencode`
+  (default `~/.config/opencode`). Inspect that config root's `plugin/` and `plugins/`
+  directories, plus `.opencode/plugin/` and `.opencode/plugins/` from the
+  project root through applicable ancestors to the working directory, and any
+  enabled personal project overlay. Its separate data root is
+  `$XDG_DATA_HOME/opencode` (default `~/.local/share/opencode`); do not
+  substitute that for the Desktop GUI's plugin roots.
+- **Desktop GUI:** inspect `plugins/` under the Desktop data root; sibling
+  shared `rune-opencode/plugins/`; `plugins-override/` under the Desktop config
+  root; and the Desktop process's `OPENCODE_CONFIG_DIR/plugins/`. If that
+  variable is unset, also inspect literal `~/.config/opencode/plugins/`, even
+  when the service uses a custom `XDG_CONFIG_HOME`. Include every
+  `--plugin-dir` override.
 
 Record each LAZERS source's scope and path, plus every registration `options`
 value, especially the exact absolute `dataDirectory`. Remove only stale LAZERS
@@ -39,12 +48,8 @@ Keep unrelated plugin entries and one effective LAZERS service registration
 per project; do not add a project entry when a global LAZERS registration
 already serves that project.
 
-After the install, start Desktop and its service. From the intended project
-directory, run `opencode plugin list` to verify the active service plugin and
-its package source for that project's effective config, not global config in
-isolation. In Desktop's plugin inspector, check the `Path`/package source where
-available; approve a trust prompt only when it names the intended package.
-Then open **Tasks**.
+After installation, follow the shared
+[post-start verification](#verify-a-running-install).
 
 ## Upgrade an existing installation
 
@@ -96,17 +101,28 @@ stopped.
    duplicate LAZERS entries for the effective location; do not add a second
    registration alongside an intentional one.
 
-5. Start Desktop and its service once. From the intended project directory,
-   run `opencode plugin list` to verify the active service plugin and package
-   source for the effective project config, not global config in isolation. In
-   Desktop's plugin inspector, check the `Path`/package source where available
-   before approving any trust prompt; approve only the intended package. Then
-   open **Tasks**.
+5. Follow the shared [post-start verification](#verify-a-running-install);
+   start Desktop and its service only once.
 6. Confirm existing task history in Tasks and Trajectory, including prior
    attempts and checks. Also confirm Changes comparisons/discussions, audits,
    settings/routes and integration history. Required schema changes run
    automatically before features activate; no database reset or manual schema
    command is needed.
+
+## Verify a running install
+
+For either install path, start Desktop on its local service and open the
+intended project. If a trust prompt appears, inspect its **Source** or path
+before approving; do not require opening the inspector while the prompt blocks
+it. Without a prompt, check the Desktop plugin inspector's **Path**. Do not
+proceed if the GUI origin is missing or unexpected.
+
+Then check the authenticated local service's `GET /api/plugin` response using
+OpenCode 2.6.4's optional `location` query object with the intended project's
+`directory`. The LAZERS entry must have `state.status: "active"` and identify
+the expected package and version. Do not treat a configured entry or the CLI
+plugin list as proof of activation. Open **Tasks** only after both service and
+GUI origins are verified.
 
 If startup fails, keep the database and the reported module/reason. Required
 schema/data/version changes roll back together. Deploy a compatible fixed build
