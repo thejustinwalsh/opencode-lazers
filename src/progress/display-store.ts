@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite"
+import { LIVE_HISTORY_ACTIVITY_SQL } from "../streams/sources/live-history-ref.ts"
 import { DISPLAY_VERSION, progressDisplay, type DisplayRow } from "./display.ts"
 
 export function installProgressDisplaySchema(db: Database) {
@@ -24,6 +25,8 @@ export function installProgressDisplaySchema(db: Database) {
     );
     CREATE INDEX IF NOT EXISTS runner_progress_display_attempt
       ON runner_progress_display(project_directory,attempt_id,session_id,seq,at,tool,project_id);
+    CREATE INDEX IF NOT EXISTS runner_progress_display_activity
+      ON runner_progress_display(project_directory,attempt_id,session_id,(${LIVE_HISTORY_ACTIVITY_SQL}) DESC,seq DESC);
     CREATE TRIGGER IF NOT EXISTS runner_progress_display_deleted
     AFTER DELETE ON runner_progress BEGIN
       DELETE FROM runner_progress_display WHERE seq=OLD.seq;

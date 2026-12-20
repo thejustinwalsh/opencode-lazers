@@ -259,18 +259,27 @@ type StreamInput = {
 }
 
 /** A scripted Rune host for the native stream readers: frames by source, and a manual clock. */
-function scriptedHost(rowsFor: (input: StreamInput) => Record<string, unknown>[]) {
+function scriptedHost(
+  rowsFor: (input: StreamInput) => Record<string, unknown>[],
+  afterFor: (input: StreamInput) => number = () => 0,
+) {
   const calls: { method: string; input: StreamInput }[] = []
   const timers: { seconds: number; run: () => unknown }[] = []
   const alive = new Set<string>()
   const lapsed = new Set<string>()
   let changed: ((event: object) => void) | undefined
   const nativeColumns: Record<string, Columns> = require("../desktop/rune/radar-sources.js").columns
-  const frame = (source: string, rows: Record<string, unknown>[]) => {
-    const columns = nativeColumns[source]!
+  const frame = (input: StreamInput, rows: Record<string, unknown>[]) => {
+    const columns = nativeColumns[input.source]!
     const cells = rows.map((row) => Object.keys(columns).map((name) => row[name] ?? null))
     const buffer = new ArrayBuffer(frameSize(columns, cells))
-    writeFrame(buffer, 0, columns, { revision: 1, count: rows.length, before: 0, after: 0 }, cells)
+    writeFrame(
+      buffer,
+      0,
+      columns,
+      { revision: 1, count: rows.length, before: 0, after: afterFor(input) },
+      cells,
+    )
     return Buffer.from(buffer).toString("base64")
   }
   const sources = new Map<string, StreamInput>()
@@ -294,7 +303,7 @@ function scriptedHost(rowsFor: (input: StreamInput) => Record<string, unknown>[]
           const opened = sources.get(input.stream)!
           return {
             ok: true,
-            json: { output: { seq: ++seq, data: frame(opened.source, rowsFor(opened)) } },
+            json: { output: { seq: ++seq, data: frame(opened, rowsFor(opened)) } },
           }
         },
       },
@@ -381,14 +390,34 @@ test("native Radar reads the Monitor's windows for every listed session", async 
     title: id,
   })
   let assignments = [attempt("a", "ses-a"), attempt("out", "ses-out")]
-  const host = scriptedHost((input) => {
-    if (input.source === "radar.sessions")
-      return input.filter.exactSession
-        ? [session(9, String(input.filter.sessionID), "worker")]
-        : [session(1, "ses-arch", "architect"), session(2, "ses-a", "worker")]
-    if (input.source === "radar.assignments") return assignments
-    return []
-  })
+  let burst = false
+  const burstRead = (input: StreamInput) =>
+    burst && input.source === "radar.steps" && input.filter.sessionID === "ses-a"
+  const host = scriptedHost(
+    (input) => {
+      if (input.source === "radar.sessions")
+        return input.filter.exactSession
+          ? [session(9, String(input.filter.sessionID), "worker")]
+          : [session(1, "ses-arch", "architect"), session(2, "ses-a", "worker")]
+      if (input.source === "radar.assignments") return assignments
+      if (burstRead(input))
+        return [
+          {
+            id: 1,
+            project_directory: "/fixture",
+            session_id: "ses-a",
+            message_id: "burst-step",
+            ordinal: 1,
+            provider_id: "openai",
+            model_id: "fixture",
+            created_at: now,
+            activity_at: now,
+          },
+        ]
+      return []
+    },
+    (input) => (burstRead(input) && input.window === 18 ? 1 : 0),
+  )
   const runtime = globalThis as typeof globalThis & { task?: unknown }
   const original = runtime.task
   runtime.task = host.task
@@ -518,6 +547,7 @@ test("native Radar reads the Monitor's windows for every listed session", async 
 
     // Global Radar must send the qualified owner/session tuples expected by radar.transcripts.
     // Bare directory strings cause the live operator activity stream to fail validation.
+    burst = true
     monitor.open({ ...target, id: "" }, "all", { kind: "all" })
     await host.settle()
     expect(host.opens("radar.transcripts").at(-1)!.input.filter).toEqual({
@@ -526,6 +556,16 @@ test("native Radar reads the Monitor's windows for every listed session", async 
         ["/fixture", "ses-a"],
         ["/fixture", "ses-arch"],
       ],
+    })
+    expect(
+      host
+        .opens("radar.steps")
+        .filter((call) => call.method === "openOperator" && call.input.filter.sessionID === "ses-a")
+        .map((call) => call.input.window),
+    ).toEqual([18, 36])
+    expect(host.opens("radar.history").at(-1)!.input).toMatchObject({
+      filter: { sessionID: "ses-a", ownerDirectory: "/fixture", attemptID: "a", toolsOnly: true },
+      order: "activity",
     })
     monitor.close()
     streams.dispose()

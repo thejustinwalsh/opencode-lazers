@@ -37,6 +37,9 @@ export type RadarTranscriptsFilter = {
   owners?: readonly (readonly [directory: string, sessionID: string])[]
 }
 
+export const RADAR_STEP_ACTIVITY_SQL =
+  "max(coalesce(created_at,0),coalesce(streamed_at,0),coalesce(completed_at,0))"
+
 export const radarStepColumns = {
   id: "int",
   project_directory: "text",
@@ -60,6 +63,7 @@ export const radarStepColumns = {
    * its own outcome: Flow draws no retry (the old progress phases carried none either).
    */
   error_type: "text",
+  activity_at: "int",
 } as const satisfies Columns
 
 export const radarTranscriptColumns = {

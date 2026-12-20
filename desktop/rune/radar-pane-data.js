@@ -36,7 +36,7 @@ function createRadarPaneData(streams, models, options) {
   /** @param {any} source @param {string} name @param {any} filter @param {number} window */
   const request = (source, name, filter, window) => ({
     scope: source.target,
-    source: name,
+    source: source.operatorTarget && name === "observability.liveHistory" ? "radar.history" : name,
     // Dashboard Radar uses an operator stream and is intentionally sessionless. The operator
     // target is sent on open; repeating the routed session scope here would hide other projects.
     filter: {
@@ -53,7 +53,7 @@ function createRadarPaneData(streams, models, options) {
   /**
    * The selected worker's attempt. `undefined` clears it.
    * @param {any} source the Monitor's open scope
-   * @param {{key: string, sessionID: string, attemptID: string} | undefined} target
+   * @param {{key: string, sessionID: string, attemptID: string, ownerDirectory?: string} | undefined} target
    */
   function setWorker(source, target) {
     const key =
@@ -63,11 +63,23 @@ function createRadarPaneData(streams, models, options) {
       for (const lease of [worker.attempt, worker.ticks, worker.newest]) streams.close(lease)
     worker = undefined
     if (!source || !target) return
-    const history = { attemptID: target.attemptID, sessionID: target.sessionID }
+    const history = {
+      attemptID: target.attemptID,
+      sessionID: target.sessionID,
+      ...(target.ownerDirectory ? { ownerDirectory: target.ownerDirectory } : {}),
+    }
     worker = {
       key,
       sessionKey: target.key,
-      attempt: request(source, "radar.attempt", { sessionID: target.sessionID }, 1),
+      attempt: request(
+        source,
+        "radar.attempt",
+        {
+          sessionID: target.sessionID,
+          ...(target.ownerDirectory ? { ownerDirectory: target.ownerDirectory } : {}),
+        },
+        1,
+      ),
       ticks: request(
         source,
         "observability.liveHistory",
@@ -148,7 +160,7 @@ function createRadarPaneData(streams, models, options) {
   /**
    * The attempt's calls older than the live read's earliest. `undefined` clears it.
    * @param {any} source
-   * @param {{attemptID: string, sessionID: string, beforeAt?: number} | undefined} target
+   * @param {{attemptID: string, sessionID: string, beforeAt?: number, ownerDirectory?: string} | undefined} target
    */
   function setOlder(source, target) {
     const key = source && target ? JSON.stringify([source.key, target]) : ""
@@ -165,6 +177,7 @@ function createRadarPaneData(streams, models, options) {
         {
           attemptID: target.attemptID,
           sessionID: target.sessionID,
+          ...(target.ownerDirectory ? { ownerDirectory: target.ownerDirectory } : {}),
           toolsOnly: true,
           ...(target.beforeAt !== undefined && Number.isFinite(target.beforeAt)
             ? { beforeAt: target.beforeAt }

@@ -397,7 +397,12 @@ function createRadar(ctx, options = {}) {
       paneData.setWorker(
         source,
         s.paneSession && attemptID
-          ? { key: s.paneSession.sessionID, sessionID: native, attemptID }
+          ? {
+              key: s.paneSession.sessionID,
+              sessionID: native,
+              attemptID,
+              ...(source?.operatorTarget ? { ownerDirectory: s.paneSession.projectDirectory } : {}),
+            }
           : undefined,
       )
       paneData.setGroup(source, s.paneNode ? inspector.groupOf(s.paneNode) : undefined)
@@ -410,6 +415,7 @@ function createRadar(ctx, options = {}) {
           ? {
               attemptID,
               sessionID: native,
+              ...(source?.operatorTarget ? { ownerDirectory: s.paneSession.projectDirectory } : {}),
               ...(Number.isFinite(oldest) ? { beforeAt: oldest } : {}),
             }
           : undefined,
@@ -1133,7 +1139,7 @@ function createRadar(ctx, options = {}) {
       )
     }
     if (s.mode === "flow") {
-      const quiet = m.quietSentences(d.live)
+      const quiet = m.quietSentences(d.live, now)
       if (!d.flowModel || d.flowModel.quiet)
         return monitor.idle({
           key: "radar-flow-idle",
@@ -1277,7 +1283,7 @@ function createRadar(ctx, options = {}) {
       if (!shown)
         return {
           disabled: true,
-          empty: d.live ? m.quietSentences(d.live).heading : "Reading activity",
+          empty: d.live ? m.quietSentences(d.live, now).heading : "Reading activity",
           header: null,
           actions: [],
           body: () => [kit.note("radar-flow-quiet", "No recent activity in this view.")],

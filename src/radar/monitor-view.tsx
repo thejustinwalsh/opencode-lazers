@@ -824,7 +824,7 @@ export function RadarMonitorView(props: Props) {
   })
   const flowQuiet = createMemo(() => {
     const data = live()
-    return data ? quietSentences(data) : undefined
+    return data ? quietSentences(data, now()) : undefined
   })
   const paneEmpty = () =>
     props.view === "flow" ? (flowQuiet()?.heading ?? "Reading activity") : "No session selected"

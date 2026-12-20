@@ -75,6 +75,17 @@ function createRadarMonitorData(streams, models, options) {
       before: () => info?.before ?? 0,
       after: () => info?.after ?? 0,
       error: () => info?.error,
+      ...(lease?.order === "activity"
+        ? {
+            oldestActivityAt: () => {
+              const at =
+                info?.rows.at(-1)?.[
+                  lease.source === "radar.nativeCalls" ? "last_observed_at" : "activity_at"
+                ]
+              return typeof at === "number" ? at : null
+            },
+          }
+        : {}),
     }
   }
   /** @param {any} lease @returns {any[]} */
@@ -176,6 +187,22 @@ function createRadarMonitorData(streams, models, options) {
       const id = JSON.stringify([ref.key, ref.sessionID, attemptID])
       const kept = perSession.get(id)
       if (kept) {
+        for (const name of /** @type {const} */ (["native", "steps", "calls"])) {
+          const lease = kept[name]
+          const info = lease && streams.info(lease)
+          if (!info?.loaded) continue
+          const at = info.rows.at(-1)?.[name === "native" ? "last_observed_at" : "activity_at"]
+          const window = m.nextActivityWindow(
+            lease.window,
+            info.after,
+            typeof at === "number" ? at : null,
+            Date.now(),
+          )
+          if (window === lease.window) continue
+          streams.close(lease)
+          kept[name] = { ...lease, window }
+          open(kept[name])
+        }
         next.set(id, kept)
         continue
       }
@@ -187,16 +214,16 @@ function createRadarMonitorData(streams, models, options) {
       /** @type {{sessionID: string, native: any, steps: any, calls?: any}} */
       const entry = {
         sessionID: ref.key,
-        native: request("radar.nativeCalls", one, windows.calls, "recent"),
+        native: request("radar.nativeCalls", one, windows.calls, "activity"),
         // Every shown session's model steps are stored (Architect and unmanaged ones too).
-        steps: request("radar.steps", one, windows.steps, "recent"),
+        steps: request("radar.steps", one, windows.steps, "activity"),
       }
       if (attemptID)
         entry.calls = request(
-          "observability.liveHistory",
+          source.operatorTarget ? "radar.history" : "observability.liveHistory",
           { ...one, attemptID, toolsOnly: true },
           windows.calls,
-          "recent",
+          "activity",
         )
       next.set(id, entry)
       open(entry.native)
@@ -305,7 +332,9 @@ function createRadarMonitorData(streams, models, options) {
     const workload = rowsOf(base.workload)[0]
     const now = Date.now()
     live = m.assembleLive({
-      scope: { kind: source.kind, sessionID: source.target.id },
+      scope: source.operatorTarget
+        ? { kind: source.kind }
+        : { kind: source.kind, sessionID: source.target.id },
       projectDirectory:
         sessions.find((/** @type {any} */ row) => row.project_directory)?.project_directory ??
         source.target.directory,

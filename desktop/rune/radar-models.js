@@ -89,6 +89,7 @@ __export(exports_entry, {
   modelWhen: () => modelWhen,
   monitorActivity: () => monitorActivity,
   monitorSegments: () => monitorSegments,
+  nextActivityWindow: () => nextActivityWindow,
   nothingRunning: () => nothingRunning,
   panelStatus: () => panelStatus,
   pulsesOn: () => pulsesOn,
@@ -120,6 +121,14 @@ __export(exports_entry, {
 })
 module.exports = __toCommonJS(exports_entry)
 
+// src/radar/flow-window.ts
+var FLOW_WINDOW_MS = 120000
+function nextActivityWindow(window, after, oldest, now) {
+  const maximum = 144
+  if (after === 0 || oldest === null || oldest < now - FLOW_WINDOW_MS || window >= maximum)
+    return window
+  return Math.min(maximum, window * 2)
+}
 // src/progress/tool-detail.ts
 var escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 var trimSlash = (value) => value.replace(/\/+$/, "")
@@ -200,12 +209,15 @@ function activityCoverage(rows) {
       unavailableTranscripts === 0 &&
       pendingStreams === 0 &&
       truncatedStreams === 0 &&
+      (rows.recentTruncatedAt === undefined ||
+        rows.recentTruncatedAt < rows.now - FLOW_WINDOW_MS) &&
       !failedReads,
     missingSessions,
     unreadTranscripts,
     unavailableTranscripts,
     pendingStreams,
     truncatedStreams,
+    ...(rows.recentTruncatedAt !== undefined ? { recentTruncatedAt: rows.recentTruncatedAt } : {}),
     failedReads,
   }
 }
@@ -267,7 +279,9 @@ function addRoute(routes, route) {
 }
 function stepFlow(sessionID, steps, routes, flow) {
   let observedRouteID = null
-  for (const step of steps.toReversed()) {
+  for (const step of steps
+    .toReversed()
+    .sort((left, right) => Number(left.ordinal ?? 0) - Number(right.ordinal ?? 0))) {
     const messageID = str(step.message_id)
     const provider = str(step.provider_id)
     const model = str(step.model_id)
@@ -1257,11 +1271,25 @@ function monitorActivity(transcripts, sessionIDs, streams, qualify = false) {
     ),
   )
   const open = streams.filter((stream) => stream !== undefined)
+  let truncatedStreams = 0
+  let recentTruncatedAt
+  for (const stream of open) {
+    if (stream.before() !== 0) {
+      truncatedStreams++
+      continue
+    }
+    if (stream.after() === 0) continue
+    const boundary = stream.oldestActivityAt?.()
+    if (typeof boundary === "number" && Number.isFinite(boundary)) {
+      recentTruncatedAt = Math.max(recentTruncatedAt ?? -Infinity, boundary)
+    } else truncatedStreams++
+  }
   return {
     phasesLoading,
     phasesUnavailable,
     pendingStreams: open.filter((stream) => !stream.loaded()).length,
-    truncatedStreams: open.filter((stream) => stream.before() !== 0 || stream.after() !== 0).length,
+    truncatedStreams,
+    ...(recentTruncatedAt !== undefined ? { recentTruncatedAt } : {}),
     activityReadFailed: open.some((stream) => stream.error() !== undefined),
   }
 }
@@ -1584,11 +1612,14 @@ function pendingActivity(live) {
       )
     : undefined
 }
-function truncatedActivity(live) {
-  return (live.activityCoverage?.truncatedStreams ?? 0) > 0
+function truncatedActivity(live, now) {
+  const coverage = live.activityCoverage
+  return (coverage?.truncatedStreams ?? 0) > 0 ||
+    (coverage?.recentTruncatedAt !== undefined &&
+      coverage.recentTruncatedAt >= now - FLOW_WINDOW_MS)
     ? quiet(
         "Activity window is partial",
-        "Some stored session activity is outside the current window; Flow cannot confirm inactivity.",
+        "Some recent session activity is outside the displayed range; Flow cannot confirm inactivity.",
       )
     : undefined
 }
@@ -1605,8 +1636,11 @@ function activeWork(live) {
       )
     : undefined
 }
-function incompleteCoverage(live) {
-  return live.activityCoverage && !live.activityCoverage.complete
+function incompleteCoverage(live, now) {
+  const coverage = live.activityCoverage
+  return coverage &&
+    !coverage.complete &&
+    !(coverage.recentTruncatedAt !== undefined && coverage.recentTruncatedAt < now - FLOW_WINDOW_MS)
     ? quiet(
         "Session activity is syncing",
         "Recent work may be missing while the stored session view catches up.",
@@ -1628,21 +1662,20 @@ function idleState(live) {
     state: parts.length ? `${parts.join(" · ")}.` : "",
   }
 }
-function quietSentences(live) {
+function quietSentences(live, now = live.observedAt) {
   const states = [
     missingSessions(live),
     unavailableActivity(live),
     unreadSteps(live),
     pendingActivity(live),
-    truncatedActivity(live),
+    truncatedActivity(live, now),
     activeWork(live),
-    incompleteCoverage(live),
+    incompleteCoverage(live, now),
   ]
   return states.find((state) => state !== undefined) ?? idleState(live)
 }
 
 // src/radar/flow-model.ts
-var FLOW_WINDOW_MS = 120000
 var FEED_CAP = 150
 var DEST_GROUPS = [
   { kind: "model", label: "MODELS" },

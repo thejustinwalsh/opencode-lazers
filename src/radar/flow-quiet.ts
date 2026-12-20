@@ -1,3 +1,4 @@
+import { FLOW_WINDOW_MS } from "./flow-window.ts"
 import type { RadarLive } from "./live-view.ts"
 import { scopedWorkload } from "./monitor-model.ts"
 
@@ -44,11 +45,14 @@ function pendingActivity(live: Live) {
     : undefined
 }
 
-function truncatedActivity(live: Live) {
-  return (live.activityCoverage?.truncatedStreams ?? 0) > 0
+function truncatedActivity(live: Live, now: number) {
+  const coverage = live.activityCoverage
+  return (coverage?.truncatedStreams ?? 0) > 0 ||
+    (coverage?.recentTruncatedAt !== undefined &&
+      coverage.recentTruncatedAt >= now - FLOW_WINDOW_MS)
     ? quiet(
         "Activity window is partial",
-        "Some stored session activity is outside the current window; Flow cannot confirm inactivity.",
+        "Some recent session activity is outside the displayed range; Flow cannot confirm inactivity.",
       )
     : undefined
 }
@@ -67,8 +71,11 @@ function activeWork(live: Live) {
     : undefined
 }
 
-function incompleteCoverage(live: Live) {
-  return live.activityCoverage && !live.activityCoverage.complete
+function incompleteCoverage(live: Live, now: number) {
+  const coverage = live.activityCoverage
+  return coverage &&
+    !coverage.complete &&
+    !(coverage.recentTruncatedAt !== undefined && coverage.recentTruncatedAt < now - FLOW_WINDOW_MS)
     ? quiet(
         "Session activity is syncing",
         "Recent work may be missing while the stored session view catches up.",
@@ -93,15 +100,15 @@ function idleState(live: Live) {
 }
 
 /** Empty Flow is definitive only when stored session, transcript and activity windows are complete. */
-export function quietSentences(live: Live) {
+export function quietSentences(live: Live, now = live.observedAt) {
   const states = [
     missingSessions(live),
     unavailableActivity(live),
     unreadSteps(live),
     pendingActivity(live),
-    truncatedActivity(live),
+    truncatedActivity(live, now),
     activeWork(live),
-    incompleteCoverage(live),
+    incompleteCoverage(live, now),
   ]
   return states.find((state) => state !== undefined) ?? idleState(live)
 }

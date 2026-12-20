@@ -129,6 +129,8 @@ export type RadarLive = {
     unavailableTranscripts: number
     pendingStreams: number
     truncatedStreams: number
+    /** Upper time bound of omitted rows from activity-ordered streams. */
+    recentTruncatedAt?: number
     failedReads: boolean
   }
   sessions: LiveSession[]
@@ -164,6 +166,7 @@ export type LiveRows = {
   pendingStreams?: number
   /** Stored activity streams whose bounded window has older or newer rows outside the frame. */
   truncatedStreams?: number
+  recentTruncatedAt?: number
   /** A stored session, call, step or transcript stream failed to refresh. */
   activityReadFailed?: boolean
 }
@@ -241,7 +244,10 @@ function stepFlow(
   flow: LiveFlow[],
 ) {
   let observedRouteID: string | null = null
-  for (const step of steps.toReversed()) {
+  // The activity reader is ordered by the latest phase, while the observed route is the latest request.
+  for (const step of steps
+    .toReversed()
+    .sort((left, right) => Number(left.ordinal ?? 0) - Number(right.ordinal ?? 0))) {
     const messageID = str(step.message_id)
     const provider = str(step.provider_id)
     const model = str(step.model_id)

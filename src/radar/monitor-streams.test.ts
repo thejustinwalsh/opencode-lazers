@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { monitorActivity } from "./monitor-activity.ts"
+import { nextActivityWindow } from "./flow-window.ts"
 
-test("an exact older history count makes activity coverage partial", () => {
+test("an unqualified history count is partial; activity-ordered rows bound omitted time", () => {
   const transcript = {
     items: () => [],
     loaded: () => true,
@@ -11,6 +12,25 @@ test("an exact older history count makes activity coverage partial", () => {
   }
   const history = { ...transcript, after: () => 3 }
   expect(monitorActivity(transcript, [], [transcript, history]).truncatedStreams).toBe(1)
+  const covered = monitorActivity(
+    transcript,
+    [],
+    [transcript, { ...history, oldestActivityAt: () => 10 }],
+  )
+  expect(covered).toMatchObject({ truncatedStreams: 0, recentTruncatedAt: 10 })
+  expect(
+    monitorActivity(transcript, [], [{ ...history, before: () => 1, oldestActivityAt: () => 10 }])
+      .truncatedStreams,
+  ).toBe(1)
+})
+
+test("activity bursts expand a bounded window only while recent observations are omitted", () => {
+  const now = 160_000
+  expect(nextActivityWindow(18, "more", 39_999, now)).toBe(18)
+  expect(nextActivityWindow(18, "more", 40_000, now)).toBe(36)
+  expect(nextActivityWindow(72, 8, 100_000, now)).toBe(144)
+  expect(nextActivityWindow(144, 8, 100_000, now)).toBe(144)
+  expect(nextActivityWindow(18, 0, 100_000, now)).toBe(18)
 })
 
 // The scenario runs in its own process (`monitor-streams.fixture.ts`): it replaces "solid-js" with

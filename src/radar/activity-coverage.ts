@@ -1,3 +1,4 @@
+import { FLOW_WINDOW_MS } from "./flow-window.ts"
 import type { LiveRows, RadarLive } from "./live-view.ts"
 import { radarSessionRef } from "./session-identity.ts"
 
@@ -29,12 +30,15 @@ export function activityCoverage(rows: LiveRows): NonNullable<RadarLive["activit
       unavailableTranscripts === 0 &&
       pendingStreams === 0 &&
       truncatedStreams === 0 &&
+      (rows.recentTruncatedAt === undefined ||
+        rows.recentTruncatedAt < rows.now - FLOW_WINDOW_MS) &&
       !failedReads,
     missingSessions,
     unreadTranscripts,
     unavailableTranscripts,
     pendingStreams,
     truncatedStreams,
+    ...(rows.recentTruncatedAt !== undefined ? { recentTruncatedAt: rows.recentTruncatedAt } : {}),
     failedReads,
   }
 }

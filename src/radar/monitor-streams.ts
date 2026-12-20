@@ -1,5 +1,15 @@
-import { createMemo, createRoot, mapArray, untrack, type Accessor } from "solid-js"
+import {
+  createEffect,
+  createMemo,
+  createRoot,
+  createSignal,
+  mapArray,
+  untrack,
+  type Accessor,
+} from "solid-js"
 import type { Columns } from "../streams/frame.ts"
+import type { SourceRef } from "../streams/source.ts"
+import { nextActivityWindow } from "./flow-window.ts"
 import type { StreamAnchorInput } from "../streams/contract.ts"
 import { createStream, type GuiStream, type StreamsTransport } from "../streams/gui.ts"
 import { liveHistoryRef, radarHistoryRef } from "../streams/sources/live-history-ref.ts"
@@ -190,6 +200,31 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
     [],
     { equals: sameList },
   )
+  const activityRead = <F, C extends Columns>(
+    ref: SourceRef<F, C>,
+    filter: F,
+    initial: number,
+    column: string,
+  ) => {
+    const [window, setWindow] = createSignal(initial)
+    const stream = createStream(source.transport, ref, () => ({
+      filter,
+      order: "activity",
+      window: window(),
+    }))
+    createEffect(() => {
+      if (!stream.loaded()) return
+      const at = (stream.items().at(-1) as StreamRow | undefined)?.[column]
+      const next = nextActivityWindow(
+        window(),
+        stream.after(),
+        typeof at === "number" ? at : null,
+        Date.now(),
+      )
+      if (next !== window()) setWindow(next)
+    })
+    return stream
+  }
   const perSession = createMemo(
     mapArray(keys, (key) => {
       const [id, sessionID, owner, attemptID] = JSON.parse(key) as [
@@ -201,27 +236,16 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
       const one = { ...base, sessionID, ownerDirectory: owner ?? undefined }
       const streams: SessionStreams = {
         sessionID: id,
-        native: createStream(source.transport, radarRefs.nativeCalls, () => ({
-          filter: one,
-          order: "recent",
-          window: CALLS_WINDOW,
-        })),
+        native: activityRead(radarRefs.nativeCalls, one, CALLS_WINDOW, "last_observed_at"),
         // Every shown session's model steps are stored (Architect and unmanaged ones too).
-        steps: createStream(source.transport, radarFlowRefs.steps, () => ({
-          filter: one,
-          order: "recent",
-          window: STEPS_WINDOW,
-        })),
+        steps: activityRead(radarFlowRefs.steps, one, STEPS_WINDOW, "activity_at"),
       }
       if (attemptID) {
-        streams.calls = createStream(
-          source.transport,
+        streams.calls = activityRead(
           source.scope ? liveHistoryRef : radarHistoryRef,
-          () => ({
-            filter: { ...one, attemptID, toolsOnly: true },
-            order: "recent",
-            window: CALLS_WINDOW,
-          }),
+          { ...one, attemptID, toolsOnly: true },
+          CALLS_WINDOW,
+          "activity_at",
         )
       }
       return streams
@@ -291,11 +315,25 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
     ...own().map((item) => item.stream),
   ]
 
+  const recent = <C extends Columns>(stream: GuiStream<C> | undefined, column: string) =>
+    stream && {
+      ...stream,
+      oldestActivityAt: () => {
+        const row = stream.items().at(-1) as StreamRow | undefined
+        const at = row?.[column]
+        return typeof at === "number" ? at : null
+      },
+    }
+
   const activityStreams = () => [
     sessions,
     assignments,
     transcripts,
-    ...perSession().flatMap((item) => [item.native, item.calls, item.steps]),
+    ...perSession().flatMap((item) => [
+      recent(item.native, "last_observed_at"),
+      recent(item.calls, "activity_at"),
+      recent(item.steps, "activity_at"),
+    ]),
     ...own().map((item) => item.stream),
   ]
 

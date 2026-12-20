@@ -14,6 +14,7 @@ const sessionIdentity = radar("session-identity")
 const mapModel = radar("map-model")
 const mapLayout = radar("map-layout")
 const flowModel = radar("flow-model")
+const flowWindow = radar("flow-window")
 const flowLayout = radar("flow-layout")
 const pulsePath = radar("pulse-path")
 const workerPane = radar("worker-pane")
@@ -27,6 +28,7 @@ const panelStatus = sourcePath("panel-status")
 // Keep this list explicit: it is the contract consumed by the native Radar adapter. Types are
 // intentionally absent; the bundle must remain valid CommonJS for Rune's interpreter.
 const entry = `
+export { nextActivityWindow } from ${JSON.stringify(flowWindow)}
 export {
   assembleLive,
 } from ${JSON.stringify(liveView)}

@@ -189,6 +189,7 @@ module.exports = {
       input_tokens: "int",
       output_tokens: "int",
       error_type: "text",
+      activity_at: "int",
     },
     "radar.transcripts": {
       id: "int",
@@ -216,6 +217,7 @@ module.exports = {
       file_targets_json: "json",
       observations_json: "json",
       payload_available: "bool",
+      activity_at: "float",
     },
     "radar.history": {
       seq: "int",
@@ -236,6 +238,7 @@ module.exports = {
       file_targets_json: "json",
       observations_json: "json",
       payload_available: "bool",
+      activity_at: "float",
     },
   },
   details: {
