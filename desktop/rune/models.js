@@ -42,13 +42,15 @@ function displayRoute(value) {
   }
 }
 
-/** @param {WindowContext} ctx */
-function registerModels(ctx) {
+/** @param {WindowContext} ctx @param {{dashboard?: boolean, visible?: () => boolean, canClose?: (request: any) => boolean}} [options] */
+function registerModels(ctx, options = {}) {
   const { Layout, Menu, Models, Server, Sessions, Theme } = ctx.services
   const streams = createRadarStreamManager(ctx, {
     columns: modelSources.columns,
+    canClose: options.canClose,
     visible: () => {
       if (!target) return false
+      if (options.dashboard) return options.visible ? options.visible() : true
       const state = Layout.PanelState("models", target.id)
       return state === undefined || state === "selected" || state === "visible"
     },
@@ -56,6 +58,10 @@ function registerModels(ctx) {
   const changed = ctx.CreateSignal()
   /** @type {{id: string, server: string, directory: string} | undefined} */
   let target
+  /** @type {any} */
+  let dashboardOperator
+  /** @type {any} */
+  let dashboardRegistry
   let tab = "compare"
   /** @type {string | null} */
   let personaFilter = null
@@ -66,6 +72,7 @@ function registerModels(ctx) {
   let freeModelsOpen = false
   /** @type {any} */
   let data
+  let settingsError = ""
   /** @type {any} */
   let comparisonData
   /** @type {any} */
@@ -144,6 +151,33 @@ function registerModels(ctx) {
     changed.Fire()
   }
 
+  function dashboardDirectory() {
+    if (dashboardOperator?.kind !== "project") return target?.directory || ""
+    const project = dashboardRegistry?.coverage?.projects?.find(
+      (/** @type {any} */ item) => item.key === dashboardOperator.key,
+    )
+    return project?.checkouts?.find((/** @type {any} */ item) => item.loaded)?.directory || ""
+  }
+
+  function dashboardSettingsOwner() {
+    if (!options.dashboard || !dashboardRegistry?.coverage?.projects) return undefined
+    const projects = dashboardRegistry.coverage.projects
+    const selected =
+      dashboardOperator?.kind === "project"
+        ? projects.find((/** @type {any} */ item) => item.key === dashboardOperator.key)
+        : projects.find((/** @type {any} */ item) =>
+            item.checkouts?.some((/** @type {any} */ checkout) => checkout.loaded),
+          )
+    const directory = selected?.checkouts?.find((/** @type {any} */ item) => item.loaded)?.directory
+    return selected?.key && directory
+      ? { kind: "project", key: selected.key, directory }
+      : undefined
+  }
+
+  function requestDirectory() {
+    return options.dashboard ? dashboardDirectory() : target?.directory || ""
+  }
+
   /** @param {{id: string, server: string, directory: string}} scope */
   async function readModelStreams(scope) {
     const streamVersion = ++streamRequest
@@ -158,9 +192,11 @@ function registerModels(ctx) {
       if (streamVersion === streamRequest && (source !== "models.catalog" || catalogVisible === 25))
         onModelStreamChange(rows, source)
     }
+    const streamScope = scope
     const filter = {
       projectDirectory: scope.directory,
-      sessionID: scope.id,
+      ...(options.dashboard ? { pooled: true } : {}),
+      ...(scope.id ? { sessionID: scope.id } : {}),
       view: {
         filters: {
           persona: personaFilter,
@@ -173,19 +209,47 @@ function registerModels(ctx) {
     }
     const [view, benchmark, catalog, points] = await Promise.all([
       streams.read(
-        { scope, source: "models.view", filter, order: "key", window: 1 },
+        {
+          scope: streamScope,
+          source: "models.view",
+          filter,
+          operatorTarget: options.dashboard ? dashboardOperator : undefined,
+          order: "key",
+          window: 1,
+        },
         onStreamChange,
       ),
       streams.read(
-        { scope, source: "models.benchmark", filter, order: "chart", window: 100 },
+        {
+          scope: streamScope,
+          source: "models.benchmark",
+          filter,
+          operatorTarget: options.dashboard ? dashboardOperator : undefined,
+          order: "chart",
+          window: 100,
+        },
         onStreamChange,
       ),
       streams.read(
-        { scope, source: "models.catalog", filter, order: "rank", window: 25 },
+        {
+          scope: streamScope,
+          source: "models.catalog",
+          filter,
+          operatorTarget: options.dashboard ? dashboardOperator : undefined,
+          order: "rank",
+          window: 25,
+        },
         onStreamChange,
       ),
       streams.read(
-        { scope, source: "models.points", filter, order: "chart", window: 100 },
+        {
+          scope: streamScope,
+          source: "models.points",
+          filter,
+          operatorTarget: options.dashboard ? dashboardOperator : undefined,
+          order: "chart",
+          window: 100,
+        },
         onStreamChange,
       ),
     ])
@@ -206,7 +270,8 @@ function registerModels(ctx) {
       const window = Math.min(total, catalogVisible + 25)
       const filter = {
         projectDirectory: scope.directory,
-        sessionID: scope.id,
+        ...(options.dashboard ? { pooled: true } : {}),
+        ...(scope.id ? { sessionID: scope.id } : {}),
         view: {
           filters: {
             persona: personaFilter,
@@ -221,6 +286,7 @@ function registerModels(ctx) {
         scope,
         source: "models.catalog",
         filter,
+        operatorTarget: options.dashboard ? dashboardOperator : undefined,
         order: "rank",
         window,
       }
@@ -254,7 +320,7 @@ function registerModels(ctx) {
   /** @param {any} item */
   function selectAssignment(item) {
     if (assignmentKey(item) !== assignmentKey(selectedAssignment)) {
-      assignmentScope = "project"
+      assignmentScope = options.dashboard ? "shared" : "project"
       manualRouteOpen = false
       historyOpen = false
     }
@@ -318,7 +384,13 @@ function registerModels(ctx) {
       }
       assignmentDraft = routeOverride
     } else if (routeOverride === undefined) routeOverride = assignmentDraft
-    if (!scope || !item || (assignmentScope === "task" && !data?.taskID)) return
+    if (
+      !scope ||
+      !item ||
+      (options.dashboard && !dashboardSettingsOwner()) ||
+      (assignmentScope === "task" && !data?.taskID)
+    )
+      return
     assignmentError = ""
     const route = routeOverride
       ? {
@@ -339,11 +411,12 @@ function registerModels(ctx) {
       JSON.stringify(routeOverride) === JSON.stringify(assignmentOriginal)
     )
       return
+    const owner = dashboardSettingsOwner()
     const result = await Server.RpcAsync(
       "lazers.models",
       "configure",
       {
-        sessionID: scope.id,
+        ...(options.dashboard ? { operator: owner } : { sessionID: scope.id }),
         target:
           assignmentScope === "task" && data?.taskID
             ? { scope: "task", taskID: data.taskID }
@@ -355,7 +428,11 @@ function registerModels(ctx) {
         expectedRevision: layer?.revision ?? 0,
         route,
       },
-      { server: scope.server, directory: scope.directory, timeout: 12 },
+      {
+        server: scope.server,
+        directory: options.dashboard ? owner?.directory || requestDirectory() : requestDirectory(),
+        timeout: 12,
+      },
     )
     if (!result.ok) {
       assignmentError = result.error || "The model route was not saved."
@@ -405,13 +482,15 @@ function registerModels(ctx) {
     const picked = await Menu.OpenAsync({
       anchorKey: "models-assignment-applies",
       label: "Assignment scope",
-      items: [
-        { id: "shared", title: "All projects", checked: assignmentScope === "shared" },
-        { id: "project", title: "This project", checked: assignmentScope === "project" },
-        ...(data?.taskID
-          ? [{ id: "task", title: "This task", checked: assignmentScope === "task" }]
-          : []),
-      ],
+      items: options.dashboard
+        ? [{ id: "shared", title: "All projects", checked: assignmentScope === "shared" }]
+        : [
+            { id: "shared", title: "All projects", checked: assignmentScope === "shared" },
+            { id: "project", title: "This project", checked: assignmentScope === "project" },
+            ...(data?.taskID
+              ? [{ id: "task", title: "This task", checked: assignmentScope === "task" }]
+              : []),
+          ],
     })
     if (!picked || item !== selectedAssignment || !["shared", "project", "task"].includes(picked))
       return
@@ -434,29 +513,30 @@ function registerModels(ctx) {
       assignmentDraft || selectedAssignment.resolution?.route || selectedAssignment.model
     if (!route) return
     const selected = selectedAssignment
-    const options = new Set()
+    const variants = new Set()
     const candidateRequest = {
       scope,
       source: "models.candidates",
       filter: {
-        projectDirectory: scope.directory,
-        sessionID: scope.id,
+        projectDirectory: requestDirectory(),
+        ...(scope.id ? { sessionID: scope.id } : {}),
         providerID: route.providerID,
         modelID: route.id,
         enabled: true,
       },
+      ...(options.dashboard ? { operatorTarget: dashboardOperator } : {}),
       order: "catalog",
       window: 20,
     }
     const rows = await streams.read(candidateRequest, () => {})
     streams.close(candidateRequest)
     for (const row of rows) {
-      if (row.variant) options.add(row.variant)
+      if (row.variant) variants.add(row.variant)
     }
-    if (route.variant) options.add(route.variant)
+    if (route.variant) variants.add(route.variant)
     const items = [
       { id: "default", title: "Default", checked: !route.variant },
-      ...[...options].map((variant) => ({
+      ...[...variants].map((variant) => ({
         id: variant,
         title: variant,
         checked: variant === route.variant,
@@ -502,15 +582,27 @@ function registerModels(ctx) {
     const current = ++request
     loading = true
     error = ""
+    settingsError = ""
     changed.Fire()
+    const owner = dashboardSettingsOwner()
+    if (options.dashboard && !owner) {
+      data = { agents: [], personas: [] }
+      loading = false
+      changed.Fire()
+      return
+    }
     try {
       const result = await Server.RpcAsync(
         "lazers.models",
         "settings",
+        options.dashboard ? { operator: owner } : { sessionID: scope.id },
         {
-          sessionID: scope.id,
+          server: scope.server,
+          directory: options.dashboard
+            ? owner?.directory || requestDirectory()
+            : requestDirectory(),
+          timeout: 12,
         },
-        { server: scope.server, directory: scope.directory, timeout: 12 },
       )
       if (!result.ok || !result.json || !("output" in result.json))
         throw new Error(result.error || "OpenCode could not load LAZERS agent assignments.")
@@ -518,7 +610,7 @@ function registerModels(ctx) {
       data = result.json.output
     } catch (cause) {
       if (current === request && !task.signal.aborted)
-        error = String(cause instanceof Error ? cause.message : cause)
+        settingsError = String(cause instanceof Error ? cause.message : cause)
     } finally {
       if (current === request && !task.signal.aborted) {
         loading = false
@@ -530,12 +622,20 @@ function registerModels(ctx) {
   async function refreshBenchmarks() {
     const scope = target
     if (!scope) return
+    const owner = dashboardSettingsOwner()
+    if (options.dashboard && !owner) return
     try {
       const result = await Server.RpcAsync(
         "lazers.models",
         "refreshSources",
-        { sessionID: scope.id, force: true },
-        { server: scope.server, directory: scope.directory, timeout: 60 },
+        options.dashboard ? { operator: owner, force: true } : { sessionID: scope.id, force: true },
+        {
+          server: scope.server,
+          directory: options.dashboard
+            ? owner?.directory || requestDirectory()
+            : requestDirectory(),
+          timeout: 60,
+        },
       )
       if (!result.ok) throw new Error(result.error || "Benchmark refresh failed")
       if (scope === target) await read()
@@ -571,6 +671,7 @@ function registerModels(ctx) {
   }
 
   Sessions.RoutedChanged.Connect((session) => {
+    if (options.dashboard) return
     if (
       !session ||
       session.id !== target?.id ||
@@ -1931,7 +2032,8 @@ function registerModels(ctx) {
     await read()
   }
 
-  ctx.AddPanel({
+  /** @type {any} */
+  const panel = {
     id: "models",
     title: "Agents",
     description: "Review LAZERS agent routes and model evidence.",
@@ -1939,16 +2041,17 @@ function registerModels(ctx) {
     width: 460,
     mobile: { title: "Agents", kind: "drawer", order: 20, icon: "models" },
     onFocus: activate,
-    onClose: (props) => {
+    onClose: (/** @type {any} */ props) => {
       if (target?.id === props.sessionId) {
         target = undefined
         streamRequest++
         streams.closeAll()
       }
     },
-    render: (view, props) => {
+    render: (/** @type {any} */ view, /** @type {any} */ props) => {
       if (typeof props.width === "number" && props.width > 0) panelWidth = props.width
-      if (props.active && target?.id !== props.sessionId) task.defer(() => activate(props))
+      if (!options.dashboard && props.active && target?.id !== props.sessionId)
+        task.defer(() => activate(props))
       return view.Memo(
         "lazers-models:" + props.sessionId,
         String(changed.Version()) +
@@ -1963,17 +2066,18 @@ function registerModels(ctx) {
           ":" +
           variantEditor.Version(),
         () => {
-          const body = error
+          const failure = tab === "assignments" ? settingsError : error
+          const body = failure
             ? ui.col({ key: "models-error", w: "full", gap: 8, px: 16, py: 16 }, [
                 ui.text("Agents could not be loaded", {
                   size: 13,
                   weight: "semibold",
                   color: "status-danger",
                 }),
-                ui.text(error, { size: 12, color: "text-weak", wrap: true, shrink: true }),
+                ui.text(failure, { size: 12, color: "text-weak", wrap: true, shrink: true }),
                 ui.button({ text: "Retry", variant: "outline", onPress: () => void read() }),
               ])
-            : loading && !data
+            : loading && !data && tab === "assignments"
               ? ui.col({ key: "models-loading", w: "full", minH: 100, gap: 8, center: true }, [
                   ui.loader({}),
                   ui.text("Loading agent routes…", { size: 12, color: "text-weak" }),
@@ -2072,7 +2176,62 @@ function registerModels(ctx) {
         },
       )
     },
-  })
+  }
+  if (!options.dashboard) {
+    ctx.AddPanel(panel)
+    return undefined
+  }
+
+  return {
+    open(
+      /** @type {any} */ nextScope,
+      /** @type {any} */ nextOperatorTarget = { kind: "all" },
+      /** @type {any} */ nextRegistry,
+    ) {
+      streams.closeAll()
+      streamRequest++
+      target = nextScope
+      dashboardOperator = nextOperatorTarget || { kind: "all" }
+      dashboardRegistry = nextRegistry
+      data = undefined
+      comparisonData = undefined
+      selectedComparison = undefined
+      selectedAssignment = undefined
+      assignmentScope = options.dashboard ? "shared" : "project"
+      error = ""
+      loading = false
+      changed.Fire()
+      if (target) void read()
+    },
+    close() {
+      target = undefined
+      streamRequest++
+      streams.closeAll()
+      data = undefined
+      comparisonData = undefined
+      selectedComparison = undefined
+      selectedAssignment = undefined
+      dashboardOperator = undefined
+      dashboardRegistry = undefined
+      changed.Fire()
+    },
+    render(/** @type {any} */ view, /** @type {any} */ dimensions) {
+      if (!target) return null
+      return panel.render(view, {
+        sessionId: target.id,
+        width: dimensions?.width,
+        height: dimensions?.height,
+        active: false,
+      })
+    },
+  }
 }
 
-module.exports = { registerModels }
+/** @param {WindowContext} ctx @param {any} [options] */
+function createDashboardModels(ctx, options = {}) {
+  const models = registerModels(ctx, { ...options, dashboard: true })
+  if (!models) throw new Error("Could not initialize Dashboard Agents.")
+  return models
+}
+
+module.exports = { registerModels, createDashboardModels }

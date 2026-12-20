@@ -282,14 +282,15 @@ function scriptedHost(rowsFor: (input: StreamInput) => Record<string, unknown>[]
         Connected: { Connect() {} },
         async RpcAsync(_namespace: string, method: string, input: StreamInput) {
           calls.push({ method, input })
-          if (method === "open") {
+          if (method === "open" || method === "openOperator") {
             alive.add(input.stream)
             sources.set(input.stream, input)
           }
           if (method === "close") alive.delete(input.stream)
           if (method === "touch")
             return { ok: true, json: { output: { alive: !lapsed.has(input.stream) } } }
-          if (method !== "open" && method !== "read") return { ok: true, json: { output: {} } }
+          if (method !== "open" && method !== "openOperator" && method !== "read")
+            return { ok: true, json: { output: {} } }
           const opened = sources.get(input.stream)!
           return {
             ok: true,
@@ -315,7 +316,11 @@ function scriptedHost(rowsFor: (input: StreamInput) => Record<string, unknown>[]
       wait: async () => 0,
     },
     opens: (source: string) =>
-      calls.filter((call) => call.method === "open" && call.input.source === source),
+      calls.filter(
+        (call) =>
+          (call.method === "open" || call.method === "openOperator") &&
+          call.input.source === source,
+      ),
     notify(source: string, sessionID?: string) {
       for (const [stream, input] of sources)
         if (alive.has(stream) && input.source === source && input.filter.sessionID === sessionID)
@@ -509,6 +514,19 @@ test("native Radar reads the Monitor's windows for every listed session", async 
         .live?.sessions.map((row: { sessionID: string }) => row.sessionID)
         .toSorted(),
     ).toEqual(["ses-a", "ses-arch"])
+    monitor.close()
+
+    // Global Radar must send the qualified owner/session tuples expected by radar.transcripts.
+    // Bare directory strings cause the live operator activity stream to fail validation.
+    monitor.open({ ...target, id: "" }, "all", { kind: "all" })
+    await host.settle()
+    expect(host.opens("radar.transcripts").at(-1)!.input.filter).toEqual({
+      sessionIDs: ["ses-a", "ses-arch"],
+      owners: [
+        ["/fixture", "ses-a"],
+        ["/fixture", "ses-arch"],
+      ],
+    })
     monitor.close()
     streams.dispose()
   } finally {

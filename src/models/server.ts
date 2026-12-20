@@ -535,16 +535,9 @@ export function registerModelsServer(
         Effect.tryPromise({
           try: async (signal) => {
             const request = ModelSettingsRPCInputSchema.parse(input)
-            if (!("sessionID" in request)) throw new Error("Models scope is unavailable")
-            await authorizeModels(
-              ctx,
-              request.sessionID,
-              projectID,
-              "lz-get-model-settings",
-              [projectDirectory],
-              signal,
-              { reading: true },
-            )
+            await authorizeCaller(request, "lz-get-model-settings", projectDirectory, signal, {
+              reading: true,
+            })
             return readSettings(request.taskID, signal)
           },
           catch: failure,

@@ -77,7 +77,7 @@ module.exports = plugin.defineWindow((ctx) => {
     openTrajectory: openTask.trajectory,
     openReview,
   })
-  registerDashboard(ctx, { openTask })
+  registerDashboard(ctx, { openTask, openTrajectory: openTask.trajectory, openReview })
   registerSettings(ctx)
   registerGambits(ctx)
   registerSetupNotice(ctx)

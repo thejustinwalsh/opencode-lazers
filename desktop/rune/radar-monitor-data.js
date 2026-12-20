@@ -29,7 +29,7 @@ const ASSEMBLE_WINDOW = 0.05
  * @param {{ changed: () => void, online: () => boolean }} options
  */
 function createRadarMonitorData(streams, models, options) {
-  /** @type {{target: {id: string, server: string, directory: string}, kind: "session" | "project", key: string} | undefined} */
+  /** @type {{target: {id: string, server: string, directory: string}, kind: "session" | "project" | "all", operatorTarget?: {kind: "all" | "project", key?: string}, key: string} | undefined} */
   let source
   let includeUnmanaged = false
   let generation = 0
@@ -62,6 +62,7 @@ function createRadarMonitorData(streams, models, options) {
     source: name,
     filter,
     window,
+    ...(source?.operatorTarget ? { operatorTarget: source.operatorTarget } : {}),
     ...(order ? { order } : {}),
   })
 
@@ -148,18 +149,19 @@ function createRadarMonitorData(streams, models, options) {
   function reconcile() {
     if (!source) return
     const m = models()
+    const qualify = source.operatorTarget !== undefined
     const sessions = rowsOf(base.sessions)
     const assignments = rowsOf(base.assignments)
     /** @type {Map<string, any>} */
     const windowed = new Map()
     for (const row of sessions) {
-      const ref = m.radarSessionRef(row, false)
+      const ref = m.radarSessionRef(row, qualify)
       windowed.set(ref.key, ref)
     }
     /** @type {Map<string, {ref: any, attemptID: string}>} */
     const attempts = new Map()
     for (const row of assignments) {
-      const ref = m.radarSessionRef(row, false)
+      const ref = m.radarSessionRef(row, qualify)
       attempts.set(ref.key, { ref, attemptID: String(row.id) })
     }
     const listed = new Map(windowed)
@@ -177,7 +179,11 @@ function createRadarMonitorData(streams, models, options) {
         next.set(id, kept)
         continue
       }
-      const one = { ...base.filter, sessionID: ref.sessionID }
+      const one = {
+        ...base.filter,
+        sessionID: ref.sessionID,
+        ...(ref.ownerDirectory ? { ownerDirectory: ref.ownerDirectory } : {}),
+      }
       /** @type {{sessionID: string, native: any, steps: any, calls?: any}} */
       const entry = {
         sessionID: ref.key,
@@ -218,7 +224,12 @@ function createRadarMonitorData(streams, models, options) {
           ref,
           request: request(
             "radar.sessions",
-            { ...base.filter, sessionID: ref.sessionID, exactSession: true },
+            {
+              ...base.filter,
+              sessionID: ref.sessionID,
+              ...(ref.ownerDirectory ? { ownerDirectory: ref.ownerDirectory } : {}),
+              exactSession: true,
+            },
             1,
             "recent",
           ),
@@ -237,7 +248,18 @@ function createRadarMonitorData(streams, models, options) {
         keys,
         request: request(
           "radar.transcripts",
-          { ...base.filter, sessionIDs: keys.map((key) => listed.get(key).sessionID) },
+          {
+            ...base.filter,
+            sessionIDs: keys.map((key) => listed.get(key).sessionID),
+            ...(qualify
+              ? {
+                  owners: keys.map((key) => [
+                    listed.get(key).ownerDirectory ?? source?.target.directory,
+                    listed.get(key).sessionID,
+                  ]),
+                }
+              : {}),
+          },
           Math.max(1, keys.length),
           "key",
         ),
@@ -265,7 +287,7 @@ function createRadarMonitorData(streams, models, options) {
       streamOf(transcripts?.request),
       transcripts?.keys ?? [],
       activityStreams.map((lease) => (lease ? streamOf(lease) : undefined)),
-      false,
+      source.operatorTarget !== undefined,
     )
     const calls = new Map()
     const nativeCalls = new Map()
@@ -289,7 +311,7 @@ function createRadarMonitorData(streams, models, options) {
         source.target.directory,
       now,
       includeUnmanagedSessions: includeUnmanaged,
-      qualifySessions: false,
+      qualifySessions: source.operatorTarget !== undefined,
       sessions,
       assignments: rowsOf(base.assignments),
       ...(scheduler ? { scheduler } : {}),
@@ -361,15 +383,23 @@ function createRadarMonitorData(streams, models, options) {
   /**
    * Opens the scope's streams; the same scope keeps its leases.
    * @param {{id: string, server: string, directory: string}} target
-   * @param {"session" | "project"} kind
+   * @param {"session" | "project" | "all"} kind
+   * @param {{kind: "all" | "project", key?: string}=} operatorTarget
    */
-  function openScope(target, kind) {
-    const key = JSON.stringify([target.server, target.directory, target.id, kind])
+  function openScope(target, kind, operatorTarget) {
+    const key = JSON.stringify([
+      target.server,
+      target.directory,
+      target.id,
+      kind,
+      operatorTarget ?? null,
+    ])
     if (source?.key === key) return
     close()
-    source = { target, kind, key }
-    // The service sets the project; the scope names the session the read is authorized by.
-    const filter = { scope: { kind, sessionID: target.id } }
+    source = { target, kind, operatorTarget, key }
+    // Operator streams carry their authorization target separately. Omitting a client session
+    // scope is important for `all`: the service must be free to qualify rows from every project.
+    const filter = operatorTarget ? {} : { scope: { kind, sessionID: target.id } }
     base = {
       filter,
       sessions: request("radar.sessions", filter, windows.sessions, "recent"),

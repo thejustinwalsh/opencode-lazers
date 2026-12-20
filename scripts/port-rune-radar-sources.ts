@@ -21,9 +21,12 @@ import {
   radarStepColumns,
   radarTranscriptColumns,
 } from "../src/streams/sources/radar-flow-ref.ts"
+import { taskScheduleRef, taskDetailRef } from "../src/streams/sources/tasks-ref.ts"
 import { writeRuneGeneratedFile } from "./rune-generated-file.ts"
 
 const columns = {
+  [taskScheduleRef.name]: taskScheduleRef.columns,
+  [taskDetailRef.name]: taskDetailRef.columns,
   "radar.sessions": radarSessionColumns,
   [RADAR_SOURCES.assignments]: radarAssignmentColumns,
   [RADAR_SOURCES.attempt]: radarAttemptColumns,
@@ -39,6 +42,7 @@ const columns = {
 }
 /** A one-row window also carries the source's detail columns (`streamColumns`, `source.ts`). */
 const details = {
+  [taskDetailRef.name]: taskDetailRef.detail,
   [RADAR_SOURCES.attempt]: radarAttemptDetail,
 }
 

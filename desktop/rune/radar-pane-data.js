@@ -37,7 +37,15 @@ function createRadarPaneData(streams, models, options) {
   const request = (source, name, filter, window) => ({
     scope: source.target,
     source: name,
-    filter: { scope: { kind: source.kind, sessionID: source.target.id }, ...filter },
+    // Dashboard Radar uses an operator stream and is intentionally sessionless. The operator
+    // target is sent on open; repeating the routed session scope here would hide other projects.
+    filter: {
+      ...(source.operatorTarget
+        ? {}
+        : { scope: { kind: source.kind, sessionID: source.target.id } }),
+      ...filter,
+    },
+    ...(source.operatorTarget ? { operatorTarget: source.operatorTarget } : {}),
     window,
     order: "recent",
   })

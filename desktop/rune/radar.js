@@ -29,21 +29,25 @@ const metrics = require("./ui-metrics").radar
  * Streams and the clock stop with the panel: a hidden panel holds no lease and runs no timer.
  *
  * @param {WindowContext} ctx
- * @param {{openTask?: (scope: RadarScope, taskID: string) => void, openTrajectory?: (scope: RadarScope, taskID: string) => void, openReview?: (scope: RadarScope, open: any) => void}} [options]
+ * @param {{surface?: boolean, visible?: () => boolean, canClose?: (request: any) => boolean, openTask?: (scope: RadarScope, taskID: string) => void, openSession?: (sessionID: string, directory?: string) => void, openTrajectory?: (scope: RadarScope, taskID: string) => void, openReview?: (scope: RadarScope, open: any) => void, onOpenTask?: (taskID: string) => void, onOpenTasks?: () => void, onOpenSession?: (sessionID: string, directory?: string) => void, onOpenTrajectory?: (taskID: string) => void, onOpenReview?: (row: any) => void}} [options]
  */
-function registerRadar(ctx, options = {}) {
-  const { I18n, Layout, Menu, Server, Sessions, Store, System, Tabs, Theme } = ctx.services
+function createRadar(ctx, options = {}) {
+  const { I18n, Layout, Menu, Server, Servers, Sessions, Store, System, Tabs, Theme } = ctx.services
+  const surfaceMode = options.surface === true
   /** @type {string | null} */
   let pulseShader = null
   try {
     pulseShader = ctx.services.Shaders.Load("radar-pulses.wgsl")
   } catch {
-    // A host without the shader capability keeps the existing static pulse targets.
+    /* Static marks remain available. */
   }
+  const openSessionCallback = options.onOpenSession ?? options.openSession
   const changed = ctx.CreateSignal()
 
   /** @type {RadarScope | undefined} */
   let target
+  /** @type {{kind: "all" | "project", key?: string} | undefined} */
+  let operatorTarget
   let online = true
   /** The session the person picked; kept while the stream still lists it. @type {string | null} */
   let chosen = null
@@ -84,13 +88,20 @@ function registerRadar(ctx, options = {}) {
 
   const visible = () => {
     if (!target) return false
+    if (options.visible) return options.visible()
     const state = Layout.PanelState("radar", target.id)
     return state === undefined || state === "selected" || state === "visible"
   }
-  const streams = createRadarStreamManager(ctx, { visible })
+  const streams = createRadarStreamManager(ctx, {
+    visible,
+    ...(options.canClose ? { canClose: options.canClose } : {}),
+  })
   const monitorData = createRadarMonitorData(streams, models, {
     changed: onData,
-    online: () => online,
+    online: () =>
+      surfaceMode
+        ? Servers.List().find((entry) => entry.key === target?.server)?.state === "ready"
+        : online,
   })
   const paneData = createRadarPaneData(streams, models, {
     changed: () => {
@@ -114,10 +125,13 @@ function registerRadar(ctx, options = {}) {
     project: { ...INITIAL_VIEW, scope: "project" },
   }
   const EMPTY_STORE = { projects: {}, diagnostics: false }
+  const dashboardStore = surfaceMode
+    ? Store.Value("dashboard-radar-view", /** @type {any} */ (EMPTY_STORE))
+    : undefined
   /** @type {SessionStoreValue<any> | undefined} */
   let store
   try {
-    store = Store.SessionValue("radar-view", EMPTY_STORE)
+    if (!surfaceMode) store = Store.SessionValue("radar-view", EMPTY_STORE)
   } catch {
     store = undefined
   }
@@ -127,6 +141,7 @@ function registerRadar(ctx, options = {}) {
   /** @returns {any} */
   function stored() {
     if (!target) return EMPTY_STORE
+    if (dashboardStore) return dashboardStore.Get()
     const kept = remembered.get(target.id)
     if (kept) return kept
     try {
@@ -141,6 +156,10 @@ function registerRadar(ctx, options = {}) {
     const draft = JSON.parse(JSON.stringify(stored()))
     draft.projects ??= {}
     change(draft)
+    if (dashboardStore) {
+      dashboardStore.Set(draft)
+      return
+    }
     try {
       if (!store) throw new Error("no store")
       store.Set(target.id, draft)
@@ -149,7 +168,12 @@ function registerRadar(ctx, options = {}) {
       remembered.set(target.id, draft)
     }
   }
-  const projectKey = () => (target ? JSON.stringify([target.server, target.directory]) : "")
+  const projectKey = () =>
+    target
+      ? JSON.stringify(
+          surfaceMode ? [target.server, operatorTarget] : [target.server, target.directory],
+        )
+      : ""
   /** @returns {any} */
   const project = () => stored().projects?.[projectKey()] ?? INITIAL_PROJECT
   /** @returns {any} */
@@ -169,6 +193,7 @@ function registerRadar(ctx, options = {}) {
   }
   /** Monitor, Map and Flow. @returns {"monitor" | "map" | "flow"} */
   function viewMode() {
+    if (surfaceMode) return "flow"
     if (stored().diagnostics !== true) return "monitor"
     const state = project()
     const saved = state[state.scope]?.view
@@ -405,6 +430,7 @@ function registerRadar(ctx, options = {}) {
       if (worker) {
         pendingTaskID = undefined
         chosen = worker.sessionID
+        if (surfaceMode) flowSelection = { kind: "session", id: worker.sessionID }
         inspecting = true
         selectedCallID = null
         save({ monitorSessionID: worker.sessionID })
@@ -421,6 +447,7 @@ function registerRadar(ctx, options = {}) {
     monitorData.close()
     paneData.close()
     target = undefined
+    operatorTarget = undefined
     derived = undefined
     chosen = null
     inspecting = false
@@ -440,7 +467,17 @@ function registerRadar(ctx, options = {}) {
       monitorData.setIncludeUnmanaged(p.includeUnmanagedSessions === true)
       // A panel hidden long enough dropped its leases; coming back reads again.
       if (monitorData.source() && !monitorData.alive()) monitorData.close()
-      monitorData.open(target, p.scope === "project" ? "project" : "session")
+      monitorData.open(
+        target,
+        surfaceMode
+          ? operatorTarget?.kind === "all"
+            ? "all"
+            : "project"
+          : p.scope === "project"
+            ? "project"
+            : "session",
+        surfaceMode ? operatorTarget : undefined,
+      )
       if (!monitorData.data().live && !waitingSince) waitingSince = Date.now()
       modelsError = ""
     } catch (cause) {
@@ -603,20 +640,27 @@ function registerRadar(ctx, options = {}) {
   }
   /** @param {any} session */
   function openWorker(session) {
-    if (target)
-      Tabs.Open({ server: target.server, sessionId: session.nativeSessionID ?? session.sessionID })
+    if (!target) return
+    const sessionID = session.nativeSessionID ?? session.sessionID
+    if (surfaceMode && openSessionCallback) {
+      openSessionCallback(sessionID, session.projectDirectory ?? target.directory)
+      return
+    }
+    Tabs.Open({ server: target.server, sessionId: sessionID })
   }
   /** @param {string} taskID */
   function openTask(taskID) {
-    if (target && options.openTask) options.openTask(target, taskID)
+    if (!target) return
+    if (surfaceMode) options.onOpenTask?.(taskID)
+    else options.openTask?.(target, taskID)
   }
   /** @param {any} assignment */
   function openReview(assignment) {
-    if (!target || !options.openReview) return
+    if (!target) return
     // A running attempt with no recorded work yet is read live (`reviewRequestForAttempt`).
     const live =
       !assignment.artifact && (assignment.state === "running" || assignment.state === "verifying")
-    options.openReview(target, {
+    const open = {
       projectDirectory: assignment.projectDirectory ?? target.directory,
       taskID: assignment.taskID,
       reference: assignment.taskReference,
@@ -625,7 +669,9 @@ function registerRadar(ctx, options = {}) {
         attemptID: assignment.attemptID,
         ...(assignment.reviewFile ? { file: assignment.reviewFile } : {}),
       },
-    })
+    }
+    if (surfaceMode) options.onOpenReview?.(open)
+    else options.openReview?.(target, open)
   }
   /** @param {string} label @param {string} value */
   function copy(label, value) {
@@ -640,6 +686,9 @@ function registerRadar(ctx, options = {}) {
     changed.Fire()
   })
   Sessions.RoutedChanged.Connect((/** @type {any} */ session) => {
+    // A global Dashboard Radar is deliberately sessionless. Its operator scope must not be
+    // torn down whenever another native panel changes the host's routed session.
+    if (surfaceMode) return
     // Host routing can briefly clear while a native menu or pane is open. The panel's owner
     // closes it explicitly when necessary; retain the current semantic scope during that gap.
     if (!session) return
@@ -653,18 +702,26 @@ function registerRadar(ctx, options = {}) {
     }
   })
   Theme.Changed.Connect(() => changed.Fire())
-  ctx.BindHotState(
-    () => ({ chosen, inspecting, mapSelectedID, flowSelection, flowTab, expanded: [...expanded] }),
-    (state) => {
-      if (!state || typeof state !== "object") return
-      chosen = typeof state.chosen === "string" ? state.chosen : null
-      inspecting = state.inspecting === true
-      mapSelectedID = typeof state.mapSelectedID === "string" ? state.mapSelectedID : null
-      flowSelection = state.flowSelection?.id ? state.flowSelection : null
-      flowTab = state.flowTab === "models" ? "models" : "feed"
-      for (const key of Array.isArray(state.expanded) ? state.expanded : []) expanded.add(key)
-    },
-  )
+  if (!surfaceMode)
+    ctx.BindHotState(
+      () => ({
+        chosen,
+        inspecting,
+        mapSelectedID,
+        flowSelection,
+        flowTab,
+        expanded: [...expanded],
+      }),
+      (state) => {
+        if (!state || typeof state !== "object") return
+        chosen = typeof state.chosen === "string" ? state.chosen : null
+        inspecting = state.inspecting === true
+        mapSelectedID = typeof state.mapSelectedID === "string" ? state.mapSelectedID : null
+        flowSelection = state.flowSelection?.id ? state.flowSelection : null
+        flowTab = state.flowTab === "models" ? "models" : "feed"
+        for (const key of Array.isArray(state.expanded) ? state.expanded : []) expanded.add(key)
+      },
+    )
 
   // ---- Rendering. ----
 
@@ -677,6 +734,53 @@ function registerRadar(ctx, options = {}) {
     const detail =
       String(chip.detail).replace(/ Last update .*$/, "") +
       (typeof last === "number" ? ` Last update ${clockSeconds(last)}.` : "")
+    if (surfaceMode)
+      return ui.row(
+        {
+          key: "radar-header",
+          w: "full",
+          minW: 0,
+          h: HEADER_HEIGHT,
+          pt: 12,
+          pb: 8,
+          px: view.inset,
+          gap: metrics.headerGap,
+          align: "center",
+        },
+        [
+          ui.text("Radar", {
+            role: "heading",
+            size: metrics.title,
+            weight: "semibold",
+            color: "text-strong",
+            noWrap: true,
+          }),
+          ui.box({ grow: 1, minW: 0 }),
+          ui.row(
+            {
+              key: "radar-connection",
+              role: "status",
+              label: chip.word,
+              help: detail,
+              gap: 5,
+              align: "center",
+            },
+            [
+              ui.box({
+                w: metrics.connectionDot,
+                h: metrics.connectionDot,
+                radius: metrics.connectionDot / 2,
+                fill: chip.state === "live" ? "text-interactive" : "status-warning",
+              }),
+              ui.text(chip.word, {
+                size: metrics.connection,
+                color: chip.state === "live" ? "text-weak" : "status-warning",
+                noWrap: true,
+              }),
+            ],
+          ),
+        ],
+      )
     const p = prefs()
     const scope =
       p.scope === "session"
@@ -1008,7 +1112,7 @@ function registerRadar(ctx, options = {}) {
       d.data.inventory &&
       Object.values(d.data.inventory).some((/** @type {any} */ page) => page.before || page.after),
     )
-    const openTasks = () => Layout.OpenPanel("tasks")
+    const openTasks = () => (surfaceMode ? options.onOpenTasks?.() : Layout.OpenPanel("tasks"))
     if (s.mode === "map") {
       if (!d.map) return null
       // The canvas is rebuilt only for new rows, a new width or another selection.
@@ -1313,11 +1417,17 @@ function registerRadar(ctx, options = {}) {
       onSelectLine: pressLine,
       onSelectNode: pressNode,
       onOlderRows: (/** @type {number} */ first) => paneData.followOlder(first),
-      onOpenTask: options.openTask ? openTask : undefined,
-      onOpenTrajectory: options.openTrajectory
-        ? (/** @type {string} */ taskID) => target && options.openTrajectory?.(target, taskID)
+      onOpenTask: (surfaceMode ? options.onOpenTask : options.openTask) ? openTask : undefined,
+      onOpenTrajectory: (surfaceMode ? options.onOpenTrajectory : options.openTrajectory)
+        ? (/** @type {string} */ taskID) => {
+            if (!target) return
+            if (surfaceMode) options.onOpenTrajectory?.(taskID)
+            else options.openTrajectory?.(target, taskID)
+          }
         : undefined,
-      onOpenReview: options.openReview ? openReview : undefined,
+      onOpenReview: (surfaceMode ? options.onOpenReview : options.openReview)
+        ? openReview
+        : undefined,
       onOpenWorker: openWorker,
       onSessionMenu: (/** @type {any} */ item) => void openSessionMenu(item),
     }
@@ -1516,6 +1626,75 @@ function registerRadar(ctx, options = {}) {
     ])
   }
 
+  if (surfaceMode) {
+    return {
+      /**
+       * Open the operator-scoped Radar surface. The dashboard has no routed session, so the
+       * operator target is carried by every stream request instead.
+       * @param {{id?: string, server: string, directory: string}} scope
+       * @param {{kind: "all" | "project", key?: string}} [nextOperatorTarget]
+       */
+      open(scope, nextOperatorTarget = { kind: "all" }) {
+        if (!scope?.server || !scope.directory) return
+        const next = {
+          id: scope.id ?? "",
+          server: scope.server,
+          directory: scope.directory,
+        }
+        const same =
+          target?.server === next.server &&
+          target?.directory === next.directory &&
+          JSON.stringify(operatorTarget ?? null) === JSON.stringify(nextOperatorTarget)
+        if (!same) {
+          clear()
+          target = next
+          operatorTarget = nextOperatorTarget
+        }
+        openStreams()
+        onData()
+      },
+      close: clear,
+      /** Select a task in the live operator projection once its worker row is present. */
+      /** @param {string} taskID */
+      select(taskID) {
+        if (!target || typeof taskID !== "string" || !taskID) return
+        pendingTaskID = taskID
+        onData()
+        changed.Fire()
+      },
+      version: () => changed.Version(),
+      /** @param {View} host @param {{width: number, height: number}} size */
+      render(host, size) {
+        if (!target) return failed()
+        /** @type {PanelProps} */
+        const props = {
+          active: true,
+          sessionId: target.id,
+          directory: target.directory,
+          placement: "side",
+          width: size.width,
+          height: size.height,
+        }
+        try {
+          if (modelsError) return failed()
+          const draw = () => render(host, props)
+          return typeof host.Memo === "function"
+            ? host.Memo(
+                "lazers-dashboard-radar",
+                [changed.Version(), size.width, size.height, host.reducedMotion, host.dark].join(
+                  ":",
+                ),
+                draw,
+              )
+            : draw()
+        } catch (cause) {
+          modelsError = cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)
+          return failed()
+        }
+      },
+    }
+  }
+
   ctx.AddPanel({
     id: "radar",
     title: "Radar",
@@ -1603,4 +1782,14 @@ const BAR_HEIGHT = 32
 const BODY_MIN = 72
 const TOP_MIN = 120
 
-module.exports = { registerRadar }
+/** @param {WindowContext} ctx @param {Parameters<typeof createRadar>[1]} [options] */
+function registerRadar(ctx, options = {}) {
+  return /** @type {(scope: RadarScope, id: string) => void} */ (createRadar(ctx, options))
+}
+/** @param {WindowContext} ctx @param {Parameters<typeof createRadar>[1]} [options] */
+function createDashboardRadar(ctx, options = {}) {
+  return /** @type {Exclude<ReturnType<typeof createRadar>, Function>} */ (
+    createRadar(ctx, { ...options, surface: true })
+  )
+}
+module.exports = { registerRadar, createDashboardRadar }

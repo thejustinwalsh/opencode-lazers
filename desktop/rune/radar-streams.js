@@ -16,7 +16,7 @@ const sources = require("./radar-sources")
  * ```
  *
  * @param {WindowContext} ctx
- * @param {{visible?: () => boolean, columns?: Record<string, Record<string, string>>}=} [options]
+ * @param {{visible?: () => boolean, columns?: Record<string, Record<string, string>>, canClose?: (request: any) => boolean}=} [options]
  */
 function createRadarStreamManager(ctx, options = {}) {
   const { Server } = ctx.services
@@ -177,12 +177,13 @@ function createRadarStreamManager(ctx, options = {}) {
       throw new Error(result.error || "Radar stream is unavailable.")
     }
     if (!current(lease)) {
-      await Server.RpcAsync(
-        "lazers.streams",
-        "close",
-        { stream: lease.id },
-        { server: scope.server, directory: scope.directory, timeout: 5 },
-      ).catch(() => {})
+      if (options.canClose?.(lease.request) !== false)
+        await Server.RpcAsync(
+          "lazers.streams",
+          "close",
+          { stream: lease.id },
+          { server: scope.server, directory: scope.directory, timeout: 5 },
+        ).catch(() => {})
       return []
     }
     lease.opened = true
@@ -274,16 +275,21 @@ function createRadarStreamManager(ctx, options = {}) {
     })
   }
 
-  Server.OnEvent("rpc.lazers.streams.changed").Connect((/** @type {any} */ event) => {
-    if (disposed) return
-    const stream = event.data?.stream ?? event.data?.data?.stream
-    if (!stream) return
-    for (const lease of leases.values()) {
-      if (lease.id !== stream || (event.serverId && lease.request.scope.server !== event.serverId))
-        continue
-      schedule(lease)
-    }
-  })
+  Server.OnEvent("rpc.lazers.streams.changed", { allServers: true }).Connect(
+    (/** @type {any} */ event) => {
+      if (disposed) return
+      const stream = event.data?.stream ?? event.data?.data?.stream
+      if (!stream) return
+      for (const lease of leases.values()) {
+        if (
+          lease.id !== stream ||
+          (event.serverId && lease.request.scope.server !== event.serverId)
+        )
+          continue
+        schedule(lease)
+      }
+    },
+  )
   // Events are live-only: after the connection returns every lease may have missed a change.
   Server.Connected?.Connect((/** @type {boolean} */ up) => {
     if (disposed || !up) return
@@ -341,12 +347,13 @@ function createRadarStreamManager(ctx, options = {}) {
     lease.retired = true
     leases.delete(key)
     const { scope } = lease.request
-    void Server.RpcAsync(
-      "lazers.streams",
-      "close",
-      { stream: lease.id },
-      { server: scope.server, directory: scope.directory, timeout: 5 },
-    ).catch(() => {})
+    if (options.canClose?.(lease.request) !== false)
+      void Server.RpcAsync(
+        "lazers.streams",
+        "close",
+        { stream: lease.id },
+        { server: scope.server, directory: scope.directory, timeout: 5 },
+      ).catch(() => {})
     if (leases.size === 0) {
       keepAliveStarted = false
       keepAliveGeneration++
