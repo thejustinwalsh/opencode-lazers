@@ -419,5 +419,10 @@ function rowsOf(data: RadarData, open: Open, ids: RadarIds): DemoRow[] {
   return []
 }
 
+/** Shared row projection for the offline Rune adapter. */
+export function radarFixtureRows(data: RadarData, open: Open, ids: RadarIds): DemoRow[] {
+  return rowsOf(data, open, ids)
+}
+
 export const radarStreams = (data: () => RadarData, ids: RadarIds) =>
   streamAnswers(SOURCES, (open) => rowsOf(data(), open, ids))

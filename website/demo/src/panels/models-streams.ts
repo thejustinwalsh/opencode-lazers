@@ -311,6 +311,22 @@ export function modelStreams(reads: () => ModelsDemoReads, version: () => unknow
   })
 }
 
+/** Plain rows for a Rune/offline host. This deliberately shares the same row builders used by
+ * `modelStreams`; it is not a second fixture schema. */
+export function modelRows(
+  reads: () => ModelsDemoReads,
+  version: () => unknown,
+  input: {
+    source: string
+    filter?: Record<string, unknown>
+    order?: string
+    window?: number
+    position?: number
+  },
+) {
+  return modelStreams(reads, version).rows(input)
+}
+
 type StreamHandlers = ReturnType<typeof streamAnswers>
 
 /** One `lazers.streams` answer over two: a stream stays with the answer that opened it. */

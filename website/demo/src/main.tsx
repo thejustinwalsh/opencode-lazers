@@ -1,3 +1,4 @@
+import { takeover } from "./takeover"
 import "./theme.css"
 import type { DemoCommand, DemoMessageBody } from "../../src/lib/demo-protocol.ts"
 import { handleCommand } from "./commands.ts"
@@ -25,6 +26,10 @@ async function boot() {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches || settled
   if (params.get("theme") === "light") document.documentElement.dataset.theme = "light"
 
+  if (__RUNE__ && !params.has("solid")) {
+    const { rune } = await import("./rune")
+    return rune(params.has("shared") ? undefined : storyID, at, settled)
+  }
   const story = (await (await fetch(`./stories/${storyID}.json`)).json()) as Story<unknown>
   const post = (message: DemoMessageBody) =>
     parent !== window &&
@@ -48,7 +53,7 @@ async function boot() {
     root: body,
     post,
     reduced,
-    interactive: params.get("interactive") === "1",
+    interactive: true,
     applyData(data) {
       current = data
       host.mounted?.changed(data)
@@ -63,7 +68,17 @@ async function boot() {
     height: story.size.height,
   })
   let playing: Promise<void> | undefined
+  const control = takeover(
+    () => engine.pause(),
+    () => {
+      params.delete("at")
+      location.hash = params.toString()
+      location.reload()
+    },
+    post,
+  )
   const start = () => {
+    if (control.manual()) return
     if (!playing) playing = engine.play(entered.from)
     else engine.resume()
   }

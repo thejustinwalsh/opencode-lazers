@@ -9,8 +9,20 @@ const metrics = require("./ui-metrics").trajectory
 /** @typedef {any} FoundTask */
 
 const ROW = Object.freeze({ w: "full", minW: 0, gap: 8, align: "center" })
-const LABEL = Object.freeze({ size: metrics.mono, color: "text-weak", wrap: true, shrink: true })
-const BODY = Object.freeze({ size: metrics.body, color: "text-base", wrap: true, shrink: true })
+const LABEL = Object.freeze({
+  size: 11,
+  lineHeight: 14,
+  color: "text-weak",
+  wrap: true,
+  shrink: true,
+})
+const BODY = Object.freeze({
+  size: metrics.body,
+  lineHeight: 16,
+  color: "text-base",
+  wrap: true,
+  shrink: true,
+})
 const CARD = Object.freeze({
   w: "full",
   minW: 0,
@@ -37,7 +49,8 @@ function titleOf(value) {
 /** @param {unknown} value */
 function colorOf(value) {
   const state = stringOf(value).toLowerCase()
-  if (["succeeded", "passed", "integrated", "merged"].includes(state)) return "status-success"
+  if (["succeeded", "passed", "integrated", "merged", "accepted"].includes(state))
+    return "status-success"
   if (["failed", "error", "cancelled", "closed"].includes(state)) return "status-danger"
   if (["waiting", "blocked", "paused"].includes(state)) return "status-warning"
   return "text-strong"
@@ -81,26 +94,30 @@ function eventOption(row, target, actions, i18n) {
       direction: "row",
       w: "full",
       minW: 0,
-      px: 10,
-      py: 8,
-      gap: 10,
-      radius: 6,
-      align: "start",
+      px: 8,
+      py: 4,
+      gap: 7,
+      radius: 3,
+      align: "center",
+      fill: selected ? "surface-2" : undefined,
+      help: [title, subtitle, rowTime(row, i18n)].filter(Boolean).join(" · "),
       hover: "surface-hover",
       hoverTransition: "instant",
     },
     [
-      ui.text(rowTime(row, i18n), {
-        size: metrics.mono,
-        mono: true,
-        color: "text-weak",
-        w: 80,
-        shrink: true,
+      ui.text(
+        typeof actions.start === "number" && typeof row.at === "number"
+          ? elapsedLabel(row.at - actions.start)
+          : rowTime(row, i18n),
+        { ...LABEL, mono: true, w: 62, wrap: false, truncate: true },
+      ),
+      ui.box({ w: 5, h: 5, radius: 3, fill: row.status ? colorOf(row.status) : "text-weak" }),
+      ui.text(title, { ...BODY, grow: 1, minW: 0, wrap: false, truncate: true }),
+      ui.text(titleOf(row.status || row.kind), {
+        ...LABEL,
+        color: row.status ? colorOf(row.status) : "text-weak",
+        noWrap: true,
       }),
-      ui.col({ grow: 1, minW: 0, gap: 3 }, [
-        ui.text(title, { ...BODY, weight: "semibold" }),
-        subtitle ? ui.text(subtitle, LABEL) : null,
-      ]),
       row.sessionID
         ? ui.iconButton({
             icon: "arrow-up-right",
@@ -115,23 +132,17 @@ function eventOption(row, target, actions, i18n) {
 
 /** @param {any} row @param {{Date: Function}} i18n @param {((row: any, path: string) => void) | undefined} openFile */
 function inspector(row, i18n, openFile) {
-  if (!row)
-    return ui.col({ ...CARD, key: "event-empty" }, [
-      ui.text("Select an event to inspect it.", LABEL),
-    ])
-  return ui.col({ ...CARD, key: "event-inspector" }, [
+  if (!row) return null
+  return ui.col({ ...CARD, key: "event-inspector", maxH: 155, scrollY: true, gap: 4 }, [
     ui.row(ROW, [
-      ui.text("Event details", { ...BODY, weight: "semibold", grow: 1 }),
+      ui.text(rowTitle(row), { ...BODY, weight: "medium", grow: 1 }),
       ui.text(titleOf(row.status || row.kind), { size: 12, color: colorOf(row.status) }),
     ]),
     ui.row({ ...ROW, wrap: true }, [
       ui.text(rowTime(row, i18n) || "Time unavailable", LABEL),
       ui.text(row.kind ? titleOf(row.kind) : "Recorded event", LABEL),
     ]),
-    row.tool ? ui.text("Tool · " + row.tool, BODY) : null,
-    row.event ? ui.text("Event · " + titleOf(row.event), BODY) : null,
-    row.status ? ui.text("Status · " + titleOf(row.status), BODY) : null,
-    row.from || row.to
+    row.kind !== "check" && (row.from || row.to)
       ? ui.text("Transition · " + [row.from, row.to].filter(Boolean).map(titleOf).join(" → "), BODY)
       : null,
     row.route ? ui.text("Route · " + row.route, { ...LABEL, mono: true }) : null,
@@ -189,27 +200,80 @@ function inspector(row, i18n, openFile) {
   ])
 }
 
-/** @param {any} detail */
-function attemptSummary(detail) {
+/** @param {any} detail @param {number} width */
+function attemptSummary(detail, width) {
   const attempts = Array.isArray(detail?.attempts) ? detail.attempts : []
   if (!attempts.length) return null
-  return ui.col({ ...CARD, key: "attempt-summary" }, [
-    ui.text("Attempts", { ...BODY, weight: "semibold" }),
-    ...attempts.map(
-      /** @param {any} attempt @param {number} index */ (attempt, index) => {
-        const model = attempt?.model
-          ? [attempt.model.providerID || attempt.model.provider, attempt.model.id]
-              .filter(Boolean)
-              .join("/")
-          : ""
-        return ui.row({ ...ROW, key: "attempt:" + (attempt.id || index), wrap: true }, [
-          ui.text("Attempt " + stringOf(attempt.number || index + 1), { ...LABEL, w: 74 }),
-          ui.text(titleOf(attempt.state), { size: 12, color: colorOf(attempt.state) }),
-          model ? ui.text(model, { ...LABEL, mono: true }) : null,
-          attempt.tokenCount ? ui.text(stringOf(attempt.tokenCount) + " tokens", LABEL) : null,
-          attempt.toolCount ? ui.text(stringOf(attempt.toolCount) + " calls", LABEL) : null,
-        ])
+  const complete = attempts.every((/** @type {any} */ a) => Number.isFinite(a.tokenCount))
+  const total = complete
+    ? attempts.reduce((/** @type {number} */ n, /** @type {any} */ a) => n + a.tokenCount, 0)
+    : null
+  return ui.col({ w: "full", key: "attempt-summary", gap: 5 }, [
+    ui.row(ROW, [
+      ui.text("Attempts · " + attempts.length, { ...LABEL, size: 12, grow: 1 }),
+      total !== null ? ui.text(total + " tokens", LABEL) : null,
+    ]),
+    ui.col(
+      {
+        w: "full",
+        gap: 2,
+        pad: 3,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 0.5,
+        radius: 7,
+        maxH: 105,
+        scrollY: true,
       },
+      attempts.map((/** @type {any} */ a, /** @type {number} */ i) => {
+        const model = [a.model?.providerID || a.model?.provider, a.model?.id]
+          .filter(Boolean)
+          .join("/")
+        const tone = colorOf(a.state)
+        return ui.row(
+          {
+            ...ROW,
+            gap: 6,
+            key: "attempt:" + (a.id || i),
+            px: 6,
+            h: 28,
+            shrink: false,
+            radius: 4,
+            fill: "surface-2",
+            help: model,
+          },
+          [
+            ui.text("#" + (a.number || i + 1), { ...LABEL, mono: true }),
+            ui.text(titleOf(a.state), { size: 12, color: tone, noWrap: true }),
+            ui.text(a.model?.id || "", { ...LABEL, minW: 0, grow: 1, wrap: false, truncate: true }),
+            total > 0 && width >= 395
+              ? ui.box({ w: 48, h: 3, radius: 2, fill: "border-base" }, [
+                  ui.box({ w: (48 * a.tokenCount) / total, h: 3, radius: 2, fill: tone }),
+                ])
+              : null,
+            a.tokenCount != null
+              ? ui.text(a.tokenCount + " tok", {
+                  ...LABEL,
+                  w: 65,
+                  textAlign: "end",
+                  wrap: false,
+                  truncate: true,
+                  help: String(a.tokenCount),
+                })
+              : null,
+            a.toolCount != null
+              ? ui.text(a.toolCount + " calls", {
+                  ...LABEL,
+                  w: 48,
+                  textAlign: "end",
+                  wrap: false,
+                  truncate: true,
+                  help: String(a.toolCount),
+                })
+              : null,
+          ],
+        )
+      }),
     ),
   ])
 }
@@ -224,8 +288,7 @@ function timelineRange(rows) {
   if (!times.length) return undefined
   const first = Math.min(...times)
   const last = Math.max(...times)
-  const padding = Math.max(1_000, (last - first) * 0.04)
-  return { start: first - padding, end: Math.max(first + 1_000, last + padding) }
+  return { start: first, end: last }
 }
 
 /** @param {number} value */
@@ -269,7 +332,7 @@ function timelineLanes(rows) {
   const isCheck = (/** @type {any} */ row) => row.kind === "check" || row.event === "check"
   const isCall = (/** @type {any} */ row) => row.kind === "tool" || Boolean(row.tool)
   const isTransition = (/** @type {any} */ row) =>
-    Boolean(row.from || row.to) || row.kind === "transition"
+    row.kind === "transition" || (!isCheck(row) && !isCall(row) && Boolean(row.from || row.to))
   const isFile = (/** @type {any} */ row) => filePaths(row).length > 0
   const attempts = new Map()
   for (const row of rows) {
@@ -291,7 +354,7 @@ function timelineLanes(rows) {
         .filter((/** @type {any} */ value) => typeof value === "number")
       const first = group[0]
       return {
-        ...first,
+        status: null,
         id: first.id,
         attemptID,
         title: "Attempt " + (index + 1),
@@ -314,23 +377,37 @@ function timelineLanes(rows) {
   ].filter((/** @type {any} */ lane) => lane.rows.length)
 }
 
-/** @param {any} view @param {any[]} rows @param {{start:number,end:number}} range @param {number} zoom @param {string|undefined} selectedID @param {Function} select @param {number} width @param {boolean} expanded */
-function visualTimeline(view, rows, range, zoom, selectedID, select, width, expanded) {
-  const lanes = timelineLanes(rows)
+/** @param {any} view @param {any[]} rows @param {{start:number,end:number}} range @param {number} zoom @param {string|undefined} selectedID @param {Function} select @param {number} width @param {boolean} expanded @param {string} filter */
+function visualTimeline(view, rows, range, zoom, selectedID, select, width, expanded, filter) {
+  const lanes =
+    filter === "all"
+      ? timelineLanes(rows)
+      : [
+          {
+            key: filter,
+            label: titleOf(filter),
+            color: filter === "errors" ? "status-danger" : "text-base",
+            rows,
+          },
+        ]
   const duration = Math.max(1, range.end - range.start)
-  const labelWidth = 92
-  const plotWidth = Math.round(Math.max(140, width - 32 - labelWidth - 16) * zoom)
-  const timelineWidth = labelWidth + plotWidth + 16
+  const labelWidth = 94
+  const plotWidth = Math.round(Math.max(130, width - 32 - labelWidth - 20) * zoom)
+  const timelineWidth = labelWidth + plotWidth + 20
   const axisHeight = 26
-  const laneHeight = expanded ? 46 : 28
-  const markHeight = expanded ? 22 : 14
+  const laneHeight = expanded ? 40 : 23
+  const markHeight = expanded ? 20 : 10
   const timelineHeight = axisHeight + lanes.length * laneHeight + 4
   const x = (/** @type {number} */ time) =>
     labelWidth + ((time - range.start) / duration) * plotWidth
-  const ticks = Array.from({ length: 5 }, (_, index) => {
-    const elapsed = (duration * index) / 4
-    return { x: x(range.start + elapsed), label: elapsedLabel(elapsed) }
-  })
+  const divisions = plotWidth < 170 ? 1 : plotWidth < 300 ? 2 : 4
+  const ticks = Array.from(
+    { length: range.start === range.end ? 1 : divisions + 1 },
+    (_, index) => {
+      const elapsed = (duration * index) / divisions
+      return { x: x(range.start + elapsed), label: elapsedLabel(elapsed) }
+    },
+  )
   /** @type {CanvasOp[]} */
   const shapes = ticks.map((tick) => ({
     kind: "line",
@@ -345,8 +422,8 @@ function visualTimeline(view, rows, range, zoom, selectedID, select, width, expa
       kind: "line",
       from: [labelWidth, y],
       to: [labelWidth + plotWidth, y],
-      color: "border-base",
-      width: 1,
+      color: "border-weak",
+      width: 0.5,
     })
   }
   return view.col(
@@ -357,6 +434,8 @@ function visualTimeline(view, rows, range, zoom, selectedID, select, width, expa
       h: timelineHeight,
       minH: timelineHeight,
       fill: "surface-1",
+      border: "border-weak",
+      borderWidth: 0.5,
       radius: 6,
     },
     [
@@ -408,7 +487,9 @@ function visualTimeline(view, rows, range, zoom, selectedID, select, width, expa
               w: markWidth,
               h: markHeight,
               radius: 2,
-              fill: colorOf(span.row.status) === "status-danger" ? "status-danger" : lane.color,
+              fill: ["status-danger", "status-success"].includes(colorOf(span.row.status))
+                ? colorOf(span.row.status)
+                : lane.color,
               opacity: span.row.id === selectedID ? 1 : 0.85,
               border: span.row.id === selectedID ? "text-strong" : undefined,
               role: "button",
@@ -441,7 +522,7 @@ function renderTaskTrajectory(view, state, actions, /** @type {{Date: Function}}
   const selected = rows.find((row) => row.id === state?.selectedID)
   const filter = state?.filter || "all"
   const filteredRows = rows.filter((row) => {
-    if (filter === "tools") return row.kind === "tool"
+    if (filter === "tools") return row.kind === "tool" || Boolean(row.tool)
     if (filter === "checks") return row.kind === "check" || row.event === "check"
     if (filter === "errors")
       return row.kind === "assistant-error" || ["failed", "error"].includes(row.status)
@@ -470,18 +551,18 @@ function renderTaskTrajectory(view, state, actions, /** @type {{Date: Function}}
       h: "full",
       minH: 0,
       minW: 0,
-      gap: 10,
+      gap: 8,
       px: 16,
-      py: 12,
+      py: 10,
+      scrollY: true,
       shrink: true,
     },
     [
       v.row({ ...ROW, key: "trajectory-header", wrap: true }, [
-        v.text("Trajectory", { size: metrics.title, weight: "semibold" }),
         v.text(detail.reference || "Task", {
-          size: 12,
-          mono: true,
-          color: "text-weak",
+          size: 13,
+          weight: "medium",
+          color: "text-strong",
           grow: 1,
           shrink: true,
         }),
@@ -524,7 +605,8 @@ function renderTaskTrajectory(view, state, actions, /** @type {{Date: Function}}
           : null,
         back
           ? v.button({
-              text: "Back to Tasks",
+              text: "Tasks",
+              label: "Back to Tasks",
               size: "small",
               variant: "ghost",
               onPress: () => back(),
@@ -532,21 +614,38 @@ function renderTaskTrajectory(view, state, actions, /** @type {{Date: Function}}
           : null,
       ]),
       v.text(detail.task?.proposal?.objective || "Task trajectory", {
-        size: 16,
-        weight: "semibold",
+        size: 13,
+        lineHeight: 16,
+        weight: "medium",
         wrap: true,
         shrink: true,
       }),
       v.row({ ...ROW, key: "trajectory-summary", wrap: true }, [
         v.text(
-          page
-            ? rows.length + " of " + page.total + " recorded events in this window"
-            : "Loading recorded events…",
+          page ? rows.length + " / " + page.total + " events" : "Loading recorded events…",
           LABEL,
         ),
-        scope.id ? v.text("Session " + scope.id, { ...LABEL, mono: true }) : null,
+        range
+          ? v.text(elapsedLabel(range.end - range.start).slice(1) + " span", {
+              ...LABEL,
+              help: "Time between the first and last events on this page",
+            })
+          : null,
+        scope.id
+          ? v.text(scope.id, {
+              ...LABEL,
+              mono: true,
+              minW: 0,
+              grow: 1,
+              wrap: false,
+              truncate: true,
+              help: scope.id,
+              textAlign: "end",
+            })
+          : null,
         state?.busy && page ? v.text("Updating…", { ...LABEL, color: "status-info" }) : null,
       ]),
+      !state.expanded ? attemptSummary(detail, state.width ?? 480) : null,
       state?.error
         ? v.col({ ...CARD, key: "trajectory-error" }, [
             v.text("Trajectory could not be read", {
@@ -578,137 +677,179 @@ function renderTaskTrajectory(view, state, actions, /** @type {{Date: Function}}
           ])
         : null,
       rows.length
-        ? v.col({ key: "trajectory-timeline", w: "full", minH: 0, grow: 1, gap: 8, shrink: true }, [
-            v.row({ ...ROW, key: "timeline-toolbar", wrap: true }, [
-              v.text("Timeline", { ...BODY, weight: "semibold", grow: 1 }),
-              ...["all", "tools", "checks", "errors"].map((value) =>
+        ? v.col(
+            {
+              key: "trajectory-timeline",
+              w: "full",
+              minH: state.expanded ? 290 : selected ? 270 : 345,
+              grow: 1,
+              gap: 8,
+              shrink: true,
+            },
+            [
+              v.row({ ...ROW, key: "timeline-toolbar", gap: 2, wrap: true }, [
+                v.text("Activity", { ...LABEL, size: 12, grow: 1 }),
                 v.button({
-                  key: "filter:" + value,
-                  text: titleOf(value),
+                  key: "timeline-zoom-out",
+                  text: "−",
                   size: "small",
-                  variant: filter === value ? "outline" : "ghost",
-                  pressed: filter === value,
-                  onPress: () => actions.filter?.(value),
+                  variant: "ghost",
+                  disabled: timelineZoom <= 1,
+                  label: "Zoom out timeline",
+                  onPress: () => actions.zoom?.(-1),
                 }),
-              ),
-              v.button({
-                key: "timeline-zoom-out",
-                text: "−",
-                size: "small",
-                variant: "ghost",
-                disabled: timelineZoom <= 1,
-                label: "Zoom out timeline",
-                onPress: () => actions.zoom?.(-1),
-              }),
-              v.button({
-                key: "timeline-zoom-in",
-                text: "+",
-                size: "small",
-                variant: "ghost",
-                disabled: timelineZoom >= 4,
-                label: "Zoom in timeline",
-                onPress: () => actions.zoom?.(1),
-              }),
-              v.button({
-                key: "timeline-fit",
-                text: "Fit",
-                size: "small",
-                variant: "ghost",
-                disabled: timelineZoom <= 1,
-                onPress: () => actions.fit?.(),
-              }),
-              v.button({
-                key: "timeline-expand",
-                text: state.expanded ? "Show events" : "Expand timeline",
-                size: "small",
-                variant: "ghost",
-                onPress: () => actions.expand?.(),
-              }),
-              v.button({
-                key: "timeline-previous-event",
-                text: "‹",
-                size: "small",
-                variant: "ghost",
-                label: "Previous event",
-                disabled: selectedIndex <= 0,
-                onPress: () => selectedIndex > 0 && select(filteredRows[selectedIndex - 1].id),
-              }),
-              v.button({
-                key: "timeline-next-event",
-                text: "›",
-                size: "small",
-                variant: "ghost",
-                label: "Next event",
-                disabled: selectedIndex < 0 || selectedIndex >= filteredRows.length - 1,
-                onPress: () =>
-                  selectedIndex >= 0 &&
-                  selectedIndex < filteredRows.length - 1 &&
-                  select(filteredRows[selectedIndex + 1].id),
-              }),
-            ]),
-            range
-              ? v.col(
-                  {
-                    key: "timeline-visual-scroll",
-                    w: "full",
-                    minW: 0,
-                    maxH: 250,
-                    scrollX: true,
-                    dragAxis: "x",
-                  },
-                  [
-                    visualTimeline(
-                      v,
-                      rows,
-                      range,
-                      timelineZoom,
-                      state?.selectedID,
-                      select,
-                      state.width ?? 480,
-                      Boolean(state.expanded),
+                v.button({
+                  key: "timeline-zoom-in",
+                  text: "+",
+                  size: "small",
+                  variant: "ghost",
+                  disabled: timelineZoom >= 4,
+                  label: "Zoom in timeline",
+                  onPress: () => actions.zoom?.(1),
+                }),
+                v.button({
+                  key: "timeline-fit",
+                  text: "Fit",
+                  size: "small",
+                  variant: "ghost",
+                  disabled: timelineZoom <= 1,
+                  onPress: () => actions.fit?.(),
+                }),
+                v.button({
+                  key: "timeline-expand",
+                  text: state.expanded ? "Show events" : "Expand",
+                  size: "small",
+                  variant: "ghost",
+                  onPress: () => actions.expand?.(),
+                }),
+              ]),
+              !filteredRows.length
+                ? null
+                : range
+                  ? v.col(
+                      {
+                        key: "timeline-visual-scroll",
+                        w: "full",
+                        minW: 0,
+                        maxH: 250,
+                        scrollX: true,
+                        dragAxis: "x",
+                      },
+                      [
+                        visualTimeline(
+                          v,
+                          filteredRows,
+                          range,
+                          timelineZoom,
+                          state?.selectedID,
+                          select,
+                          state.width ?? 480,
+                          Boolean(state.expanded),
+                          filter,
+                        ),
+                      ],
+                    )
+                  : v.text(
+                      "Recorded events do not include timing data for a visual timeline.",
+                      LABEL,
                     ),
-                  ],
-                )
-              : v.text("Recorded events do not include timing data for a visual timeline.", LABEL),
-            state.expanded
-              ? null
-              : filteredRows.length
-                ? v.col(
+              v.row({ ...ROW, gap: 2, wrap: true }, [
+                v.text("Events", { ...LABEL, size: 12, grow: 1 }),
+                ...["all", "tools", "checks", "errors"].map((value) =>
+                  v.row(
                     {
-                      key: "trajectory-events-scroll",
-                      w: "full",
-                      grow: 1,
-                      minH: 0,
-                      shrink: true,
-                      clip: true,
-                      scrollY: true,
+                      key: "filter:" + value,
+                      label: titleOf(value),
+                      role: "button",
+                      focusable: true,
+                      cursor: "pointer",
+                      px: 5,
+                      h: 22,
+                      align: "center",
+                      radius: 4,
+                      hover: "surface-hover",
+                      fill: filter === value ? "surface-2" : undefined,
+                      onPress: () => actions.filter?.(value),
                     },
                     [
-                      v.listbox(
-                        {
-                          key: "trajectory-events",
-                          label: "Trajectory events",
-                          w: "full",
-                          minH: 0,
-                          gap: 4,
-                        },
-                        filteredRows.map(
-                          /** @param {any} row */ (row) =>
-                            eventOption(
-                              row,
-                              target,
-                              { ...actions, selectedID: state?.selectedID, select, openSession },
-                              date,
-                            ),
-                        ),
-                      ),
+                      v.text(titleOf(value), {
+                        size: 11,
+                        color: filter === value ? "text-strong" : "text-weak",
+                      }),
                     ],
-                  )
-                : v.text("No events match this filter.", LABEL),
-          ])
+                  ),
+                ),
+                v.button({
+                  key: "timeline-previous-event",
+                  text: "‹",
+                  size: "small",
+                  variant: "ghost",
+                  label: "Previous event",
+                  disabled: selectedIndex <= 0,
+                  onPress: () => selectedIndex > 0 && select(filteredRows[selectedIndex - 1].id),
+                }),
+                v.button({
+                  key: "timeline-next-event",
+                  text: "›",
+                  size: "small",
+                  variant: "ghost",
+                  label: "Next event",
+                  disabled: selectedIndex < 0 || selectedIndex >= filteredRows.length - 1,
+                  onPress: () =>
+                    selectedIndex >= 0 &&
+                    selectedIndex < filteredRows.length - 1 &&
+                    select(filteredRows[selectedIndex + 1].id),
+                }),
+              ]),
+              state.expanded
+                ? null
+                : filteredRows.length
+                  ? v.col(
+                      {
+                        key: "trajectory-events-scroll",
+                        w: "full",
+                        grow: 1,
+                        minH: 0,
+                        shrink: true,
+                        clip: true,
+                        scrollY: true,
+                      },
+                      [
+                        v.listbox(
+                          {
+                            key: "trajectory-events",
+                            label: "Trajectory events",
+                            w: "full",
+                            minH: 0,
+                            gap: 0,
+                            border: "border-weak",
+                            borderWidth: 0.5,
+                            radius: 6,
+                          },
+                          filteredRows.map(
+                            /** @param {any} row */ (row) =>
+                              eventOption(
+                                row,
+                                target,
+                                {
+                                  ...actions,
+                                  start: range?.start,
+                                  selectedID: state?.selectedID,
+                                  select,
+                                  openSession,
+                                },
+                                date,
+                              ),
+                          ),
+                        ),
+                      ],
+                    )
+                  : v.text("No events match this filter.", LABEL),
+            ],
+          )
         : null,
       inspector(selected, date, actions.openFile),
-      attemptSummary(detail),
+
       page && (state?.cursors?.length || page.next)
         ? v.row({ ...ROW, key: "trajectory-pages", wrap: true }, [
             v.button({
@@ -757,9 +898,10 @@ function renderTrajectoryBrowser(view, state, actions) {
       h: "full",
       minH: 0,
       minW: 0,
-      gap: 10,
+      gap: 8,
       px: 16,
-      py: 12,
+      py: 10,
+      scrollY: true,
       shrink: true,
     },
     [
@@ -1134,11 +1276,12 @@ function registerTaskTrajectory(ctx, rpc, options = {}) {
             previous: () => void read(cursors.slice(0, -1)),
             next: () => page?.next && void read([...cursors, page.next]),
             select: (/** @type {string} */ id) => {
-              selectedID = id
+              selectedID = selectedID === id ? "" : id
               changed.Fire()
             },
             filter: (/** @type {string} */ value) => {
               filter = value
+              selectedID = ""
               changed.Fire()
             },
             zoom: (/** @type {number} */ direction) => {

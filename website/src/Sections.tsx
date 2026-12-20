@@ -289,7 +289,7 @@ const stations = [
     name: "Scheduler",
     verb: "Isolate and dispatch",
     detail:
-      "Resolves dependencies, spins up isolated OpenCode git worktrees (or serializes overlapping scopes), and routes each task to its assigned persona and model.",
+      "Resolves dependencies and routes each task to its assigned persona and model in a shared checkout or an isolated worktree.",
     you: false,
   },
   {
@@ -612,13 +612,12 @@ export function Parts() {
                 Scheduler
               </h3>
             </div>
-            <p {...stylex.props(pt.deck)}>Isolated worktrees. Durable task state.</p>
+            <p {...stylex.props(pt.deck)}>One queue, three ways to deliver.</p>
             <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
             <p {...stylex.props(s.body)}>
-              The runtime schedules your dependency graph in SQLite-backed state machines.
-              Non-overlapping tasks run concurrently in OpenCode-managed git worktrees; overlapping
-              write scopes serialize automatically, and every attempt persists across retries and
-              recovery handoffs.
+              Independent changes can run in parallel in separate worktrees, even when they touch
+              the same files. For a single combined change, workers take turns in a shared checkout.
+              When a PR needs code from another open PR, ask for a stack with <Code>gh stack</Code>.
             </p>
             <p {...stylex.props(s.body)}>
               Manage the queue, inspect dependencies, and unblock held tasks in the{" "}
@@ -655,7 +654,8 @@ export function Parts() {
               Open <strong {...stylex.props(s.strong)}>Radar</strong> (<Code>/lz-radar</Code>) to
               watch Architect and every running worker without clicking between chat tabs. Spot held
               workers waiting on a question, inspect live tool calls, and jump straight to any task
-              or attempt.
+              or attempt. Enable Developer mode in LAZERS settings to inspect runtime state machines
+              and transitions in a local browser.
             </p>
             <dl {...stylex.props(pt.spec)}>
               <dt {...stylex.props(pt.specTerm)}>Monitor</dt>
@@ -665,15 +665,12 @@ export function Parts() {
               </dd>
               <dt {...stylex.props(pt.specTerm)}>Map</dt>
               <dd {...stylex.props(pt.specDef)}>
-                Interactive dependency tree connecting plans, tasks, and active worker sessions
+                Explore the session tree, workers, and queued or held tasks
               </dd>
               <dt {...stylex.props(pt.specTerm)}>Flow</dt>
               <dd {...stylex.props(pt.specDef)}>
-                Live{" "}
-                <a href={links.xstate} {...stylex.props(t.inkLink)}>
-                  XState
-                </a>{" "}
-                runner diagram showing exact lifecycle state and what each task waits on
+                Follow calls from each session to its models, tools, and services. Pulses mark work
+                in progress.
               </dd>
             </dl>
             <Demo def={DEMOS.radar} label="Live demo of the Radar panel" />
@@ -735,13 +732,13 @@ export function Parts() {
 
 const releasePanels = [
   {
-    name: "Changes",
+    name: "Task review",
     file: "changes.webp",
     width: 1440,
     height: 780,
     alt: "A task comparison in OpenCode with a pinned commit range, highlighted code changes and symbol sections.",
     description:
-      "0.3.2 keeps task and plan review pinned to the exact commit range, with symbol navigation and line discussion.",
+      "Review a task's pinned commit range, highlighted changes, symbols, and line discussion alongside the native Tasks and Trajectory surfaces.",
   },
 ]
 
@@ -903,26 +900,23 @@ export function Checked() {
                 executes the suite and captures the receipt.
               </p>
               <p {...stylex.props(s.body)}>
-                On every candidate, LAZERS runs your task&rsquo;s verification commands alongside an
-                embedded{" "}
+                LAZERS runs your project checks and records the results. A{" "}
                 <a href={links.fallow} {...stylex.props(ck.noteLink)}>
                   Fallow
                 </a>{" "}
-                WebAssembly static-analysis audit for dead code, duplication, and complexity. A
-                failing command stops the attempt before review. Fallow findings return to the
-                worker for one repair pass; remaining findings go with the verification receipts to
-                Architect, which reviews the diff and integrates it into your branch&mdash;under
-                your normal OpenCode permissions, while you decide when to publish.
+                audit flags dead code, duplication, and complexity. The Architect can review the
+                findings alongside the diff. Changes stay local by default. Request GitHub delivery
+                to track CI, review feedback, and merge status with PR Watch.
               </p>
             </div>
           </div>
           <aside aria-labelledby="models-title" {...stylex.props(ck.side)}>
             <h3 id="models-title" {...stylex.props(t.display, ck.sideName)}>
-              Models
+              Agents
             </h3>
             <p {...stylex.props(s.body, ck.sideBody)}>
               Put frontier reasoning where judgment lives and faster models on focused execution.{" "}
-              <code {...stylex.props(s.code, ck.code)}>/lz-models</code> routes specific providers,
+              <code {...stylex.props(s.code, ck.code)}>/lz-agents</code> routes specific providers,
               models, and effort levels to each role and Implementor persona.
             </p>
             <ul aria-label="Specialist personas" {...stylex.props(ck.levels)}>
@@ -939,7 +933,7 @@ export function Checked() {
                 <span>fast, surgical code edits</span>
               </li>
             </ul>
-            <Demo def={DEMOS.models} label="Live demo of the Models panel" tone="ink" />
+            <Demo def={DEMOS.models} label="Live demo of the Agents panel" tone="ink" />
             <p {...stylex.props(s.body, ck.sideBody)}>
               In <strong {...stylex.props(s.strong)}>Compare</strong>, LAZERS prices your measured
               token usage (including retries) against configured catalogs such as{" "}
@@ -950,7 +944,8 @@ export function Checked() {
               change.
             </p>
             <p {...stylex.props(ck.note)}>
-              LAZERS also offers optional on-device dictation and read-aloud.{" "}
+              The native extension does not bundle local voice inference. The browser demo below is
+              a separate, optional experiment.{" "}
               <a href="#local" {...stylex.props(ck.noteLink)}>
                 See how local inference works
               </a>
@@ -1025,17 +1020,17 @@ export function Local() {
     <section id="local" aria-labelledby="local-title" {...stylex.props(s.section, lc.section)}>
       <Seam />
       <div {...stylex.props(s.inner)}>
-        <Heading id="local-title">Voice on your GPU</Heading>
+        <Heading id="local-title">Optional browser voice demo</Heading>
         <div {...stylex.props(lc.top)}>
           <div>
-            <p {...stylex.props(lc.statement)}>Optional. Off until you flip the switch.</p>
+            <p {...stylex.props(lc.statement)}>A separate browser experiment.</p>
             <div {...stylex.props(lc.copy)}>
               <p {...stylex.props(s.lead)}>
-                LAZERS uses a{" "}
+                This website can run a separate{" "}
                 <a href={links.liquid} {...stylex.props(t.inkLink)}>
                   Liquid AI
                 </a>{" "}
-                model that runs inside the OpenCode Desktop window on WebGPU through{" "}
+                model in your browser tab on WebGPU through{" "}
                 <a href={links.runntime} {...stylex.props(t.inkLink)}>
                   ruNNtime
                 </a>{" "}
@@ -1043,7 +1038,8 @@ export function Local() {
                 <a href={links.typegpu} {...stylex.props(t.inkLink)}>
                   TypeGPU
                 </a>
-                . Turn on local inference to handle dictation and read-aloud on your device.
+                . It is not part of the native LAZERS extension and does not change your OpenCode
+                installation.
               </p>
               <p {...stylex.props(s.body)}>
                 <strong {...stylex.props(s.strong)}>System One decisions &amp; task review:</strong>{" "}
@@ -1053,8 +1049,7 @@ export function Local() {
                 handle those decisions.
               </p>
               <p {...stylex.props(s.body)}>
-                <strong {...stylex.props(s.strong)}>On-device dictation and read-aloud:</strong> The
-                ~2B multimodal{" "}
+                <strong {...stylex.props(s.strong)}>Browser-only voice:</strong> The ~2B multimodal{" "}
                 <a href={links.omni} {...stylex.props(t.inkLink)}>
                   LFM3-Omni-2B
                 </a>{" "}
@@ -1078,7 +1073,7 @@ export function Local() {
           <div {...stylex.props(lc.fact)}>
             <dt {...stylex.props(lc.factKey)}>How it runs</dt>
             <dd {...stylex.props(lc.factDef)}>
-              Inside the OpenCode Desktop window on WebGPU via{" "}
+              Inside this browser tab on WebGPU via{" "}
               <a href={links.runntime} {...stylex.props(t.inkLink)}>
                 ruNNtime
               </a>
@@ -1100,31 +1095,29 @@ export function Local() {
             </dd>
           </div>
           <div {...stylex.props(lc.fact)}>
-            <dt {...stylex.props(lc.factKey)}>Audio controls</dt>
+            <dt {...stylex.props(lc.factKey)}>Browser controls</dt>
             <dd {...stylex.props(lc.factDef)}>
-              Master switch{" "}
-              <strong {...stylex.props(s.strong)}>Run local models on this device</strong> in
-              Settings &rarr; LAZERS, then choose Dictation, Read aloud, or both.
+              This browser demo starts only after you interact with it. It does not add a voice
+              control to the native Settings page.
             </dd>
           </div>
           <div {...stylex.props(lc.fact)}>
-            <dt {...stylex.props(lc.factKey)}>GPU memory</dt>
+            <dt {...stylex.props(lc.factKey)}>Browser storage</dt>
             <dd {...stylex.props(lc.factDef)}>
-              <strong {...stylex.props(s.strong)}>Keep model loaded</strong> controls how long an
-              idle model stays in VRAM (always, 1, 5, or 15 minutes). Turning the master switch off
-              releases GPU memory immediately.
+              The model stays in this browser's cache until you remove the site data. Browser GPU
+              limits and storage availability vary by device.
             </dd>
           </div>
           <div {...stylex.props(lc.fact)}>
             <dt {...stylex.props(lc.factKey)}>Status &amp; disk</dt>
             <dd {...stylex.props(lc.factDef)}>
-              The session-header indicator shows Loading, Available, Working, or Error while on.
-              Cached weights stay on disk until you remove them in Settings.
+              The demo reports Loading, Available, Working, or Error in its own panel. It has no
+              connection to an OpenCode project or LAZERS task state.
             </dd>
           </div>
         </dl>
         <p {...stylex.props(lc.note)}>
-          Full settings and behavior in the{" "}
+          The native extension's settings and behavior are documented in the{" "}
           <a href={links.controls} {...stylex.props(t.inkLink)}>
             user controls reference
           </a>

@@ -1,0 +1,270 @@
+--- a/apps/desktop/embed_plugins.rs
++++ b/apps/desktop/embed_plugins.rs
+@@ -174,6 +174,7 @@
+             continue;
+         }
+         let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
++        if wasm && id != "lazers" { continue; }
+         if wasm
+             && (WASM_EXCLUDED_PLUGINS.contains(&id.as_str())
+                 || (id == "microsoft-office" && !office))
+@@ -497,7 +498,7 @@
+                 continue;
+             }
+             let under = |dir: &str, ext: &str| name.ends_with(ext) && path.parent().is_some_and(|p| p.ends_with(dir));
+-            let keep = is_script(&name) || name == "plugin.toml" || under("locales", ".json") || under("locales/fill", ".json") || under("icons", ".svg");
++            let keep = name == "radar-pulses.wgsl" || is_script(&name) || name == "plugin.toml" || under("locales", ".json") || under("locales/fill", ".json") || under("icons", ".svg");
+             if let (true, Ok(rel)) = (keep, path.strip_prefix(root)) {
+                 let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                 out.push((rel.join("/"), path));
+--- a/apps/desktop/src/app.rs
++++ b/apps/desktop/src/app.rs
+@@ -78,6 +78,10 @@
+
+ #[derive(Default)]
+ pub struct App {
++    #[cfg(feature = "web-preview")]
++    pub demo: rune::Tracked<String>,
++    #[cfg(feature = "web-preview")]
++    pub demo_panel: rune::Tracked<String>,
+     /// Decoupled shell kernel registries (lifecycle scheduler, tracked feature slots, overlays,
+     /// and commands).
+     pub kernel: opencode_kernel::Kernel<App>,
+@@ -337,7 +341,6 @@
+         let mut app = Self::empty();
+         *app.window = windows::Window::unsaved();
+         app.load_fixture(FIXTURE);
+-        crate::stories::scenes::streaming_scene(&mut app);
+         app.finish_bootstrap(false);
+         app
+     }
+--- a/apps/desktop/src/lib.rs
++++ b/apps/desktop/src/lib.rs
+@@ -437,7 +437,7 @@
+         // and non-eligible Windows adapters).
+         .resize_sync(rune::ResizeSync::On);
+     #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
+-    let app = if stories::playground_enabled() {
++    let app = if !cfg!(feature = "web-preview") && stories::playground_enabled() {
+         app.playground(stories::playground())
+     } else {
+         app
+--- a/apps/desktop/src/plugin_host/services/net/mod.rs
++++ b/apps/desktop/src/plugin_host/services/net/mod.rs
+@@ -281,6 +281,22 @@
+         None => serde_json::json!({}),
+         Some(v) => serde_json::json!({ "input": Data::from_val(ctx, v).to_json() }),
+     });
++    #[cfg(feature = "web-preview")]
++    if rpc_id == "lazers.tasks" {
++        use wasm_bindgen::prelude::*;
++        #[wasm_bindgen]
++        extern "C" {
++            fn demoRead(method: &str, input: &str) -> String;
++        }
++        let json = demoRead(method, &body.as_ref().unwrap()["input"].to_string());
++        done.resolve(spec::ServerResponse {
++            ok: !json.is_empty(), status: if json.is_empty() { 403 } else { 200 },
++            json: serde_json::from_str(&json).ok(),
++            error: json.is_empty().then(|| "This demo uses sample data.".into()),
++            ..Default::default()
++        });
++        return Ok(());
++    }
+     let path = format!(
+         "/api/rpc/{}/{}",
+         super::session::encode_uri(rpc_id),
+--- a/apps/desktop/src/plugin_host/services/shaders.rs
++++ b/apps/desktop/src/plugin_host/services/shaders.rs
+@@ -207,11 +207,6 @@
+ /// Refreshes cached GPU compilation statuses from `cx` during the root window view.
+ /// Zero-cost when no plugin has registered a shader.
+ pub(crate) fn sync_statuses(app: &App, cx: &rune::Cx<App>) {
+-    #[cfg(target_arch = "wasm32")]
+-    {
+-        let _ = (app, cx);
+-    }
+-    #[cfg(not(target_arch = "wasm32"))]
+     {
+         let Some(cell) = app.kernel.slots.try_untracked(&PLUGIN_SHADERS) else { return };
+         let specs: Vec<(u64, Arc<ShaderSpec>)> = {
+@@ -304,7 +299,6 @@
+     el
+ }
+
+-#[cfg(not(target_arch = "wasm32"))]
+ #[allow(clippy::too_many_arguments)]
+ pub(crate) fn build_element_shader(
+     store: &ShaderStore,
+@@ -418,32 +412,24 @@
+ }
+
+ fn create_shader(app: &App, plugin: &str, vm: Option<u64>, source: String, entry_point: Option<String>) -> Option<String> {
+-    #[cfg(target_arch = "wasm32")]
+-    {
+-        let _ = (app, plugin, vm, source, entry_point);
+-        None
+-    }
+-    #[cfg(not(target_arch = "wasm32"))]
+-    {
+-        if source.is_empty() || source.len() > MAX_WGSL_BYTES {
+-            return None;
+-        }
+-        let entry = entry_point.unwrap_or_else(|| "fs_main".to_owned());
+-        if !valid_entry_point(&entry, MAX_ENTRY_LEN) {
+-            return None;
+-        }
+-        let mut store = app.kernel.slots.untracked(&PLUGIN_SHADERS).borrow_mut();
+-        if store.count_shaders(plugin) >= MAX_SHADERS_PER_PLUGIN {
+-            return None;
+-        }
+-        let spec = Arc::new(ShaderSpec::with_entry_point(source, entry));
+-        let id = store.alloc_id("sh");
+-        store.shaders.insert(id.clone(), ShaderEntry { plugin: plugin.to_owned(), vm, spec });
+-        store.bump();
+-        drop(store);
+-        schedule_slot_touch(app);
+-        Some(id)
+-    }
++    if source.is_empty() || source.len() > MAX_WGSL_BYTES {
++        return None;
++    }
++    let entry = entry_point.unwrap_or_else(|| "fs_main".to_owned());
++    if !valid_entry_point(&entry, MAX_ENTRY_LEN) {
++        return None;
++    }
++    let mut store = app.kernel.slots.untracked(&PLUGIN_SHADERS).borrow_mut();
++    if store.count_shaders(plugin) >= MAX_SHADERS_PER_PLUGIN {
++        return None;
++    }
++    let spec = Arc::new(ShaderSpec::with_entry_point(source, entry));
++    let id = store.alloc_id("sh");
++    store.shaders.insert(id.clone(), ShaderEntry { plugin: plugin.to_owned(), vm, spec });
++    store.bump();
++    drop(store);
++    schedule_slot_touch(app);
++    Some(id)
+ }
+
+ struct ShadersHost(Rc<Vmx>);
+--- a/apps/desktop/src/plugin_host/ui/panels.rs
++++ b/apps/desktop/src/plugin_host/ui/panels.rs
+@@ -488,6 +488,8 @@
+     if !ctx.mobile {
+         (ctx.pane.name(), compact).hash(&mut ph);
+     }
++    #[cfg(feature = "web-preview")]
++    app.demo.hash(&mut ph);
+     nested_data.is_some().hash(&mut ph);
+     if let Some(nd) = nested_data {
+         hash_json(nd, &mut ph);
+@@ -508,6 +510,16 @@
+             ("width", Data::Integer(w_px)),
+             ("height", Data::Integer(h_px)),
+         ]);
++        #[cfg(feature = "web-preview")]
++        if let Data::Map(fields) = &mut data {
++            fields.insert("demo".into(), Data::String((*app.demo).clone()));
++            use wasm_bindgen::prelude::*;
++            #[wasm_bindgen]
++            extern "C" {
++                fn panelDrawn(panel: &str);
++            }
++            panelDrawn(&ctx.tab.id);
++        }
+         if !ctx.mobile && let Data::Map(fields) = &mut data {
+             fields.insert("pane".to_owned(), Data::String(ctx.pane.name().to_owned()));
+             fields.insert("compact".to_owned(), Data::Bool(compact));
+--- a/apps/desktop/src/plugin_host/ui/shader.rs
++++ b/apps/desktop/src/plugin_host/ui/shader.rs
+@@ -1,18 +1,17 @@
+-//! `ui.shader` host node: applies a custom WGSL fragment shader (desktop, requires `shaders`)
+-//! and/or a `ColorMatrix` filter (desktop and `wasm32`) to its child subtree.
+-//! On `wasm32`, returns the filtered subtree before any native shader capability check or branch.
++//! `ui.shader` host node: applies a custom WGSL fragment shader and/or a `ColorMatrix`
++//! filter to its child subtree. Element shaders are available on native and wasm32 Rune
++//! renderers; window-level shaders remain a native-only capability.
+
+ #![forbid(unsafe_code)]
+
+ use rune::{El, col, el};
+ use rune_psychoscript::NodeArgs;
+
+-use crate::plugin_host::services::shaders::parse_color_filter;
+-#[cfg(not(target_arch = "wasm32"))]
+ use crate::plugin_host::services::shaders::{
+     PLUGIN_SHADERS, build_element_shader, parse_pending, parse_texture_refs, parse_uniform_vec,
+     resolve_texture_refs,
+ };
++use crate::plugin_host::services::shaders::parse_color_filter;
+
+ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
+     let children = std::mem::take(&mut a.children);
+@@ -28,13 +27,6 @@
+         out = out.color_matrix(matrix);
+     }
+
+-    #[cfg(target_arch = "wasm32")]
+-    {
+-        let _ = a.string("shader");
+-        return Ok(out);
+-    }
+-
+-    #[cfg(not(target_arch = "wasm32"))]
+     {
+         let Some(shader_id) = a.string("shader").filter(|s| !s.is_empty()).map(str::to_owned) else {
+             return Ok(out);
+--- a/apps/desktop/src/shell/view/mod.rs
++++ b/apps/desktop/src/shell/view/mod.rs
+@@ -242,6 +242,20 @@
+         }
+         None if s.window.is_settings() => settings_window::shell(s, cx),
+         None if crate::servers::connect_screen::should_show(s) => crate::servers::connect_screen::view(s, p, cx),
++        #[cfg(feature = "web-preview")]
++        None => {
++            let _ = rune::Tracked::version(&s.plugins);
++            let _ = &*s.demo;
++            crate::plugin_host::services::shaders::sync_statuses(s, cx);
++            crate::plugin_host::panels::render(s, p, &crate::panels::PanelViewCtx {
++                plugin: "lazers", session_id: "ses-demo", directory: "/workspace/lazers-demo",
++                project_id: "demo-project", pane: crate::panels::SessionPane::Side,
++                pane_size: cx.window_size(), env_scale: opencode_ui::scroller::device_scale(),
++                tab: &crate::panels::PanelTabDesc::new(s.demo_panel.as_str(), s.demo_panel.as_str()),
++                visible: true, focused: true, mobile: false,
++            })
++        }
++        #[cfg(not(feature = "web-preview"))]
+         None => shell(s, cx, zoom),
+     };
+     inner = inner
+--- a/apps/desktop/src/shell/web_api.rs
++++ b/apps/desktop/src/shell/web_api.rs
+@@ -39,6 +39,10 @@
+     crate::rune_app(spec)
+ }
+ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
++    #[cfg(feature = "web-preview")]
++    if now < 15.0 && !crate::plugin_host::ensure_plugin_running(s, "lazers") {
++        tx.wake_after(std::time::Duration::from_millis(100));
++    }
+     crate::poll(s, now, tx)
+ }
+ pub fn rest(s: &mut App, tx: &mut Tx) -> bool {
+--- a/apps/web/src/web.rs
++++ b/apps/web/src/web.rs
+@@ -161,6 +161,15 @@
+         };
+         let app = attach_fonts(web_api::rune_app(app_spec).args(args));
+         let handle = app.handle();
++        let updates = handle.clone();
++        let change = Closure::<dyn FnMut(String, String)>::new(move |panel: String, value: String| {
++            updates.update(move |s, _| {
++                *s.demo_panel = panel;
++                *s.demo = value;
++            });
++        });
++        js_sys::Reflect::set(&js_sys::global(), &"updatePanel".into(), change.as_ref()).unwrap();
++        change.forget();
+         let wake = web_api::launch_inbox_waker(handle.clone());
+         let i18n_wake = wake.clone();
+         opencode_i18n::on_loaded(move || i18n_wake());

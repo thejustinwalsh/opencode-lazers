@@ -8,6 +8,7 @@
  * 3. Writes the compiled stories as JSON beside it and prints the byte cost.
  */
 import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 import { fileURLToPath } from "node:url"
 import { join } from "node:path"
@@ -17,6 +18,9 @@ import { compile, dataAt } from "../website/demo/src/story.ts"
 import { readers, stories } from "../website/demo/stories/index.ts"
 import { DEMOS } from "../website/src/demos.ts"
 
+import { frame as trajectory } from "../website/demo/src/panels/trajectory-rune.ts"
+import { frame as radar } from "../website/demo/src/panels/radar-rune.ts"
+import { frame as models } from "../website/demo/src/panels/models-rune.ts"
 const root = fileURLToPath(new URL("../website/demo", import.meta.url))
 const outDir = fileURLToPath(new URL("../website/public/demo", import.meta.url))
 
@@ -102,6 +106,7 @@ await build({
   logLevel: "warn",
   plugins: [solid()],
   define: {
+    __RUNE__: JSON.stringify(existsSync(join(outDir, "../rune/runtime.bin"))),
     "process.env.NODE_ENV": JSON.stringify("production"),
     __LAZERS_RADAR_WORKER_SOURCE__: JSON.stringify(""),
   },
@@ -110,7 +115,25 @@ await build({
 })
 await mkdir(join(outDir, "stories"), { recursive: true })
 for (const source of stories) {
-  await writeFile(join(outDir, "stories", `${source.id}.json`), JSON.stringify(compile(source)))
+  const story = compile(source)
+  await writeFile(join(outDir, "stories", `${source.id}.json`), JSON.stringify(story))
+  if (story.panel === "tasks") continue
+  const steps = story.steps
+    .filter((step) => step.data || step.chapter)
+    .map(({ at }) => {
+      const chapter = story.chapters.findLast((c) => c.at <= at)!
+      return {
+        at,
+        rune:
+          story.panel === "radar"
+            ? radar(dataAt(story, at), chapter.name, at)
+            : (story.panel === "trajectory" ? trajectory : models)(dataAt(story, at), chapter.name),
+      }
+    })
+  await writeFile(
+    join(outDir, "stories", `${source.id}.rune.json`),
+    JSON.stringify({ ...story, initial: undefined, steps }),
+  )
 }
 const files = await sizes(outDir)
 let raw = 0

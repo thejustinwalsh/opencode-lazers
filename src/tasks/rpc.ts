@@ -1,3 +1,4 @@
+import { nativeDetail } from "./native-detail.ts"
 import { timedRpc } from "../diagnostics/stall-probe.ts"
 import { ArchivedSessionError } from "../session-archived.ts"
 import { FallowConfigRequiredError } from "../audit/fallow-refusal.ts"
@@ -18,14 +19,10 @@ import type { TaskRepository } from "../storage.ts"
 import type { TaskRuntime } from "../runner/runtime.ts"
 import type { HostSession } from "../runner/host.ts"
 import { getTaskDetail, queryTaskPage } from "./stream-query.ts"
-import { laneLayout } from "../details/lane.ts"
 import { readTrajectoryWindow } from "../trajectory/tools.ts"
 import { InspectTrajectoryInput } from "../trajectory/schema.ts"
-import { attemptLane, taskStats } from "./stats.ts"
 import { taskStateSelectionLabel } from "./state-selection.ts"
-import { criterionLine } from "./criterion.ts"
 import { taskHeading } from "./presentation.ts"
-import { taskProgress } from "./task-progress.ts"
 import { revisionPublishers } from "../database-events.ts"
 import { TaskAdviceToolInput, recordTaskAdvice } from "./advice.ts"
 import { tolerantJsonSchema } from "../legacy-fields.ts"
@@ -131,61 +128,8 @@ export function registerTaskReads(
                   .get(detail.task.id, repository.projectDirectory, execution.planID),
               )
             : null
-          const attempt = detail.attempts?.at(-1)
-          const now = Date.now()
-          const lane = attemptLane(attempt, now)
-          const progress = taskProgress({
-            state: detail.recordedState ?? state,
-            planState: detail.execution?.handoff?.planState,
-            attemptState: attempt?.state,
-            reason: detail.execution?.reason,
-          })
           const output = GetOutput.parse({
-            ...detail,
-            nativeHeading: taskHeading(detail.task.proposal.objective),
-            ...(plan && execution
-              ? {
-                  nativeMeta: [
-                    plan.priority && plan.priority > 0 ? "Priority " + plan.priority : "",
-                    plan.title || "Plan " + execution.planID.slice(0, 8),
-                    plan.ordinal === null ? "" : "step " + (plan.ordinal + 1),
-                  ]
-                    .filter(Boolean)
-                    .join(" · "),
-                }
-              : {}),
-            nativeStats: taskStats({
-              createdAt: Date.parse(detail.task.createdAt),
-              attempt,
-              now,
-              working: state === "running" || state === "verifying",
-            }),
-            ...(lane
-              ? {
-                  nativeLane: {
-                    originAt: lane.originAt,
-                    count: lane.ticks.length,
-                    segments: laneLayout(lane).map((segment) =>
-                      segment.kind === "idle"
-                        ? { kind: segment.kind, width: segment.width, label: segment.label }
-                        : {
-                            kind: segment.kind,
-                            width: segment.width,
-                            marks: segment.marks.map(({ left, failed, count, fromMs, toMs }) => ({
-                              left,
-                              failed,
-                              count,
-                              fromMs,
-                              toMs,
-                            })),
-                          },
-                    ),
-                  },
-                }
-              : {}),
-            nativeProgress: progress.current,
-            nativeProgressTone: progress.tone,
-            nativeCriteria: detail.task.proposal.acceptance.map(criterionLine),
+            ...nativeDetail(detail, plan, Date.now()),
             ...(actor.agent &&
             !actor.archived &&
             !detail.disposition &&

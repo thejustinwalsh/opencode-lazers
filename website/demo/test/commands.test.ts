@@ -1,3 +1,4 @@
+import { winner } from "../../src/lib/demo-focus"
 import { expect, test } from "bun:test"
 import { handleCommand } from "../src/commands"
 import { Clock } from "../src/engine"
@@ -36,4 +37,19 @@ test("aa3c498c-2: a paused clock schedules no frames and resumes parked loops on
   } finally {
     ;[g.requestAnimationFrame, g.cancelAnimationFrame] = saved
   }
+})
+
+test("one visible player keeps narrow leads and yields beyond the dead zone", () => {
+  const tasks = { ratio: 0.49 },
+    radar = { ratio: 0.51 }
+  const players = [tasks, radar]
+  expect(winner(players)).toBe(radar)
+  expect(winner(players, tasks)).toBe(tasks)
+  radar.ratio = 0.64
+  expect(winner(players, tasks)).toBe(radar)
+  radar.ratio = 0
+  tasks.ratio = 0.03
+  expect(winner(players, radar)).toBe(tasks)
+  tasks.ratio = 0
+  expect(winner(players, tasks)).toBeUndefined()
 })

@@ -37,6 +37,7 @@ export type DemoMessage =
       /** The computed cursor kind under the pointer tip in the panel. */
       cursor: PointerKind
     }
+  | { demo: true; story: string; type: "control"; manual: boolean }
   | { demo: true; story: string; type: "end" }
 
 /** page -> iframe */

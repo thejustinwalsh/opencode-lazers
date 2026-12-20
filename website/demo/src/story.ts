@@ -31,6 +31,7 @@ export interface Step<D> {
   /** Shallow patch of the panel's data; the host answers later reads from the merged result. */
   data?: Partial<D>
   actions?: Action[]
+  rune?: object
 }
 
 export interface ChapterDef {
@@ -41,6 +42,8 @@ export interface ChapterDef {
    * frame) rather than played to: instant, silent actions replayed before the chapter's step.
    */
   setup?: Action[]
+  /** Rune renders a canvas, so target task IDs instead of DOM selectors. */
+  task?: { n: number; inspect: boolean }
 }
 
 export interface StorySource<D> {

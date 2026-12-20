@@ -57,16 +57,19 @@ export default defineStory<TasksData>({
       name: "inspect",
       caption:
         "Click any task to inspect its live state, active attempt, file count, and assigned model.",
+      task: { n: 201, inspect: true },
       setup: [{ do: "click", sel: row(201) }],
     },
     {
       name: "verify",
       caption:
         "The runtime runs the verification suite before acceptance—a worker's claim alone never closes a task.",
+      task: { n: 201, inspect: true },
       setup: [{ do: "click", sel: row(201) }],
     },
     {
       name: "next",
+      task: { n: 203, inspect: false },
       caption: "Once checks pass, the task is accepted and the runtime dispatches its dependent.",
     },
   ],

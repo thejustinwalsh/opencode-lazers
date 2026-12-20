@@ -174,23 +174,23 @@ export default defineStory<ModelsData>({
     {
       name: "compare",
       caption:
-        "Compare plots each model by real cost per accepted task—including retries—priced from your measured runs.",
+        "Compare shows estimated cost per accepted task, including retries, using sample runs.",
     },
     {
       name: "inspect",
       caption:
-        "Click any model point to inspect its average cost per accepted task and the individual task runs behind it.",
+        "Select a model point to see its measured usage and estimated cost per accepted task.",
     },
     {
       name: "refresh",
       caption:
-        "Refreshing prices re-evaluates recorded token usage against the latest catalog: DeepSeek V4 Pro's tokens stay fixed while its cost updates.",
+        "Refresh the price catalog to see how the cost of the same DeepSeek V4 Pro run changes.",
       setup: [...deepseekOpen],
     },
     {
       name: "assign",
       caption:
-        "Assignments routes each role or persona to a provider and model—moving Implementor off Claude Opus 5.5 immediately shifts execution cost.",
+        "Assignments sets a provider and model for each role. Running workers keep their current model.",
       setup: [...deepseekOpen],
     },
   ],

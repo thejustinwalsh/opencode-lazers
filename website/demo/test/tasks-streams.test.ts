@@ -1,3 +1,5 @@
+import { nativeRead } from "../src/panels/tasks-answers.ts"
+import hero from "../stories/hero.ts"
 import { expect, test } from "bun:test"
 import { readFrame } from "../../../src/streams/frame.ts"
 import {
@@ -120,4 +122,22 @@ test("the demo answers a task's dependencies with the child's own list row", asy
   })
   expect(open({ task: first }).row(0).parent_reference).toBe("LZ-2")
   expect(open({ parent: first }).header.count).toBe(0)
+})
+
+test("native Tasks reads switch from open to all and respect search without enabling writes", () => {
+  const data = {
+    tasks: hero.initial.tasks.map((task, i) =>
+      i ? task : { ...task, state: "accepted" as const },
+    ),
+  }
+  expect(nativeRead(data, "nativeList", {})).toMatchObject({ count: 3, stateLabel: "Open" })
+  expect(nativeRead(data, "nativeList", { states: [] })).toMatchObject({
+    count: 4,
+    stateLabel: "All",
+  })
+  expect(nativeRead(data, "nativeList", { states: [], search: "conflict" })).toMatchObject({
+    count: 1,
+    items: [{ reference: "LZ-204" }],
+  })
+  expect(nativeRead(data, "start", {})).toBeUndefined()
 })

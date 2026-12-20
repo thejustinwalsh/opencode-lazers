@@ -1,6 +1,6 @@
 # Install or upgrade LAZERS
 
-LAZERS 0.4.0 targets OpenCode Desktop 2.6.4. One package supplies the LAZERS service plugin and its native Rune Desktop extension.
+LAZERS 0.4.1 targets OpenCode Desktop 2.6.4. One package supplies the LAZERS service plugin and its native Rune Desktop extension.
 
 This guide is for user-managed OpenCode installs. If OpenCode is managed by your organization (including macOS MDM or Windows Group Policy), contact your administrator before installing, upgrading, or changing settings. Do not add a separate user-level LAZERS registration.
 
@@ -46,7 +46,7 @@ installation](#upgrade-an-existing-installation).
 For an explicitly global installation, use the CLI:
 
 ```sh
-opencode plugin add opencode-lazers@0.4.0
+opencode plugin add opencode-lazers@0.4.1
 ```
 
 The OpenCode 2.6.4 CLI writes this entry to global config. For a project-only
@@ -80,7 +80,7 @@ stopped.
    option and the exact absolute `dataDirectory`:
 
    - **Global installation:** replace the package value in the existing global
-     entry with `opencode-lazers@0.4.0` and keep its previous `options` there.
+     entry with `opencode-lazers@0.4.1` and keep its previous `options` there.
      The CLI installer writes global config; do not run it during this offline
      upgrade.
    - **Project-only installation:** replace the package/path in that project's
@@ -99,7 +99,7 @@ stopped.
    {
      "plugins": [
        {
-         "package": "opencode-lazers@0.4.0",
+         "package": "opencode-lazers@0.4.1",
          "options": {
            "dataDirectory": "/absolute/path/from/the/previous/entry",
          },
@@ -148,7 +148,7 @@ installation guide](https://opencode.ai/docs/plugins/).
 ## Historical v0.1.0 archive
 
 The published v0.1.0 archive targets OpenCode Desktop 2.2.6. These instructions remain available for that release.
-They apply only to v0.1.0; use the current upgrade steps above for 0.4.0.
+They apply only to v0.1.0; use the current upgrade steps above for 0.4.1.
 
 ### Install v0.1.0
 
@@ -201,11 +201,11 @@ fresh output directory and run the Rune release packer described in
 [release preparation](release.md):
 
 ```sh
-bun run package:release v0.4.0 .cache/rune-test-unique-run-id --rune
+bun run package:release v0.4.1 .cache/rune-test-unique-run-id --rune
 ```
 
 Use a new directory for every run. The output includes
-`.cache/rune-test-unique-run-id/opencode-lazers-0.4.0.tgz` and a
+`.cache/rune-test-unique-run-id/opencode-lazers-0.4.1.tgz` and a
 `qualification.json` receipt. The packer builds the server, stages the native
 `desktop/rune` manifest and entry, installs the archive into a temporary
 consumer, and checks package inventory and upgrade contracts. A passing
@@ -218,7 +218,7 @@ installed package.
 
 ## Local inference in earlier installs
 
-The native 0.4.0 Desktop extension does not include the local-model dictation
+The native 0.4.1 Desktop extension does not include the local-model dictation
 and Read Aloud features from earlier Solid-based installs. Earlier Solid-based
 installs retain those controls; the native Settings page does not manage their
 downloaded models. The task workflow continues to use your selected OpenCode

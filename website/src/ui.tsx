@@ -150,7 +150,9 @@ export const t = stylex.create({
 })
 
 export const releaseVersion = rootPackage.version
-export const openCodeVersion = rootPackage.peerDependencies["@opencode/plugin"]
+// The native Rune extension targets the OpenCode Desktop host separately from
+// the legacy service SDK peer range kept for compatibility.
+export const openCodeVersion = "2.6.4"
 
 export const links = {
   docs: "https://github.com/thejustinwalsh/opencode-lazers/tree/main/docs",

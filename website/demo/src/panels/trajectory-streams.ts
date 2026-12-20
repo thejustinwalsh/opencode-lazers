@@ -123,6 +123,42 @@ function eventRows(data: TrajectoryData): DemoRow[] {
   return rows
 }
 
+/** The bounded native page used by the Rune panel and the browser playground. */
+export function nativeTrajectoryRows(data: TrajectoryData) {
+  return eventRows(data)
+    .sort(
+      (a, b) => Number(a.at ?? 0) - Number(b.at ?? 0) || String(a.ref).localeCompare(String(b.ref)),
+    )
+    .map((row) => ({
+      id: String(row.ref),
+      at: row.at === null || row.at === undefined ? null : Number(row.at),
+      kind: String(row.kind ?? "event"),
+      event: row.event === undefined ? null : String(row.event),
+      status: row.status === undefined ? null : String(row.status),
+      tool: row.tool === undefined ? null : String(row.tool),
+      sessionID: row.session_id === undefined ? null : String(row.session_id),
+      attemptID:
+        row.attempt_id === undefined || row.attempt_id === null ? null : String(row.attempt_id),
+      planID: row.plan_id === undefined || row.plan_id === null ? null : String(row.plan_id),
+      from: row.from_state === undefined || row.from_state === null ? null : String(row.from_state),
+      to: row.to_state === undefined || row.to_state === null ? null : String(row.to_state),
+      title: row.event === undefined ? String(row.tool ?? row.kind ?? "Event") : String(row.event),
+      route: null,
+      startedAt:
+        row.started_at === undefined || row.started_at === null ? null : Number(row.started_at),
+      endedAt:
+        row.ended_at !== undefined && row.ended_at !== null
+          ? Number(row.ended_at)
+          : row.completed_at !== undefined && row.completed_at !== null
+            ? Number(row.completed_at)
+            : null,
+      inputTokens: null,
+      outputTokens: null,
+      errorType: ["error", "failed"].includes(String(row.status)) ? "command-failed" : null,
+      fileTargets: null,
+    }))
+}
+
 function attemptRows(data: TrajectoryData): DemoRow[] {
   const events = eventRows(data)
   return data.attempts.map((attempt) => ({

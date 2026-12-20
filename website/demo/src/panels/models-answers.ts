@@ -22,7 +22,7 @@ import {
 import type { ModelMappingRecord } from "../../../../src/models/mapping-schema.ts"
 import type { ModelMappingSubject } from "../../../../src/models/agent-ids.ts"
 import { Streams } from "../../../../src/streams/contract.ts"
-import { combinedStreams, modelStreams } from "./models-streams.ts"
+import { combinedStreams, modelRows, modelStreams, type ModelsDemoReads } from "./models-streams.ts"
 import { TaskEffortBasisSchema } from "../../../../src/models/comparison-presentation.ts"
 import {
   TRAJECTORY_SOURCES,
@@ -840,5 +840,42 @@ export function reads(data: ModelsData): Read[] {
  * its filters or selection change). So a change in the data needs no event.
  */
 export const modelsChanged = (_emit: (type: string, data: unknown) => void) => {}
+
+/** Shared model-side read projection used by the browser Rune bridge. Keeping this next to the
+ * RPC handlers ensures the offline story and the live panel receive identical contracts. */
+export function demoModelReads(data: ModelsData): ModelsDemoReads {
+  const mappings = new Mappings(() => data)
+  return {
+    overview: (filters) => overview(data, filters),
+    inspect: (filters, id) => inspect(data, { filters, configurationID: id } as never),
+    comparison: () => comparison(data),
+    settings: (taskID) => settings(mappings, data, taskID),
+    priceSources: POLICY.sources,
+    pricePolicy: { ...POLICY, sources: [...POLICY.sources] },
+    pricesRetrievedAt: data.pricesRetrievedAt,
+  }
+}
+
+/** Return the exact plain stream rows that the native panel decodes from `lazers.streams`. */
+export function demoModelRows(
+  data: ModelsData,
+  input: {
+    source: string
+    filter?: Record<string, unknown>
+    order?: string
+    window?: number
+    position?: number
+  },
+) {
+  return modelRows(
+    () => demoModelReads(data),
+    () => data.pricesGeneration,
+    input,
+  )
+}
+
+export function demoModelSettings(data: ModelsData, taskID?: string) {
+  return demoModelReads(data).settings(taskID)
+}
 
 export { PROJECT }

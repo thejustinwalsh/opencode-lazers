@@ -1,15 +1,17 @@
+import { park, preload, present } from "./lib/demo-player"
+import { claim, observePlayer } from "./lib/demo-focus"
 import * as stylex from "@stylexjs/stylex"
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { DemoDef } from "./demos"
 import { fitScale, frameStyle } from "./lib/demo-fit"
 import { isDemoMessage } from "./lib/demo-protocol"
-import type { ChapterInfo, DemoCommandBody, PointerKind } from "./lib/demo-protocol"
+import type { ChapterInfo, DemoCommandBody } from "./lib/demo-protocol"
 import { bp, color, type } from "./tokens.stylex"
 
 /**
  * A live demo: the real LAZERS panel running in an iframe (/demo/) that replays a recorded story.
- * The page owns only the frame: it creates the iframe when it is near the viewport, plays while at
- * least a third of the frame is visible, pauses otherwise, scales the design-size iframe to fit,
+ * The page owns only the frame: it creates the iframe when it is near the viewport, plays the most
+ * visible frame, pauses otherwise, scales the design-size iframe to fit,
  * draws the replayed pointer above it and lists the story's chapters. No scroll or wheel
  * listeners: IntersectionObserver and ResizeObserver only.
  */
@@ -230,11 +232,15 @@ export function Demo({
   const pointer = useRef<HTMLDivElement>(null)
   const cursor = useRef<HTMLDivElement>(null)
   const iframe = useRef<HTMLIFrameElement | null>(null)
+  const [shared, setShared] = useState(__RUNE_SITE__)
+  const [manual, setManual] = useState(false)
+  const [playing, setPlaying] = useState(false)
   const [mounted, setMounted] = useState(false)
   const [scale, setScale] = useState(0)
   const [chapters, setChapters] = useState<ChapterInfo[]>([])
   const [active, setActive] = useState(-1)
   const [reduced, setReduced] = useState(reducedQuery.matches)
+  const pending = useRef<string | undefined>(undefined)
   const live = useRef({ visible: false, ready: false, reduced: reducedQuery.matches })
   live.current.reduced = reduced
 
@@ -246,9 +252,17 @@ export function Demo({
   }
 
   useEffect(() => {
+    const fallback = () => {
+      setShared(false)
+      live.current.ready = false
+    }
+    window.addEventListener("demo-fallback", fallback)
     const onChange = () => setReduced(reducedQuery.matches)
     reducedQuery.addEventListener("change", onChange)
-    return () => reducedQuery.removeEventListener("change", onChange)
+    return () => {
+      window.removeEventListener("demo-fallback", fallback)
+      reducedQuery.removeEventListener("change", onChange)
+    }
   }, [])
 
   // Scale the design-size iframe to the plate.
@@ -260,34 +274,42 @@ export function Demo({
     return () => ro.disconnect()
   }, [def.size.width])
 
-  // Create the iframe one viewport early; play only while a third of the plate is visible.
+  // Create the iframe one viewport early. The shared observer grants playback to one frame.
   useEffect(() => {
     const el = plate.current
     if (!el) return
     const near = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
+          if (shared) preload()
           setMounted(true)
           near.disconnect()
         }
       },
       { rootMargin: "100% 0px" },
     )
-    const seen = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[entries.length - 1]
-        live.current.visible = Boolean(entry?.isIntersecting && entry.intersectionRatio >= 0.35)
-        sync()
-      },
-      { threshold: 0.35 },
-    )
     near.observe(el)
-    seen.observe(el)
+    const stop = observePlayer(el, (on) => {
+      live.current.visible = on
+      setPlaying(on)
+      if (shared) {
+        live.current.ready = false
+        if (on) {
+          iframe.current = present(el, def, label, pending.current)
+          pending.current = undefined
+        } else {
+          park(el)
+          iframe.current = null
+          setActive(-1)
+          setManual(false)
+        }
+      } else sync()
+    })
     return () => {
       near.disconnect()
-      seen.disconnect()
+      stop()
     }
-  }, [])
+  }, [shared])
 
   // The iframe's messages: origin, source and tag are all checked.
   useEffect(() => {
@@ -297,7 +319,15 @@ export function Demo({
       const message = event.data
       if (!isDemoMessage(message) || message.story !== def.story) return
       switch (message.type) {
+        case "control":
+          window.clearTimeout(restart)
+          if (message.manual) claim(plate.current)
+          setManual(message.manual)
+          if (pointer.current) pointer.current.style.opacity = "0"
+          break
         case "ready":
+          setManual(false)
+          if (shared && iframe.current) iframe.current.style.opacity = "1"
           live.current.ready = true
           setChapters(message.chapters)
           sync()
@@ -336,11 +366,22 @@ export function Demo({
       window.removeEventListener("message", onMessage)
       window.clearTimeout(restart)
     }
-  }, [def.story, scale])
+  }, [def.story, scale, shared])
 
   const seek = (name: string) => {
-    live.current.ready = false
+    const activate = shared && !live.current.visible
+    if (activate) pending.current = name
+    claim(plate.current)
+    setManual(false)
     setActive(def.steps.findIndex((step) => step.name === name))
+    if (activate) {
+      if (!live.current.visible) plate.current?.scrollIntoView({ block: "center" })
+      return
+    }
+    if (shared && !live.current.ready) {
+      iframe.current = present(plate.current!, def, label, name)
+      return
+    }
     send({ type: "seek", chapter: name })
   }
 
@@ -357,7 +398,29 @@ export function Demo({
         {...stylex.props(s.plate, tone === "ink" && s.plateOnInk)}
       >
         <div ref={plate} style={{ aspectRatio: aspect }} {...stylex.props(s.view)}>
-          {!mounted || scale === 0 ? (
+          {shared ? (
+            <button
+              type="button"
+              aria-label={"Explore " + def.panel}
+              onClick={() => claim(plate.current)}
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                padding: 0,
+                border: 0,
+                background: "#161616",
+                cursor: "pointer",
+              }}
+            >
+              <img
+                src={new URL("panels/" + def.panel + ".png", document.baseURI).href}
+                alt=""
+                loading="lazy"
+                style={{ display: "block", width: "100%" }}
+              />
+            </button>
+          ) : !mounted || scale === 0 ? (
             <div aria-hidden="true" {...stylex.props(s.placeholder)}>
               {def.panel} panel
             </div>
@@ -367,12 +430,9 @@ export function Demo({
                 ref={(node) => {
                   iframe.current = node
                 }}
-                title={`${label}: replay of the real panel`}
-                src={demoURL(def, reduced ? "final" : undefined)}
-                tabIndex={-1}
-                // The panel is a replay, not a control: out of the tab order and the accessibility tree.
-                inert
-                aria-hidden="true"
+                title={label + " — interact to explore, idle for 90 seconds to resume"}
+                src={demoURL(def, reduced ? "final" : undefined) + "&solid=1"}
+                data-active={playing ? "true" : "false"}
                 style={frameStyle(def.size, scale)}
                 {...stylex.props(s.frame)}
               />
@@ -412,7 +472,10 @@ export function Demo({
                 <span
                   key={index === active ? `run-${active}` : `idle-${index}`}
                   aria-hidden="true"
-                  style={{ "--ms": `${"ms" in step ? step.ms : 0}ms` }}
+                  style={{
+                    animationPlayState: playing && !manual ? "running" : "paused",
+                    "--ms": `${"ms" in step ? step.ms : 0}ms`,
+                  }}
                   {...stylex.props(s.bar, index === active && barRun.run)}
                 />
               )}
@@ -421,7 +484,9 @@ export function Demo({
         ))}
       </ol>
       <figcaption {...stylex.props(s.summary)}>
-        {def.summary}
+        {manual
+          ? "You’re in control. Choose a step to resume, or leave the demo idle for 90 seconds."
+          : def.summary}
         {reduced &&
           ` Showing the end of the final step (${finalChapter}); choose a step to jump to its result.`}
       </figcaption>

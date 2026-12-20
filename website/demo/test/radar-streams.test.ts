@@ -17,6 +17,7 @@ import {
 } from "../../../src/streams/sources/radar-flow-ref.ts"
 import { assembleLive } from "../../../src/radar/live-view.ts"
 import { createFlowModel } from "../../../src/radar/flow-model.ts"
+import { frame as radarFrame } from "../src/panels/radar-rune.ts"
 import { radarStreams } from "../src/panels/radar-streams.ts"
 import type { RadarData } from "../src/panels/radar-answers.ts"
 
@@ -148,6 +149,12 @@ test("the demo lifecycle node frames carry distinct task references for running 
 })
 
 test("the demo answers the Monitor's sessions, calls and model steps; Flow draws them", () => {
+  const projected = radarFrame(data, "inspect", 3000)
+  const history = projected.rows["observability.liveHistory"]!
+  expect(history.find((row) => row.tool === "bash")).toMatchObject({
+    session_id: "ses-worker-204",
+    attempt_id: uid(2, 204),
+  })
   const sessions = decode(open("radar.sessions", {}, 40), radarSessionColumns)
   expect(sessions.rows.map((row) => [row.session_id, row.role, row.parent_session_id])).toEqual([
     ["ses-worker-204", "worker", "ses-demo"],
