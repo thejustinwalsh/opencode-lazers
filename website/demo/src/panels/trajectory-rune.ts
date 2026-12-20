@@ -12,7 +12,7 @@ export function frame(data: TrajectoryData, chapter: string, reset = false) {
     scope: chapter === "pick" ? "session" : "project",
     taskID: chapter === "pick" ? undefined : taskID(data.task.n),
     filter: chapter === "settle" ? "checks" : "all",
-    timelineZoom: chapter === "inspect" ? 2 : 1,
+    timelineZoom: 1,
     responses: {
       nativeList: fixture(data, "nativeList"),
       nativeDetail: fixture(data, "nativeDetail", { taskID: taskID(data.task.n) }),
