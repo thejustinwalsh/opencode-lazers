@@ -1,19 +1,20 @@
 # Install or upgrade LAZERS
 
-LAZERS 0.3.8 targets OpenCode Desktop 2.5.1. Install the npm package with OpenCode's plugin installer:
+LAZERS 0.4.0 targets OpenCode Desktop 2.6.4. One package supplies the LAZERS service plugin and its native Rune Desktop extension.
+
+When replacing an older package, checkout, or archive, remove its old LAZERS path from global and project plugin configuration and remove any project copy under `.opencode/plugins/lazers`. OpenCode combines plugin entries from applicable configs, so check each one. Keep exactly one LAZERS path and preserve all unrelated plugin entries.
+
+Install or upgrade with OpenCode's plugin installer:
 
 ```sh
-opencode plugin add opencode-lazers@0.3.8
+opencode plugin add opencode-lazers@0.4.0
 ```
 
-Restart Desktop and its service, then select **Architect** and open **Tasks**.
-The package includes the server, Desktop bundle, worker scripts, and Fallow WebAssembly modules. No plugin build is needed.
-
-When upgrading from a local checkout or archive, remove its LAZERS entry from the existing global `plugins` list so only the npm installation remains. Keep every other plugin entry. Also remove any legacy project copy under `.opencode/plugins/lazers`.
+The package includes the server and the native Desktop manifest and entry. OpenCode loads the native extension from that same package; do not install or configure a separate GUI copy. Restart Desktop and its service, then select **Architect** and open **Tasks**.
 
 To test unmerged changes from a local build, see [Testing unmerged changes](#testing-unmerged-changes).
 
-To update later, use `opencode plugin add opencode-lazers@X.Y.Z` with the published version. See the [official plugin installation guide](https://opencode.ai/docs/plugins/).
+To update later, run `opencode plugin add opencode-lazers@X.Y.Z` with the published version. See the [official plugin installation guide](https://opencode.ai/docs/plugins/).
 
 ## Preserve data during an upgrade
 
@@ -21,9 +22,11 @@ To update later, use `opencode plugin add opencode-lazers@X.Y.Z` with the publis
    native workers or remove their workspaces as an upgrade step.
 2. Keep a consistent backup using your normal stopped-service backup procedure.
    Do not copy only a SQLite main file while a writer may still own its WAL.
-3. Install the new plugin and restart the regular service. Required schema
-   changes run automatically before features activate; no database reset or
-   manual schema command is needed.
+3. Install the new version with `opencode plugin add opencode-lazers@X.Y.Z`,
+   keeping the existing plugin data and the single LAZERS configuration path.
+   Restart the regular service. Required schema changes run automatically
+   before features activate; no database reset or manual schema command is
+   needed.
 4. Confirm tasks, attempts/trajectory, Changes comparisons/discussions, audits,
    settings/routes and integration history. Repeat startup and confirm those reads.
 
@@ -131,13 +134,13 @@ The server bundle — `dist/server.js`, the worker scripts and the WASM assets l
 
 Restore the `.bak-*` backup over the synced file, then reload Desktop or restart the service. To return to the released package, install it with `opencode plugin add opencode-lazers@X.Y.Z`.
 
-## Optional local inference
+## Local inference in earlier installs
 
-The task workflow uses your selected OpenCode model. Local inference does not need to be on.
-
-Local dictation and Read Aloud live in **Settings → LAZERS**. They share the ruNNtime Omni model, which downloads about 1.6 GB on first use. Choose the model for System One decisions under **Projects → Decision model**.
-
-See [user controls](../reference/user-controls.md#local-inference) for feature switches and cache controls.
+The native 0.4.0 Desktop extension does not include the local-model dictation
+and Read Aloud features from earlier Solid-based installs. Earlier Solid-based
+installs retain those controls; the native Settings page does not manage their
+downloaded models. The task workflow continues to use your selected OpenCode
+model; local inference is not required.
 
 ## Optional copy-on-write worktrees
 
