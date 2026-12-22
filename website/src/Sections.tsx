@@ -238,10 +238,10 @@ const lp = stylex.create({
     lineHeight: 1.55,
     maxWidth: "72ch",
   },
-  /* observers: Radar and Trajectory sit across every lane */
+  /* Task inspection panels */
   observers: {
     display: "grid",
-    gridTemplateColumns: { default: "1fr", [bp.mid]: "1fr 1fr" },
+    gridTemplateColumns: { default: "1fr", [bp.wide]: "repeat(3, minmax(0, 1fr))" },
     gap: { default: 18, [bp.mid]: "3vw" },
     marginBlockStart: "clamp(40px, 5vw, 72px)",
   },
@@ -279,7 +279,7 @@ const stations = [
   {
     name: "Architect",
     verb: "Planning",
-    detail: "Defines tasks, dependencies, and checks.",
+    detail: "Clarifies requirements and defines tasks, dependencies, and checks.",
     you: false,
   },
   {
@@ -383,6 +383,16 @@ export function Loop() {
               </span>
             </span>
           </a>
+          <a href="#changes" {...stylex.props(lp.observer, t.inkLink)}>
+            <img src={sparkle} alt="" {...stylex.props(lp.obsMark)} />
+            <span>
+              <span {...stylex.props(t.display, lp.obsName)}>Changes</span>
+              <span {...stylex.props(lp.obsText)}>
+                {" "}
+                compares function signatures and maps direct callers.
+              </span>
+            </span>
+          </a>
         </div>
       </div>
     </section>
@@ -432,7 +442,7 @@ const pt = stylex.create({
   rule2: { height: 5, width: "clamp(56px, 6vw, 96px)" },
   ruleM: { backgroundColor: color.magenta },
   ruleC: { backgroundColor: color.cyan },
-  /* Architect: the example request, set as a pull quote */
+  /* Architect clarification example */
   quote: {
     position: "relative",
     marginBlockStart: 8,
@@ -447,11 +457,14 @@ const pt = stylex.create({
     fontSize: "clamp(19px, 1.6vw, 24px)",
     lineHeight: 1.4,
     maxWidth: "40ch",
+    display: "grid",
+    gap: 18,
+    alignContent: "start",
     boxShadow: "8px 10px 0 #F81497",
   },
   quoteCite: {
     display: "block",
-    marginBlockStart: 12,
+    marginBlockEnd: 4,
     fontStyle: "normal",
     fontWeight: 700,
     fontStretch: "75%",
@@ -562,18 +575,35 @@ export function Parts() {
                   Architect
                 </h3>
               </div>
-              <p {...stylex.props(pt.deck)}>Task planning</p>
+              <p {...stylex.props(pt.deck)}>When Architect asks a question</p>
               <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
               <p {...stylex.props(s.body)}>
-                Architect reads the repository, asks about missing requirements, and submits a plan
-                with dependencies and verification commands.
+                Architect checks the request against the code, tests, and previous decisions. It
+                handles routine implementation details itself.
+              </p>
+              <p {...stylex.props(s.body)}>
+                If two interpretations would change the behavior, scope, or acceptance criteria,
+                Architect uses OpenCode’s <Code>question</Code> tool to ask you. It records your
+                answer and uses it to define tasks and checks.
               </p>
             </div>
-            <blockquote {...stylex.props(pt.quote)}>
-              &ldquo;Show &lsquo;No tasks yet&rsquo; when the task list is empty. Keep the existing
-              actions and add a test for the empty state.&rdquo;
-              <cite {...stylex.props(pt.quoteCite)}>Example request</cite>
-            </blockquote>
+            <div {...stylex.props(pt.quote)}>
+              <p>
+                <strong {...stylex.props(pt.quoteCite)}>Request</strong>Retry failed uploads.
+              </p>
+              <p>
+                <strong {...stylex.props(pt.quoteCite)}>Architect</strong>Should the app retry every
+                failure or only temporary ones, such as timeouts and server errors?
+              </p>
+              <p>
+                <strong {...stylex.props(pt.quoteCite)}>Your answer</strong>Only timeouts and HTTP
+                5xx responses. Allow two retries.
+              </p>
+              <p>
+                <strong {...stylex.props(pt.quoteCite)}>Acceptance tests</strong>A timeout or HTTP
+                503 triggers up to two retries. HTTP 403 fails immediately.
+              </p>
+            </div>
           </article>
 
           <article id="scheduler" aria-labelledby="scheduler-title" {...stylex.props(pt.spread)}>
@@ -820,7 +850,7 @@ export function Checked() {
               </p>
             </div>
           </div>
-          <aside aria-labelledby="models-title" {...stylex.props(ck.side)}>
+          <aside id="agents" aria-labelledby="models-title" {...stylex.props(ck.side)}>
             <h3 id="models-title" {...stylex.props(t.display, ck.sideName)}>
               Agents
             </h3>
