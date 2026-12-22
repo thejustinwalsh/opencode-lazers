@@ -412,7 +412,7 @@ const parts = [
   {
     id: "architect",
     name: "Architect",
-    text: "Maps the repo, settles open questions up front, defines file boundaries, and integrates verified diffs.",
+    text: "Explores the repo, asks about tradeoffs, and turns your request into tasks with checks.",
     mark: sparkle,
     rule: c.ruleM,
   },
@@ -426,21 +426,21 @@ const parts = [
   {
     id: "radar",
     name: "Radar",
-    text: "Streams every active worker session, assigned model, in-flight tool call, and task graph live.",
+    text: "Shows active sessions, assigned models, tool calls, and workers waiting for input.",
     mark: corner,
     rule: c.ruleC,
   },
   {
     id: "trajectory",
     name: "Trajectory",
-    text: "Records every attempt, verification receipt, code-health audit, and measured token cost.",
+    text: "Traces attempts, tool calls, check results, and measured token use over time.",
     mark: stripesMark,
     rule: c.ruleM,
   },
 ] as const
 
 const LEDE =
-  "Stop babysitting one long chat thread. Describe what you want to ship in OpenCode: Architect maps your repo, asks the questions that actually change behavior, and breaks the job into scoped tasks with executable checks. LAZERS coordinates workers in a shared checkout or parallel worktrees, checks their changes, and tracks delivery through local integration or GitHub review."
+  "Stop babysitting one long chat thread. Tell Architect what you want to ship in OpenCode. LAZERS schedules workers, runs your checks, and tracks each change through local integration or GitHub review."
 
 export function Cover() {
   const kit = useBeamKit("cover", 3, 16)

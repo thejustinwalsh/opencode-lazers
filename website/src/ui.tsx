@@ -152,7 +152,7 @@ export const t = stylex.create({
 export const releaseVersion = rootPackage.version
 // The native Rune extension targets the OpenCode Desktop host separately from
 // the legacy service SDK peer range kept for compatibility.
-export const openCodeVersion = "2.6.4"
+export const openCodeVersion = rootPackage.devDependencies["@opencode/rune-sdk"].split("@").at(-1)!
 
 export const links = {
   docs: "https://github.com/thejustinwalsh/opencode-lazers/tree/main/docs",
@@ -161,19 +161,11 @@ export const links = {
   install: "https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/how-to/install.md",
   firstTask:
     "https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/tutorials/first-task.md",
-  controls:
-    "https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/reference/user-controls.md",
   npm: "https://www.npmjs.com/package/opencode-lazers",
   opencode: "https://opencode.ai",
   xstate: "https://stately.ai/docs/xstate",
   fallow: "https://fallow.tools",
   openrouter: "https://openrouter.ai",
-  runntime: "https://docs.swmansion.com/runntime/",
-  typegpu: "https://docs.swmansion.com/TypeGPU/",
-  liquid: "https://www.liquid.ai",
-  omni: "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF",
-  huggingface: "https://huggingface.co",
-  bun: "https://bun.sh",
 }
 
 export const srOnly = {

@@ -7,7 +7,6 @@ import sparkle from "./assets/mark-sparkle.png"
 import stripesMark from "./assets/mark-stripes.png"
 import { Demo } from "./Demo"
 import { DEMOS } from "./demos"
-import { LiveChat } from "./live/Loader"
 import { bp, color, type } from "./tokens.stylex"
 import {
   BeamCanvas,
@@ -287,7 +286,7 @@ const stations = [
   },
   {
     name: "Scheduler",
-    verb: "Isolate and dispatch",
+    verb: "Dispatch",
     detail:
       "Resolves dependencies and routes each task to its assigned persona and model in a shared checkout or an isolated worktree.",
     you: false,
@@ -296,7 +295,7 @@ const stations = [
     name: "Worker",
     verb: "Build and check",
     detail:
-      "Edits inside its permitted file scope as a native OpenCode session, commits the change, and hands the candidate to the runtime's verification suite.",
+      "Works in a native OpenCode session, makes the change, and returns it for the runtime to verify.",
     you: false,
   },
 ] as const
@@ -325,7 +324,6 @@ export function Loop() {
               deterministic runtime.
             </p>
             <p {...stylex.props(s.body)}>
-              Long chat threads lose track of dependencies, skip tests, and declare victory early.
               In{" "}
               <a href={links.opencode} {...stylex.props(t.inkLink)}>
                 OpenCode
@@ -334,8 +332,7 @@ export function Loop() {
               <a href={links.xstate} {...stylex.props(t.inkLink)}>
                 XState
               </a>{" "}
-              runtime drives worktrees, dependency queues, verification gates, and retries&mdash;no
-              model turns wasted on routine bookkeeping.
+              runtime drives worktrees, dependency queues, verification checks, and retries.
             </p>
           </div>
         </div>
@@ -364,14 +361,11 @@ export function Loop() {
           <span data-reveal="grow" {...stylex.props(lp.backShaft, fx.growX)} />
         </div>
         <p {...stylex.props(lp.backText)}>
-          <strong {...stylex.props(s.strong)}>Every candidate comes back with receipts.</strong> The
-          runtime runs your verification commands and{" "}
-          <a href={links.fallow} {...stylex.props(t.inkLink)}>
-            Fallow
-          </a>{" "}
-          static analysis before Architect ever reviews the diff. Once checks pass, Architect
-          integrates the verified commits into your branch&mdash;or pauses with a concrete question
-          when a decision belongs to you.
+          <strong {...stylex.props(s.strong)}>
+            Passing checks and landing code are separate steps.
+          </strong>{" "}
+          The runtime records the result of each configured check. A task can be accepted while its
+          pull request is still open. Integration follows when the change lands.
         </p>
 
         <div {...stylex.props(lp.observers)}>
@@ -381,7 +375,7 @@ export function Loop() {
               <span {...stylex.props(t.display, lp.obsName)}>Radar</span>
               <span {...stylex.props(lp.obsText)}>
                 {" "}
-                streams every active worker session, tool call, and task tree live.
+                shows which workers are active and which need input.
               </span>
             </span>
           </a>
@@ -391,7 +385,7 @@ export function Loop() {
               <span {...stylex.props(t.display, lp.obsName)}>Trajectory</span>
               <span {...stylex.props(lp.obsText)}>
                 {" "}
-                records every attempt, check receipt, audit finding, and token cost.
+                traces what happened before a failed check and what changed on retry.
               </span>
             </span>
           </a>
@@ -570,6 +564,10 @@ export function Parts() {
       <BeamCanvas kit={kit} />
       <div {...stylex.props(s.inner)}>
         <Heading id="parts-title">Built for real codebases</Heading>
+        <p {...stylex.props(s.body)}>
+          Explore the panels with sample data. Click or tap to take control. The walkthrough resumes
+          after 90 seconds of inactivity.
+        </p>
 
         <div {...stylex.props(pt.grid)}>
           <article
@@ -589,9 +587,8 @@ export function Parts() {
             <p {...stylex.props(s.body)}>
               Pick <strong {...stylex.props(s.strong)}>Architect</strong> in OpenCode Desktop and
               describe the change you want or provide a plan. Architect checks it against your
-              repository, offers brainstorming when direction remains open, asks only material
-              questions, and turns your request into bounded tasks&mdash;each with explicit file
-              write/protected scopes, acceptance assertions, and executable verification commands.
+              repository, asks about open decisions, and proposes tasks with dependencies and
+              checks.
             </p>
             <blockquote {...stylex.props(pt.quote)}>
               &ldquo;Add a clear empty state to a list. Show &lsquo;No tasks yet.&rsquo; Keep the
@@ -621,17 +618,21 @@ export function Parts() {
             </p>
             <p {...stylex.props(s.body)}>
               Manage the queue, inspect dependencies, and unblock held tasks in the{" "}
-              <strong {...stylex.props(s.strong)}>Tasks</strong> panel (<Code>/lz-tasks</Code>).
+              <strong {...stylex.props(s.strong)}>Tasks</strong> panel. Select a task to see its
+              attempts, open the worker session, or follow a linked pull request.
             </p>
             <ul aria-label="Task state filters" {...stylex.props(pt.states)}>
               <li {...stylex.props(pt.state)}>Open</li>
               <li {...stylex.props(pt.state)}>Queued</li>
               <li {...stylex.props(pt.state, pt.stateLive)}>Running</li>
-              <li {...stylex.props(pt.state)}>Blocked</li>
+              <li {...stylex.props(pt.state)}>Blocked / waiting</li>
               <li {...stylex.props(pt.state)}>Paused</li>
               <li {...stylex.props(pt.state, pt.stateDone)}>Completed</li>
-              <li {...stylex.props(pt.state, pt.stateBad)}>Failed</li>
+              <li {...stylex.props(pt.state, pt.stateDone)}>Accepted</li>
+              <li {...stylex.props(pt.state, pt.stateDone)}>Integrated</li>
+              <li {...stylex.props(pt.state, pt.stateBad)}>Failed / exhausted</li>
               <li {...stylex.props(pt.state)}>Cancelled</li>
+              <li {...stylex.props(pt.state)}>All</li>
             </ul>
             <Demo def={DEMOS.tasks} label="Live demo of the Tasks panel" />
           </article>
@@ -648,14 +649,13 @@ export function Parts() {
                 Radar
               </h3>
             </div>
-            <p {...stylex.props(pt.deck)}>See every active session in flight.</p>
+            <p {...stylex.props(pt.deck)}>See who’s working and who’s waiting.</p>
             <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
             <p {...stylex.props(s.body)}>
-              Open <strong {...stylex.props(s.strong)}>Radar</strong> (<Code>/lz-radar</Code>) to
-              watch Architect and every running worker without clicking between chat tabs. Spot held
-              workers waiting on a question, inspect live tool calls, and jump straight to any task
-              or attempt. Enable Developer mode in LAZERS settings to inspect runtime state machines
-              and transitions in a local browser.
+              Open <strong {...stylex.props(s.strong)}>Radar</strong> to follow Architect and
+              workers in the current session or across the project. Inspect a tool call or open a
+              worker session to see what needs attention. Enable Developer mode in LAZERS settings
+              to inspect runtime state machines and transitions in a local browser.
             </p>
             <dl {...stylex.props(pt.spec)}>
               <dt {...stylex.props(pt.specTerm)}>Monitor</dt>
@@ -691,35 +691,27 @@ export function Parts() {
             <p {...stylex.props(pt.deck)}>The flight recorder for every task.</p>
             <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
             <p {...stylex.props(s.body)}>
-              When a task retries or a test fails, you don&rsquo;t have to dig through a 500-message
-              chat scrollback. Open <strong {...stylex.props(s.strong)}>Trajectory</strong> (
-              <Code>/lz-trajectory</Code>) to inspect the timeline of every attempt, zoom into
-              individual tool calls seconds apart, and read the exact verification receipt.
+              Select a task in Tasks and choose{" "}
+              <strong {...stylex.props(s.strong)}>Open in Trajectory</strong>. Compare attempts,
+              zoom in on the timeline, or filter for checks and errors to see where a run went
+              wrong.
             </p>
             <ul aria-label="What a trajectory holds" {...stylex.props(pt.tree)}>
               <li {...stylex.props(pt.treeRow)}>
                 <span {...stylex.props(pt.treeKey)}>Task</span>
-                <span>Immutable spec: objective, permitted write scope, and acceptance rules</span>
+                <span>Task title, reference, and current state</span>
               </li>
               <li {...stylex.props(pt.treeRow, pt.indent1)}>
                 <span {...stylex.props(pt.treeKey)}>Attempt</span>
-                <span>Every worker run preserved across retries, repairs, and handoffs</span>
+                <span>Duration and outcome of each run, including retries</span>
               </li>
               <li {...stylex.props(pt.treeRow, pt.indent2)}>
                 <span {...stylex.props(pt.treeKey)}>Check</span>
-                <span>
-                  Verification commands, exit codes, stdout/stderr, and{" "}
-                  <a href={links.fallow} {...stylex.props(t.inkLink)}>
-                    Fallow
-                  </a>{" "}
-                  static-analysis audits
-                </span>
+                <span>Recorded checks and their results</span>
               </li>
               <li {...stylex.props(pt.treeRow, pt.indent2)}>
                 <span {...stylex.props(pt.treeKey)}>Usage</span>
-                <span>
-                  Measured input/output/cached tokens, exact model route, and catalog cost estimate
-                </span>
+                <span>Token totals by attempt when usage is available</span>
               </li>
             </ul>
             <Demo def={DEMOS.trajectory} label="Live demo of the Trajectory panel" />
@@ -730,81 +722,6 @@ export function Parts() {
   )
 }
 
-const releasePanels = [
-  {
-    name: "Task review",
-    file: "changes.webp",
-    width: 1440,
-    height: 780,
-    alt: "A task comparison in OpenCode with a pinned commit range, highlighted code changes and symbol sections.",
-    description:
-      "Review a task's pinned commit range, highlighted changes, symbols, and line discussion alongside the native Tasks and Trajectory surfaces.",
-  },
-]
-
-const rp = stylex.create({
-  section: { backgroundColor: color.periSoft },
-  grid: {
-    display: "grid",
-    gridTemplateColumns: "minmax(0, 1fr)",
-    marginBlockStart: "clamp(30px, 4vw, 54px)",
-  },
-  figure: { margin: 0, display: "grid", gap: 14, alignContent: "start" },
-  frame: {
-    display: "block",
-    border: `3px solid ${color.ink}`,
-    backgroundColor: color.ink,
-    boxShadow: `6px 7px 0 ${color.magenta}`,
-    outlineOffset: 5,
-  },
-  image: { display: "block", width: "100%", height: "auto" },
-  caption: { display: "grid", gap: 6, marginBlockStart: 7 },
-  name: { fontSize: "clamp(24px, 3vw, 40px)" },
-})
-
-export function ReleasePanels() {
-  return (
-    <section
-      id="release-panels"
-      aria-labelledby="release-panels-title"
-      {...stylex.props(s.section, rp.section)}
-    >
-      <div {...stylex.props(s.inner)}>
-        <Heading id="release-panels-title">Release highlights</Heading>
-        <div {...stylex.props(rp.grid)}>
-          {releasePanels.map((panel) => {
-            const src = `${import.meta.env.BASE_URL}panels/${panel.file}`
-            return (
-              <figure key={panel.file} {...stylex.props(rp.figure)}>
-                <a
-                  href={src}
-                  aria-label={`View full-size ${panel.name} screenshot`}
-                  {...stylex.props(rp.frame)}
-                >
-                  <img
-                    src={src}
-                    alt={panel.alt}
-                    width={panel.width}
-                    height={panel.height}
-                    loading="lazy"
-                    decoding="async"
-                    {...stylex.props(rp.image)}
-                  />
-                </a>
-                <figcaption {...stylex.props(rp.caption)}>
-                  <h3 {...stylex.props(t.display, rp.name)}>{panel.name}</h3>
-                  <p {...stylex.props(s.body)}>{panel.description}</p>
-                </figcaption>
-              </figure>
-            )
-          })}
-        </div>
-      </div>
-    </section>
-  )
-}
-
-/* ================================================================== */
 /* Done means checked (+ Models)                                        */
 /* ================================================================== */
 const ck = stylex.create({
@@ -860,8 +777,6 @@ const ck = stylex.create({
     letterSpacing: "0.03em",
     color: color.paper,
   },
-  code: { backgroundColor: color.magenta, color: color.paper },
-  note: { fontSize: 15, lineHeight: 1.5, color: color.peri },
   noteLink: { color: color.cyan, textDecorationColor: color.magenta },
   cat: {
     left: { default: "auto", [bp.wide]: "auto" },
@@ -896,17 +811,16 @@ export function Checked() {
             <p {...stylex.props(ck.statement)}>A worker report is not acceptance.</p>
             <div {...stylex.props(ck.copy)}>
               <p {...stylex.props(s.lead)}>
-                An agent claiming &ldquo;all tests pass&rdquo; is just chat text until the runtime
-                executes the suite and captures the receipt.
+                When a worker finishes, LAZERS runs the checks configured for your project. Open
+                Trajectory to inspect the results.
               </p>
               <p {...stylex.props(s.body)}>
-                LAZERS runs your project checks and records the results. A{" "}
+                Enable the optional{" "}
                 <a href={links.fallow} {...stylex.props(ck.noteLink)}>
                   Fallow
                 </a>{" "}
-                audit flags dead code, duplication, and complexity. The Architect can review the
-                findings alongside the diff. Changes stay local by default. Request GitHub delivery
-                to track CI, review feedback, and merge status with PR Watch.
+                audit to look for dead code, duplication, and complexity. For GitHub delivery, PR
+                Watch tracks CI, review feedback, and merge status.
               </p>
             </div>
           </div>
@@ -915,23 +829,22 @@ export function Checked() {
               Agents
             </h3>
             <p {...stylex.props(s.body, ck.sideBody)}>
-              Put frontier reasoning where judgment lives and faster models on focused execution.{" "}
-              <code {...stylex.props(s.code, ck.code)}>/lz-agents</code> routes specific providers,
-              models, and effort levels to each role and Implementor persona.
+              Open <strong {...stylex.props(s.strong)}>Assignments</strong> to choose a provider,
+              model, and effort level for a role. Set defaults across projects or override them for
+              this project.
             </p>
-            <ul aria-label="Specialist personas" {...stylex.props(ck.levels)}>
-              <li {...stylex.props(ck.level)}>
-                <span {...stylex.props(ck.levelKey)}>Architect &amp; Auditor</span>
-                <span>planning, review, code-health refactors</span>
-              </li>
-              <li {...stylex.props(ck.level)}>
-                <span {...stylex.props(ck.levelKey)}>UI &amp; Systems</span>
-                <span>interface work and deep backend tasks</span>
-              </li>
-              <li {...stylex.props(ck.level)}>
-                <span {...stylex.props(ck.levelKey)}>Small Refactoring</span>
-                <span>fast, surgical code edits</span>
-              </li>
+            <ul aria-label="Agent roles" {...stylex.props(ck.levels)}>
+              {[
+                ["Architect", "Plans the work and reviews results"],
+                ["Implementor", "Makes the requested changes"],
+                ["Auditor", "Reviews the implementation"],
+                ["Verifier", "Checks the work against the requirements"],
+              ].map(([role, detail]) => (
+                <li key={role} {...stylex.props(ck.level)}>
+                  <span {...stylex.props(ck.levelKey)}>{role}</span>
+                  <span>{detail}</span>
+                </li>
+              ))}
             </ul>
             <Demo def={DEMOS.models} label="Live demo of the Agents panel" tone="ink" />
             <p {...stylex.props(s.body, ck.sideBody)}>
@@ -940,189 +853,11 @@ export function Checked() {
               <a href={links.openrouter} {...stylex.props(ck.noteLink)}>
                 OpenRouter
               </a>{" "}
-              to plot your real cost per accepted task&mdash;and re-prices past runs whenever rates
-              change.
-            </p>
-            <p {...stylex.props(ck.note)}>
-              The native extension does not bundle local voice inference. The browser demo below is
-              a separate, optional experiment.{" "}
-              <a href="#local" {...stylex.props(ck.noteLink)}>
-                See how local inference works
-              </a>
-              .
+              to estimate cost per accepted task. Refresh benchmarks to recalculate past runs with
+              current prices.
             </p>
           </aside>
         </div>
-      </div>
-    </section>
-  )
-}
-
-/* ================================================================== */
-/* The embedded model: optional local inference                        */
-/* ================================================================== */
-const lc = stylex.create({
-  section: {
-    paddingBlockEnd: { default: "clamp(56px, 8vw, 110px)", [bp.wide]: "clamp(64px, 8vw, 128px)" },
-  },
-  top: {
-    display: "grid",
-    gridTemplateColumns: { default: "minmax(0, 1fr)", [bp.wide]: "minmax(0, 5fr) minmax(0, 7fr)" },
-    columnGap: "5vw",
-    rowGap: 36,
-    marginBlockStart: "clamp(28px, 3.4vw, 52px)",
-    alignItems: "start",
-  },
-  statement: {
-    fontFamily: type.face,
-    fontStretch: "70%",
-    fontStyle: "italic",
-    fontWeight: 900,
-    textTransform: "uppercase",
-    fontSize: "clamp(34px, 3.8vw, 58px)",
-    lineHeight: 0.95,
-    color: color.magenta,
-    maxWidth: "13ch",
-    textWrap: "balance",
-  },
-  copy: { display: "grid", gap: 16, marginBlockStart: 22 },
-  facts: {
-    display: "grid",
-    gridTemplateColumns: { default: "minmax(0, 1fr)", [bp.mid]: "repeat(2, minmax(0, 1fr))" },
-    columnGap: "4vw",
-    rowGap: 0,
-    marginBlockStart: "clamp(36px, 4vw, 64px)",
-    borderBlockStart: "3px solid #13095E",
-  },
-  fact: {
-    display: "grid",
-    gridTemplateColumns: "minmax(0, 11ch) minmax(0, 1fr)",
-    columnGap: 16,
-    paddingBlock: 14,
-    borderBlockEnd: "2px solid rgba(19,9,94,0.22)",
-    fontSize: "clamp(15px, 1.05vw, 17px)",
-    lineHeight: 1.5,
-  },
-  factKey: {
-    fontFamily: type.face,
-    fontStretch: "75%",
-    fontStyle: "italic",
-    fontWeight: 800,
-    textTransform: "uppercase",
-    letterSpacing: "0.03em",
-  },
-  factDef: { margin: 0 },
-  note: { fontSize: 15, lineHeight: 1.5, maxWidth: "58ch", marginBlockStart: 8 },
-})
-
-export function Local() {
-  return (
-    <section id="local" aria-labelledby="local-title" {...stylex.props(s.section, lc.section)}>
-      <Seam />
-      <div {...stylex.props(s.inner)}>
-        <Heading id="local-title">Optional browser voice demo</Heading>
-        <div {...stylex.props(lc.top)}>
-          <div>
-            <p {...stylex.props(lc.statement)}>A separate browser experiment.</p>
-            <div {...stylex.props(lc.copy)}>
-              <p {...stylex.props(s.lead)}>
-                This website can run a separate{" "}
-                <a href={links.liquid} {...stylex.props(t.inkLink)}>
-                  Liquid AI
-                </a>{" "}
-                model in your browser tab on WebGPU through{" "}
-                <a href={links.runntime} {...stylex.props(t.inkLink)}>
-                  ruNNtime
-                </a>{" "}
-                and{" "}
-                <a href={links.typegpu} {...stylex.props(t.inkLink)}>
-                  TypeGPU
-                </a>
-                . It is not part of the native LAZERS extension and does not change your OpenCode
-                installation.
-              </p>
-              <p {...stylex.props(s.body)}>
-                <strong {...stylex.props(s.strong)}>System One decisions &amp; task review:</strong>{" "}
-                Choose a model from OpenCode's providers for advisory planning, task review and
-                handoff review. Choose{" "}
-                <strong {...stylex.props(s.strong)}>Architect decides</strong> to have Architect
-                handle those decisions.
-              </p>
-              <p {...stylex.props(s.body)}>
-                <strong {...stylex.props(s.strong)}>Browser-only voice:</strong> The ~2B multimodal{" "}
-                <a href={links.omni} {...stylex.props(t.inkLink)}>
-                  LFM3-Omni-2B
-                </a>{" "}
-                model handles push-to-talk microphone dictation into the composer and reads
-                completed replies aloud.
-              </p>
-              <p {...stylex.props(s.body)}>
-                <strong {...stylex.props(s.strong)}>Try the browser demo:</strong> The chat beside
-                this text runs{" "}
-                <a href={links.omni} {...stylex.props(t.inkLink)}>
-                  LFM3-Omni-2B
-                </a>{" "}
-                model in your browser tab on WebGPU. Nothing downloads until you send a message or
-                click the microphone.
-              </p>
-            </div>
-          </div>
-          <LiveChat />
-        </div>
-        <dl aria-label="What local inference does" {...stylex.props(lc.facts)}>
-          <div {...stylex.props(lc.fact)}>
-            <dt {...stylex.props(lc.factKey)}>How it runs</dt>
-            <dd {...stylex.props(lc.factDef)}>
-              Inside this browser tab on WebGPU via{" "}
-              <a href={links.runntime} {...stylex.props(t.inkLink)}>
-                ruNNtime
-              </a>
-              . No daemon, no open port, no native binary. Only the one-time weight download from{" "}
-              <a href={links.huggingface} {...stylex.props(t.inkLink)}>
-                Hugging Face
-              </a>{" "}
-              touches the network.
-            </dd>
-          </div>
-          <div {...stylex.props(lc.fact)}>
-            <dt {...stylex.props(lc.factKey)}>Omni (~1.6 GB)</dt>
-            <dd {...stylex.props(lc.factDef)}>
-              <a href={links.omni} {...stylex.props(t.inkLink)}>
-                Liquid LFM3-Omni-2B
-              </a>{" "}
-              powers microphone dictation and read-aloud. Both features share one download and
-              cache.
-            </dd>
-          </div>
-          <div {...stylex.props(lc.fact)}>
-            <dt {...stylex.props(lc.factKey)}>Browser controls</dt>
-            <dd {...stylex.props(lc.factDef)}>
-              This browser demo starts only after you interact with it. It does not add a voice
-              control to the native Settings page.
-            </dd>
-          </div>
-          <div {...stylex.props(lc.fact)}>
-            <dt {...stylex.props(lc.factKey)}>Browser storage</dt>
-            <dd {...stylex.props(lc.factDef)}>
-              The model stays in this browser's cache until you remove the site data. Browser GPU
-              limits and storage availability vary by device.
-            </dd>
-          </div>
-          <div {...stylex.props(lc.fact)}>
-            <dt {...stylex.props(lc.factKey)}>Status &amp; disk</dt>
-            <dd {...stylex.props(lc.factDef)}>
-              The demo reports Loading, Available, Working, or Error in its own panel. It has no
-              connection to an OpenCode project or LAZERS task state.
-            </dd>
-          </div>
-        </dl>
-        <p {...stylex.props(lc.note)}>
-          The native extension's settings and behavior are documented in the{" "}
-          <a href={links.controls} {...stylex.props(t.inkLink)}>
-            user controls reference
-          </a>
-          .
-        </p>
       </div>
     </section>
   )
@@ -1323,8 +1058,12 @@ export function Install() {
               <h3 {...stylex.props(in_.stepTitle)}>Install LAZERS</h3>
             </div>
             <p {...stylex.props(in_.note)}>
-              Run this in a terminal. OpenCode installs the package and adds it to your global
-              plugin configuration.
+              For a fresh global install, run this in a terminal. For project-only installs or
+              upgrades, follow the{" "}
+              <a href={links.install} {...stylex.props(t.inkLink)}>
+                install guide
+              </a>{" "}
+              to keep a single registration and preserve your options.
             </p>
             <CodeBlock code={INSTALL_SH} label="install commands" />
           </li>
@@ -1336,8 +1075,7 @@ export function Install() {
               <h3 {...stylex.props(in_.stepTitle)}>Restart OpenCode</h3>
             </div>
             <p {...stylex.props(in_.note)}>
-              Restart Desktop and its background service. If upgrading from a checkout or archive,
-              remove its old LAZERS entry from your plugin configuration.
+              Restart Desktop and its background service so both load the new version.
             </p>
           </li>
           <li {...stylex.props(in_.step)}>
@@ -1349,7 +1087,7 @@ export function Install() {
             </div>
             <p {...stylex.props(in_.note)}>
               Select <strong {...stylex.props(s.strong)}>Architect</strong> from the agent list,
-              then open Tasks or run <Code>/lz-tasks</Code> to check that the panel loads.
+              describe your change, then open the Tasks panel to follow the work.
             </p>
           </li>
         </ol>

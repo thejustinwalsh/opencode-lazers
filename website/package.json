@@ -15,9 +15,7 @@
     "@chenglou/pretext": "^1.0.0",
     "@fontsource-variable/archivo": "^5.3.0",
     "@stylexjs/stylex": "^0.19.2",
-    "preact": "^11.2.0",
-    "runntime": "https://github.com/thejustinwalsh/runntime/releases/download/lazers-omni-625c05e/runntime-0.2.0-625c05e.tgz",
-    "typegpu": "0.12.5"
+    "preact": "^11.2.0"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.6",

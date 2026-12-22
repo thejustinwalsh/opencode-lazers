@@ -50,8 +50,7 @@ export default defineStory<TasksData>({
   chapters: [
     {
       name: "queue",
-      caption:
-        "Tasks line up in dependency order. Every waiting task links directly to its prerequisite.",
+      caption: "LZ-202 waits for LZ-201 to finish before it can start retrying failed uploads.",
     },
     {
       name: "inspect",
