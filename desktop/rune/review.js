@@ -13,7 +13,7 @@ const row = Object.freeze({ w: "full", minW: 0, gap: 8, align: "center", wrap: t
 
 /** @param {WindowContext} ctx @returns {(session: ReviewScope|any, open: ReviewOpen) => void} */
 function registerReview(ctx) {
-  const { Diff, Layout, Menu, Server, Sessions, Tabs } = ctx.services
+  const { Diff, Layout, Menu, Server, Sessions } = ctx.services
   const changed = ctx.CreateSignal()
   const commentEditor = ctx.CreateEditor()
   const startLineEditor = ctx.CreateEditor("1")
@@ -24,38 +24,32 @@ function registerReview(ctx) {
   let comparison
   /** @type {any[]} */
   let files = []
-  /** @type {any[]} */
-  let findings = []
-  /** @type {any} */
-  let selectedFile
-  /** @type {any} */
-  let source
-  let sourceText = ""
-  let sourceRange = ""
-  /** @type {Record<string, any>} */
-  let sourceBySide = {}
-  /** @type {Record<string, number>} */
-  let lineCountBySide = {}
-  let selectedSide = "head"
-  /** @type {any} */
-  let diffDocument
-  let taskID = ""
-  /** A Radar file handoff to select after the comparison is populated. */
-  let requestedFile = ""
-  let requestedAttemptID = ""
-  let requestedFileError = ""
-  let mode = "task"
-  let busy = false
-  let error = ""
-  let notice = ""
-  let request = 0
-  let sourceRequest = 0
-  /** @type {any[]} */
-  let integrations = []
-  let filesTruncated = false
-  /** @type {Map<string, string>} */
-  let fileCursors = new Map()
 
+  /** @type {any} */ let impact
+  /** @type {any[]} */ let findings = []
+  /** @type {any[]} */ let integrations = []
+  /** @type {any} */ let selectedFile
+  /** @type {Record<string,any>} */ let sourceBySide = {}
+  /** @type {Record<string,number>} */ let lineCountBySide = {}
+  let selectedSide = "head"
+  let slice = "head"
+  function beforeSide() {
+    return slice === "unstaged" ? "staged" : slice === "staged" ? "head" : "base"
+  }
+  let taskID = "",
+    mode = "task",
+    requestedFile = "",
+    requestedAttemptID = "",
+    requestedPlanID = ""
+  let error = "",
+    notice = "",
+    filter = "",
+    integrationID = "",
+    afterPath = ""
+  let request = 0,
+    busy = false,
+    checked = false
+  const expanded = new Set()
   /** @param {ReviewScope|any} session @param {ReviewOpen} open */
   function openReview(session, open) {
     const directory = session?.directory || session?.location?.directory
@@ -67,28 +61,19 @@ function registerReview(ctx) {
       directory,
     }
     taskID = String(open.taskID)
+    slice = "head"
     mode = open.request?.mode ?? "task"
     requestedFile = open.request?.file ? String(open.request.file) : ""
     requestedAttemptID = open.request?.attemptID ?? ""
-    requestedFileError = ""
-    selectedFile = undefined
-    source = undefined
-    sourceBySide = {}
-    lineCountBySide = {}
-    selectedSide = "head"
-    sourceRequest++
-    fileCursors = new Map()
-    sourceText = ""
-    error = ""
-    notice = ""
+    requestedPlanID = open.request?.planID || ""
+    integrationID = ""
     Layout.OpenPanel("review", { sessionId: target.id })
     void load()
   }
-
   /** @param {string} method @param {object} input */
-  async function rpc(method, input) {
+  async function rpc(method, input, service = "lazers.codeReview") {
     if (!target) throw new Error("Review has no project session")
-    const result = await Server.RpcAsync("lazers.codeReview", method, input, {
+    const result = await Server.RpcAsync(service, method, input, {
       server: target.serverId,
       directory: target.directory,
       timeout: 30,
@@ -98,155 +83,70 @@ function registerReview(ctx) {
     return result.json.output
   }
 
-  /** @param {any} nextComparison */
-  async function populateComparison(nextComparison) {
-    if (!target) throw new Error("Review has no project session")
-    const reviewTarget = target
-    comparison = nextComparison
-    const sideResults = await Promise.all(
-      (comparison.sides ?? []).map((/** @type {string} */ side) =>
-        rpc("files", {
-          sessionID: reviewTarget.id,
-          comparisonID: comparison.identity.comparisonID,
-          side,
-          changedOnly: true,
-          limit: 100,
-        }),
-      ),
-    )
-    if (target !== reviewTarget || task.signal.aborted) return
-    fileCursors = new Map(
-      sideResults
-        .filter((result) => result.truncated && result.nextPath)
-        .map((result) => [result.side, result.nextPath]),
-    )
-    filesTruncated = fileCursors.size > 0
-    const exactSideResults = requestedFile
-      ? await Promise.all(
-          (comparison.sides ?? []).map((/** @type {string} */ side) =>
-            rpc("files", {
-              sessionID: reviewTarget.id,
-              comparisonID: comparison.identity.comparisonID,
-              side,
-              changedOnly: true,
-              path: requestedFile,
-              limit: 1,
-            }),
-          ),
-        )
-      : []
-    if (target !== reviewTarget || task.signal.aborted) return
-    const allSideResults = [...sideResults, ...exactSideResults]
-    const rowsBySide = new Map()
-    for (const result of allSideResults)
-      rowsBySide.set(result.side, [...(rowsBySide.get(result.side) ?? []), ...(result.files ?? [])])
-    const primarySide = rowsBySide.has("head") ? "head" : comparison.sides?.[0]
-    /** @type {any[]} */
-    const primaryRows = primarySide
-      ? [
-          ...new Map(
-            (rowsBySide.get(primarySide) ?? []).map((/** @type {any} */ row) => [row.path, row]),
-          ).values(),
-        ]
-      : []
-    const byPath = new Map()
-    for (const result of sideResults)
-      for (const file of /** @type {any[]} */ (result.files ?? [])) {
-        const current = byPath.get(file.path) ?? { ...file }
-        if (file.side === "base") {
-          current.baseObjectID = file.objectID
-          current.baseSide = file.side
-        } else {
-          current.headObjectID = file.objectID
-          current.headSide = file.side
-        }
-        byPath.set(file.path, current)
-      }
-    const requestedRow = requestedFile
-      ? allSideResults
-          .flatMap((result) => result.files ?? [])
-          .find((/** @type {any} */ file) => file.path === requestedFile)
-      : undefined
-    const visibleRows =
-      requestedRow && !primaryRows.some((file) => file.path === requestedFile)
-        ? [...primaryRows, requestedRow]
-        : primaryRows
-    files = visibleRows.map((/** @type {any} */ file) => byPath.get(file.path) ?? file)
-    findings =
-      (
-        await rpc("findings", {
-          sessionID: reviewTarget.id,
-          comparisonID: comparison.identity.comparisonID,
-          limit: 100,
-        })
-      ).findings ?? []
-    if (target !== reviewTarget || task.signal.aborted) return
-    selectedFile = requestedFile
-      ? files.find((/** @type {any} */ file) => file.path === requestedFile)
-      : files[0]
-    requestedFileError =
-      requestedFile && !selectedFile
-        ? `Requested file “${requestedFile}” is not in this comparison.`
-        : ""
-    source = undefined
-    diffDocument = undefined
-    if (selectedFile) await loadSource(selectedFile)
+  /** @param {string} method @param {object} extra */
+  function read(method, extra) {
+    return rpc(method, {
+      sessionID: target?.id,
+      comparisonID: comparison.identity.comparisonID,
+      limit: 100,
+      ...(method === "semantic" ? { side: slice } : {}),
+      ...extra,
+    })
   }
 
-  async function loadMoreFiles() {
-    if (!target || !comparison || !fileCursors.size || busy) return
-    const reviewTarget = target
-    const primarySide = comparison.sides?.includes("head") ? "head" : comparison.sides?.[0]
-    if (!primarySide) return
+  /** @param {"files"|"semantic"|"findings"} method */
+  async function more(method) {
+    if (busy || !target) return
+    const token = request
     busy = true
+    error = ""
     changed.Fire()
     try {
-      const results = await Promise.all(
-        [...fileCursors].map(([side, afterPath]) =>
-          rpc("files", {
-            sessionID: reviewTarget.id,
-            comparisonID: comparison.identity.comparisonID,
-            side,
-            changedOnly: true,
-            afterPath,
-            limit: 100,
-          }),
-        ),
+      const page = await read(
+        method,
+        method === "files"
+          ? { side: slice, changedOnly: true, afterPath }
+          : method === "semantic"
+            ? { cursor: impact.nextCursor }
+            : {},
       )
-      if (target !== reviewTarget || task.signal.aborted) return
-      const byPath = new Map(files.map((file) => [file.path, file]))
-      const addedPrimaryPaths = []
-      for (const result of results) {
-        for (const file of result.files ?? []) {
-          const current = byPath.get(file.path) ?? { ...file }
-          if (file.side === "base") {
-            current.baseObjectID = file.objectID
-            current.baseSide = file.side
-          } else {
-            current.headObjectID = file.objectID
-            current.headSide = file.side
-          }
-          if (!byPath.has(file.path) && result.side === primarySide)
-            addedPrimaryPaths.push(file.path)
-          byPath.set(file.path, current)
+      if (token !== request || task.signal.aborted) return
+      if (method === "files") {
+        files = files.concat(page.files)
+        afterPath = page.nextPath || ""
+      } else if (method === "semantic") {
+        impact.sections = impact.sections.concat(page.sections)
+        if (impact.graph.filesScanned === 0) impact.graph = page.graph
+        else {
+          impact.graph.relations = impact.graph.relations.concat(page.graph.relations)
+          if (page.graph.coverage === "partial") impact.graph.coverage = "partial"
         }
-        if (result.truncated && result.nextPath) fileCursors.set(result.side, result.nextPath)
-        else fileCursors.delete(result.side)
+        impact.nextCursor = page.nextCursor
+      } else {
+        checked = true
+        findings = page.findings
       }
-      files = files.concat(addedPrimaryPaths.map((path) => byPath.get(path)))
-      filesTruncated = fileCursors.size > 0
     } catch (cause) {
-      error = String(cause instanceof Error ? cause.message : cause)
+      if (token === request) error = String(cause)
     } finally {
-      busy = false
-      changed.Fire()
+      if (token === request) {
+        busy = false
+        changed.Fire()
+      }
     }
   }
-
   async function load() {
-    if (!target || !taskID || busy) return
+    if (!target || !taskID) return
     const reviewTarget = target
     const token = ++request
+    comparison = impact = selectedFile = undefined
+    files = []
+    findings = []
+    integrations = []
+    expanded.clear()
+    filter = requestedFile
+    checked = false
+    afterPath = ""
     busy = true
     error = ""
     notice = ""
@@ -265,26 +165,65 @@ function registerReview(ctx) {
         input.headAttemptID = artifacts.at(-1).attemptID
       }
       if (mode === "plan") {
-        const planID = artifacts.at(-1)?.planID ?? revisions.at(-1)?.planID
+        const planID = requestedPlanID || (artifacts.at(-1)?.planID ?? revisions.at(-1)?.planID)
         if (!planID) throw new Error("This task has no plan comparison available.")
         input.planID = planID
       }
-      if ((mode === "attempt" && !input.attemptID) || (mode === "since" && !artifacts.length))
+      if ((mode === "attempt" && !input.attemptID) || (mode === "since" && artifacts.length < 2))
         throw new Error("This task has no attempt with recorded work yet.")
-      await populateComparison(await rpc("resolve", input))
-      const integrationsResult = await Server.RpcAsync(
-        "lazers.codeReviewIntegrations",
+
+      const resolved = integrationID
+        ? (
+            await rpc(
+              "resolve",
+              { sessionID: reviewTarget.id, taskID, integrationID },
+              "lazers.codeReviewIntegrations",
+            )
+          ).comparison
+        : await rpc("resolve", input)
+      if (token !== request || task.signal.aborted) return
+      if (!resolved?.available)
+        throw Error(resolved?.unavailableReason || "This comparison is unavailable.")
+      void rpc(
         "list",
         { sessionID: reviewTarget.id, taskID, limit: 50 },
-        { server: reviewTarget.serverId, directory: reviewTarget.directory, timeout: 30 },
+        "lazers.codeReviewIntegrations",
       )
-      integrations =
-        integrationsResult.ok && integrationsResult.json && "output" in integrationsResult.json
-          ? (integrationsResult.json.output.integrations ?? [])
-          : []
+        .then((result) => {
+          if (token === request) {
+            integrations = result.integrations
+            changed.Fire()
+          }
+        })
+        .catch(() => {})
+      comparison = resolved
+      const [inventory, page] = await Promise.all([
+        read("files", { side: slice, changedOnly: true }),
+        read("semantic", {}).catch(() => null),
+      ])
+      if (token !== request || task.signal.aborted) return
+      files = inventory.files
+      afterPath = inventory.nextPath || ""
+      impact = page
+      if (!impact) error = "Declaration analysis failed. You can still inspect the changed files."
+      if (filter && !files.some((f) => f.path === filter)) {
+        const exact = await read("files", {
+          side: slice,
+          changedOnly: true,
+          path: filter,
+          limit: 1,
+        })
+        if (token !== request || task.signal.aborted) return
+        if (!exact.files.length) {
+          notice = "Requested file is outside this comparison."
+          filter = ""
+        }
+      }
     } catch (cause) {
-      if (token === request && !task.signal.aborted)
+      if (token === request && !task.signal.aborted) {
+        comparison = undefined
         error = String(cause instanceof Error ? cause.message : cause)
+      }
     } finally {
       if (token === request && !task.signal.aborted) {
         busy = false
@@ -293,81 +232,8 @@ function registerReview(ctx) {
     }
   }
 
-  /** @param {any} file */
-  async function loadSource(file) {
-    if (!target || !comparison || !file) return
-    const reviewTarget = target
-    const token = ++sourceRequest
-    selectedSide = file.headSide ?? file.baseSide ?? file.side ?? "head"
-    sourceBySide = {}
-    lineCountBySide = {}
-    startLineEditor.SetText("1")
-    endLineEditor.SetText("1")
-    const identity = comparison.identity
-    /** @param {string} side @param {string|null|undefined} revision */
-    async function readSide(side, revision) {
-      if (!revision) return ""
-      const pinned = {
-        version: 1,
-        projectID: identity.projectID,
-        taskID: identity.taskID,
-        planID: identity.planID,
-        attemptID: identity.attemptID,
-        comparisonID: identity.comparisonID,
-        mode: identity.mode,
-        side,
-        path: file.path,
-        revision,
-      }
-      if (side === selectedSide || !source) source = pinned
-      sourceBySide[side] = pinned
-      const shape = await rpc("shape", { sessionID: reviewTarget.id, source: pinned })
-      if (!shape.lineCount || shape.kind === "binary") return ""
-      const lineCount = Math.max(1, Math.min(shape.lineCount, 500))
-      lineCountBySide[side] = lineCount
-      return (
-        await rpc("source", {
-          sessionID: reviewTarget.id,
-          source: pinned,
-          startLine: 1,
-          endLine: lineCount,
-        })
-      ).text
-    }
-    try {
-      const before = await readSide(file.baseSide ?? "base", file.baseObjectID ?? null)
-      const after = await readSide(
-        file.headSide ?? file.side ?? "head",
-        file.headObjectID ?? (file.side !== "base" ? file.objectID : null) ?? null,
-      )
-      sourceText = after || before
-      sourceRange = "Native diff"
-      diffDocument = Diff.FromFiles([
-        {
-          path: file.path,
-          ...(before ? { before } : {}),
-          ...(after ? { after } : {}),
-          status:
-            file.status === "added" ? "added" : file.status === "deleted" ? "deleted" : "modified",
-        },
-      ])
-    } catch (cause) {
-      if (target !== reviewTarget || token !== sourceRequest || task.signal.aborted) return
-      sourceText = ""
-      diffDocument = undefined
-      sourceRange = String(cause instanceof Error ? cause.message : cause)
-    }
-    if (target !== reviewTarget || token !== sourceRequest || task.signal.aborted) return
-    changed.Fire()
-  }
-
-  /** @param {any} file */
-  function selectFile(file) {
-    selectedFile = file
-    void loadSource(file)
-  }
-
   async function chooseMode() {
+    const token = request
     const picked = await Menu.OpenAsync({
       anchorKey: "review-mode",
       label: "Review comparison",
@@ -377,7 +243,9 @@ function registerReview(ctx) {
         checked: value === mode,
       })),
     })
-    if (picked && picked !== mode) {
+    if (token === request && picked && (picked !== mode || integrationID)) {
+      integrationID = ""
+      slice = "head"
       mode = picked
       requestedAttemptID = ""
       void load()
@@ -399,34 +267,13 @@ function registerReview(ctx) {
       })),
     })
     if (!picked || target !== reviewTarget) return
-    busy = true
-    error = ""
-    changed.Fire()
-    try {
-      const result = await Server.RpcAsync(
-        "lazers.codeReviewIntegrations",
-        "resolve",
-        { sessionID: reviewTarget.id, taskID, integrationID: picked },
-        { server: reviewTarget.serverId, directory: reviewTarget.directory, timeout: 30 },
-      )
-      if (!result.ok || !result.json || !("output" in result.json))
-        throw new Error(result.error || "Integrated comparison is unavailable")
-      if (target !== reviewTarget || task.signal.aborted) return
-      if (!result.json.output?.comparison)
-        throw new Error("Integrated comparison returned no pinned comparison")
-      mode = "task"
-      await populateComparison(result.json.output.comparison)
-      notice = "Showing the pinned integrated comparison."
-    } catch (cause) {
-      error = String(cause instanceof Error ? cause.message : cause)
-    } finally {
-      busy = false
-      changed.Fire()
-    }
+    slice = "head"
+    integrationID = picked
+    mode = "task"
+    void load()
   }
-
   async function markReviewed() {
-    if (!target || !comparison || busy || filesTruncated) return
+    if (!target || !comparison || busy || afterPath) return
     const reviewTarget = target
     busy = true
     error = ""
@@ -442,9 +289,9 @@ function registerReview(ctx) {
         throw new Error("Review acknowledgement was invalid")
       notice = "Comparison marked reviewed."
     } catch (cause) {
-      error = String(cause instanceof Error ? cause.message : cause)
+      if (target === reviewTarget) error = String(cause instanceof Error ? cause.message : cause)
     } finally {
-      busy = false
+      if (target === reviewTarget) busy = false
       changed.Fire()
     }
   }
@@ -507,272 +354,405 @@ function registerReview(ctx) {
       commentEditor.SetText("")
       notice = "Comment added to lines " + startLine + "–" + endLine + " of the pinned source."
     } catch (cause) {
-      error = String(cause instanceof Error ? cause.message : cause)
+      if (target === reviewTarget) error = String(cause instanceof Error ? cause.message : cause)
     } finally {
-      busy = false
+      if (target === reviewTarget) busy = false
       changed.Fire()
     }
   }
 
-  function chooseCommentSide() {
-    if (!selectedFile) return
-    const available = ["base", "head", "staged", "unstaged", "untracked"].filter(
-      (side) => sourceBySide[side],
-    )
-    const next = available[(available.indexOf(selectedSide) + 1) % available.length]
-    if (!sourceBySide[next]) return
-    selectedSide = next
-    source = sourceBySide[next]
+  /** @param {any} file @param {string} side */
+  async function commentOn(file, side) {
+    if (!target || busy) return
+    const token = request
+    const { version, projectID, taskID, planID, attemptID, comparisonID, mode } =
+      comparison.identity
+    const source = {
+      version,
+      projectID,
+      taskID,
+      planID,
+      attemptID,
+      comparisonID,
+      mode,
+      side,
+      path: file.path,
+      revision: file.objectID,
+    }
+    busy = true
     changed.Fire()
+    try {
+      if (side !== file.side) {
+        const other = await read("files", { side, path: file.path, limit: 1 })
+        if (token !== request) return
+        source.revision = other.files[0]?.objectID
+      }
+      if (!source.revision) throw Error("No text on this side.")
+      const shape = await rpc("shape", { sessionID: target.id, source })
+      if (token !== request) return
+      if (!shape.lineCount || shape.kind === "binary") throw Error("No text on this side.")
+      sourceBySide = { [side]: source }
+      lineCountBySide = { [side]: shape.lineCount }
+      if (selectedFile !== file) commentEditor.SetText("")
+      selectedFile = file
+      selectedSide = side
+      startLineEditor.SetText("1")
+      endLineEditor.SetText("1")
+    } catch (cause) {
+      if (token === request) error = String(cause)
+    } finally {
+      if (token === request) {
+        busy = false
+        changed.Fire()
+      }
+    }
   }
 
-  /** @param {any} view */
-  function renderFileList(view) {
-    if (!files.length) return [view.text("No changed files in this comparison.", muted)]
-    return files.map((/** @type {any} file */ file) =>
-      view.row(
-        {
-          key: "review-file:" + file.path,
-          role: "button",
-          focusable: true,
-          cursor: "pointer",
-          h: metrics.fileToggleHeight,
-          px: 8,
-          gap: 8,
-          align: "center",
-          fill: selectedFile?.path === file.path ? "surface-selected" : undefined,
-          hover: "surface-hover",
-          onPress: () => selectFile(file),
-        },
-        [
-          view.text(file.status === "added" ? "+" : file.status === "deleted" ? "−" : "•", {
-            size: 13,
-            color:
-              file.status === "added"
-                ? "status-success"
-                : file.status === "deleted"
-                  ? "status-danger"
-                  : "text-weak",
-            w: 12,
-          }),
-          view.text(file.path, {
-            size: metrics.fileToggle,
-            mono: true,
-            grow: 1,
-            shrink: true,
-            noWrap: true,
-          }),
-        ],
+  /** @param {string} path */
+  function openFile(path) {
+    if (!target) return
+    Layout.OpenPanel("review:changes", { sessionId: target.id })
+    if (path) ctx.services.Contracts.Use("review.changes").Get()?.focus(target.id, path)
+  }
+  /** @param {any} v @param {number} width */
+  function render(v, width) {
+    const strong = "text-strong",
+      accent = "text-interactive"
+    /** @type {(s:string,c?:string)=>any} */
+    const code = (s, c = strong) =>
+      v.text(s, { size: 12, mono: true, wrap: true, shrink: true, color: c })
+    /** @type {(s:string)=>any} */
+    const hint = (s) => v.text(s, muted)
+    /** @type {(s:string)=>any} */
+    const head = (s) => v.text(s, { size: 13, color: strong, weight: "semibold", wrap: true })
+    const gap = () => v.box({ grow: 1 })
+    const line = () => v.box({ w: "full", h: 1, fill: "border-weak" })
+    /** @type {(s:string,fn:()=>void,key?:string)=>any} */
+    const button = (text, onPress, key) =>
+      v.button({ text, onPress, key, variant: "ghost", disabled: busy })
+    /** @type {(id:string)=>void} */
+    const toggle = (id) => {
+      if (expanded.has(id)) expanded.delete(id)
+      else expanded.add(id)
+      changed.Fire()
+    }
+    /** @type {(path:string)=>void} */
+    const focus = (path) => {
+      filter = filter === path ? "" : path
+      changed.Fire()
+    }
+    const shell = {
+      key: "review",
+      w: "full",
+      h: "full",
+      scrollY: true,
+      minW: 0,
+      pad: width < 400 ? 12 : 16,
+      gap: 14,
+    }
+    if (!target)
+      return v.col(shell, [
+        head("Task changes"),
+        hint("Open Changes from a task or a Radar assignment to inspect its code."),
+      ])
+    const toolbar = v.row(row, [
+      head(comparison?.taskReference || "Changes"),
+      gap(),
+      button(
+        integrationID ? "Integrated" : mode[0].toUpperCase() + mode.slice(1),
+        chooseMode,
+        "review-mode",
       ),
+      integrations.length ? button("Integrations", chooseIntegration, "review-integration") : null,
+      button("Refresh", load),
+    ])
+    const warning = error
+      ? v.col({ gap: 6 }, [
+          v.text(error, { ...body, color: "status-danger" }),
+          button("Retry", load),
+        ])
+      : null
+    if (!comparison || (!impact && busy && !files.length))
+      return v.col(shell, [toolbar, warning, busy ? hint("Reading task revisions…") : null])
+    const { baseRevision, headRevision } = comparison.identity
+    const sessionFiles = new Set(Diff.Files(target.id).map((item) => item.path))
+    /** @type {any[]} */
+    const all = impact?.sections || []
+    const symbols = all.filter(
+      (item) => !filter || item.headPath === filter || item.basePath === filter,
     )
-  }
-
-  /** @param {typeof import("@opencode/ui")} view @param {number} width */
-  function render(view, width) {
-    const narrow = width < 600
-    return view.col({ key: "review", w: "full", h: "full", minH: 0, minW: 0, fill: "bg-base" }, [
-      view.row({ ...row, px: 16, py: 10, minH: metrics.titleHeight + 28, wrap: true }, [
-        view.col({ grow: 1, minW: 0, gap: 2 }, [
-          view.text(comparison?.taskReference || "Code review", {
-            size: 14,
-            weight: "semibold",
-            shrink: true,
-            noWrap: true,
-          }),
-          view.text(
-            comparison?.taskTitle || (taskID ? "Loading comparison…" : "Open review from a task"),
-            muted,
+    /** @type {any[]} */
+    const relations = impact?.graph.relations || []
+    const groups = [
+      ["sig", "Signature", "status-warning"],
+      ["body", "Body", "text-interactive"],
+      ["new", "Added", "status-success"],
+      ["removed", "Removed", "status-danger"],
+      ["moved", "Moved", "text-base"],
+      ["renamed", "Renamed", "text-base"],
+      ["format", "Format", "text-weak"],
+    ]
+      .map(([id, name, color]) => ({
+        id,
+        name,
+        color,
+        items: symbols.filter((s) => s.change === id),
+      }))
+      .filter((g) => g.items.length)
+    /** @param {any} s */
+    function declaration(s) {
+      const path = s.headPath || s.basePath
+      const before = s.baseSymbol?.signature,
+        after = s.headSymbol?.signature
+      const range = s.headRange || s.baseRange
+      const open = expanded.has(s.id)
+      const callers = relations.filter((edge) => edge.targetID === s.id)
+      const calls = callers.filter((e) => e.kind === "call").length
+      const location = path + ":" + range.startLine
+      return v.col({ key: s.id, gap: 7, pad: 11, fill: "surface-1", radius: 8 }, [
+        v.row({ ...row, key: "inspect-" + s.id, onPress: () => toggle(s.id) }, [
+          code(s.headSymbol?.qualifiedName || s.name),
+          gap(),
+          hint(
+            (calls ? calls + (calls === 1 ? " caller · " : " callers · ") : "") +
+              s.symbolKind +
+              (open ? "  −" : "  +"),
           ),
         ]),
-        view.button({
-          text: mode[0].toUpperCase() + mode.slice(1),
-          variant: "ghost",
-          disabled: busy || !taskID,
-          onPress: chooseMode,
-        }),
-        integrations.length
-          ? view.button({
-              text: "Integrated",
-              variant: "ghost",
-              disabled: busy,
-              onPress: chooseIntegration,
-            })
-          : null,
-        view.button({
-          text: busy
-            ? "Working…"
-            : filesTruncated
-              ? "Load all files to mark reviewed"
-              : "Mark reviewed",
+        hint(location),
+        s.change === "moved" ? hint("From " + s.basePath) : null,
+        s.change === "renamed" ? hint("Previously " + s.baseSymbol?.qualifiedName) : null,
+        ...(s.change === "sig" || open
+          ? [
+              before && before !== after
+                ? v.col({ gap: 3 }, [hint("Before"), code(before, "text-base")])
+                : null,
+              after ? v.col({ gap: 3 }, [hint("After"), code(after, accent)]) : null,
+            ]
+          : []),
+        ...(open
+          ? [
+              ...callers.map((e) =>
+                v.col({ gap: 2 }, [
+                  code(e.callerName + (e.kind === "call" ? "  →  " : "  ·  ") + s.name),
+                  hint(
+                    e.callerPath +
+                      ":" +
+                      e.callerStartLine +
+                      "   ·   " +
+                      e.references +
+                      (e.kind === "call"
+                        ? e.references === 1
+                          ? " call"
+                          : " calls"
+                        : e.references === 1
+                          ? " reference"
+                          : " references"),
+                  ),
+                ]),
+              ),
+              sessionFiles.has(path) ? button("Open session diff", () => openFile(path)) : null,
+            ]
+          : []),
+      ])
+    }
+    const targets = new Set(symbols.map((s) => s.id))
+    const edges = relations.filter((e) => targets.has(e.targetID) && e.kind === "call")
+    const branches = new Map()
+    for (const e of edges) {
+      const key = e.callerPath + ":" + e.callerStartLine
+      if (!branches.has(key)) branches.set(key, [])
+      branches.get(key).push(e)
+    }
+    const signatures = new Set(symbols.filter((s) => s.change === "sig").map((s) => s.id))
+    /** @param {any[]} list */
+    function rank(list) {
+      return (
+        (list[0].status === "unknown" ? 0 : 10000) +
+        (list.some((edge) => signatures.has(edge.targetID)) ? 1000 : 0) +
+        list.length
+      )
+    }
+    const trees = [...branches.values()].sort((a, b) => rank(b) - rank(a))
+    const graph = v.col({ w: "full", gap: 9 }, [
+      v.row(row, [
+        head("Direct callers"),
+        gap(),
+        hint((impact?.graph.filesScanned || 0) + " changed files scanned"),
+      ]),
+      ...trees.slice(0, expanded.has("graph") ? trees.length : 3).map((list) => {
+        const e = list[0]
+        return v.col({ gap: 5, w: "full", radius: 7, pad: 10, fill: "surface-1" }, [
+          code(e.callerName === e.callerPath ? e.callerPath.split("/").at(-1) : e.callerName),
+          hint(
+            e.callerPath +
+              ":" +
+              e.callerStartLine +
+              (e.status === "updated" ? "   ·   Edited" : ""),
+          ),
+          ...list.map((/** @type {any} */ edge, /** @type {number} */ i) =>
+            v.row({ ...row, wrap: false }, [
+              code(i === list.length - 1 ? "└──" : "├──", "text-weak"),
+              code(edge.targetName, signatures.has(edge.targetID) ? "status-warning" : accent),
+              gap(),
+              hint(edge.references === 1 ? "1 call" : edge.references + " calls"),
+            ]),
+          ),
+        ])
+      }),
+      trees.length > 3
+        ? button(
+            expanded.has("graph") ? "Show fewer" : "Show all " + trees.length + " callers",
+            () => toggle("graph"),
+            "expand-graph",
+          )
+        : null,
+      !trees.length
+        ? hint(
+            impact?.graph.coverage === "unavailable"
+              ? impact.graph.reason
+              : "No direct calls resolved in the scanned files.",
+          )
+        : null,
+      hint(
+        "Same-file calls and named imports in changed JS and TS files only." +
+          (impact?.graph.coverage === "partial" ? " Coverage is partial." : ""),
+      ),
+    ])
+    /** @param {typeof groups[number]} g */
+    function group(g) {
+      const open = expanded.has(g.id)
+      const limit = g.id === "sig" ? 2 : 3
+      return v.col({ gap: 8, w: "full" }, [
+        v.row(row, [
+          head(g.name + " · " + g.items.length),
+          gap(),
+          g.items.length > limit
+            ? button(open ? "Show fewer" : "Show all", () => toggle(g.id), "group-" + g.id)
+            : null,
+        ]),
+        ...g.items.slice(0, open ? g.items.length : limit).map(declaration),
+      ])
+    }
+    return v.col(shell, [
+      toolbar,
+      warning,
+      notice ? hint(notice) : null,
+      mode === "live"
+        ? v.row(
+            row,
+            ["head", "staged", "unstaged", "untracked"].map((side) =>
+              v.button({
+                key: "slice-" + side,
+                text: side === "head" ? "Committed" : side,
+                variant: side === slice ? "outline" : "ghost",
+                disabled: busy,
+                onPress: () => {
+                  slice = side
+                  void load()
+                },
+              }),
+            ),
+          )
+        : null,
+      v.col({ gap: 6 }, [
+        v.text(
+          comparison.taskTitle.length === 120
+            ? comparison.taskTitle.trim().replace(/\s+\S+$/, "") + "…"
+            : comparison.taskTitle,
+          { size: 16, weight: "medium", color: strong, wrap: true },
+        ),
+        code(
+          slice !== "head"
+            ? slice + " · " + files.length + " files loaded"
+            : (baseRevision || "").slice(0, 9) +
+                "  →  " +
+                (headRevision || "").slice(0, 9) +
+                "   ·   " +
+                comparison.changedCount +
+                (comparison.changedCount === 1 ? " file" : " files"),
+          "text-base",
+        ),
+      ]),
+      filter ? v.row(row, [code(filter), button("Clear filter", () => focus(filter))]) : null,
+      groups.length
+        ? v.col({ gap: 8 }, [
+            v.row(
+              { ...row, wrap: false, gap: 3 },
+              groups.map((g) =>
+                v.box({ grow: g.items.length, minW: 3, h: 6, radius: 2, fill: g.color }),
+              ),
+            ),
+            v.row(
+              row,
+              groups.map((g) =>
+                v.row({ gap: 5, align: "center" }, [
+                  v.box({ w: 6, h: 6, radius: 3, fill: g.color }),
+                  hint(g.items.length + " " + g.name),
+                ]),
+              ),
+            ),
+          ])
+        : null,
+      impact?.state === "fallback"
+        ? hint("Partial analysis. Unsupported or incomplete files are listed below.")
+        : null,
+      impact?.nextCursor ? button("Load more declarations", () => more("semantic")) : null,
+      line(),
+      ...groups.filter((g) => g.id === "sig").map(group),
+      symbols.length ? graph : hint("No declaration changes available in this selection."),
+      ...groups.filter((g) => g.id !== "sig").map(group),
+      line(),
+      head("Changed files"),
+      ...files.map((file) =>
+        v.col({ gap: 4, key: "file-" + file.path }, [
+          v.row({ ...row, onPress: () => focus(file.path) }, [
+            code(file.path, filter === file.path ? accent : strong),
+            gap(),
+            hint(file.status),
+          ]),
+          v.row(row, [
+            sessionFiles.has(file.path) ? button("Session diff", () => openFile(file.path)) : null,
+            button("Comment", () => commentOn(file, file.kind === "absent" ? beforeSide() : slice)),
+          ]),
+          selectedFile === file
+            ? v.col({ gap: 6 }, [
+                v.row(row, [
+                  button(selectedSide, () =>
+                    commentOn(file, selectedSide === slice ? beforeSide() : slice),
+                  ),
+                  v.field({ key: "start", editor: startLineEditor, label: "Start", w: 80 }),
+                  v.field({ key: "end", editor: endLineEditor, label: "End", w: 80 }),
+                ]),
+                v.field({ key: "comment", editor: commentEditor, label: "Review comment" }),
+                button("Post comment", addComment),
+              ])
+            : null,
+        ]),
+      ),
+      afterPath ? button("More files", () => more("files")) : null,
+      line(),
+      checked
+        ? head("Findings · " + findings.length)
+        : button("Run checks", () => more("findings")),
+      ...findings.map((f) =>
+        v.col({ gap: 3 }, [
+          v.text(f.summary, body),
+          hint(f.severity + " · " + f.provider + " · " + f.rule),
+        ]),
+      ),
+      v.row(row, [
+        button("Open session diff", () => openFile("")),
+        gap(),
+        v.button({
+          text: busy ? "Working…" : "Mark reviewed",
           variant: "outline",
-          disabled: busy || !comparison?.available || filesTruncated,
+          disabled: busy || !!afterPath || !!impact?.nextCursor,
           onPress: markReviewed,
         }),
       ]),
-      error
-        ? view.col({ key: "review-error", gap: 5, px: 16, py: 10, fill: "status-danger-bg" }, [
-            view.text(error, { ...body, color: "status-danger" }),
-            view.button({ text: "Retry", variant: "outline", onPress: () => void load() }),
-          ])
-        : null,
-      notice ? view.text(notice, { ...muted, color: "status-success", px: 16 }) : null,
-      comparison
-        ? view.text(
-            comparison.fileCount +
-              " files · " +
-              comparison.changedCount +
-              " changed · " +
-              (comparison.available ? "available" : comparison.unavailableReason),
-            muted,
-            { px: 16 },
-          )
-        : null,
-      comparison
-        ? view.text(
-            "Pinned " +
-              comparison.identity.mode +
-              " · base " +
-              (comparison.identity.baseRevision?.slice(0, 12) ?? "none") +
-              " · head " +
-              (comparison.identity.headRevision?.slice(0, 12) ?? "none"),
-            { ...muted, px: 16, mono: true },
-          )
-        : null,
-      view.splitPane(
-        {
-          key: "review-files-source",
-          dir: narrow ? "vertical" : "horizontal",
-          w: "full",
-          grow: 1,
-          minH: 0,
-          minW: 0,
-          size: narrow ? 85 : 250,
-          minSize: narrow ? 60 : 180,
-          maxSize: narrow ? 180 : 420,
-        },
-        [
-          view.col(
-            {
-              key: "review-files",
-              w: "full",
-              h: "full",
-              minH: 0,
-              minW: 0,
-              scrollY: true,
-              px: 8,
-              py: 8,
-              gap: 2,
-            },
-            [
-              view.text("Changed files", { size: 12, color: "text-weak", px: 8 }),
-              ...renderFileList(view),
-              filesTruncated
-                ? view.button({
-                    text: "Load more changed files",
-                    variant: "ghost",
-                    disabled: busy,
-                    onPress: loadMoreFiles,
-                  })
-                : null,
-            ],
-          ),
-          view.col(
-            {
-              key: "review-source",
-              w: "full",
-              h: "full",
-              minH: 0,
-              minW: 0,
-              scrollY: true,
-              gap: 8,
-              px: 16,
-              py: 12,
-            },
-            [
-              selectedFile
-                ? view.text(selectedFile.path + (sourceRange ? " · " + sourceRange : ""), {
-                    size: 12,
-                    mono: true,
-                    color: "text-weak",
-                    wrap: true,
-                  })
-                : view.text(
-                    requestedFileError || "Select a changed file",
-                    requestedFileError ? { ...muted, color: "status-danger" } : muted,
-                  ),
-              diffDocument
-                ? view.diffView({
-                    key: "review-native-diff",
-                    diff: diffDocument,
-                    mode: narrow ? "unified" : "split",
-                    file: selectedFile?.path,
-                    w: "full",
-                    grow: 1,
-                    h: "full",
-                  })
-                : sourceText
-                  ? view.code({ content: sourceText, language: "text", w: "full", wrap: false })
-                  : view.text(sourceRange, muted),
-              view.row({ ...row, align: "end", wrap: narrow }, [
-                view.button({
-                  text: "Side: " + selectedSide,
-                  variant: "ghost",
-                  disabled: busy || !source,
-                  onPress: chooseCommentSide,
-                }),
-                view.field({
-                  key: "review-start-line",
-                  label: "Start line",
-                  editor: startLineEditor,
-                  w: 86,
-                  disabled: busy || !source,
-                }),
-                view.field({
-                  key: "review-end-line",
-                  label: "End line",
-                  editor: endLineEditor,
-                  w: 86,
-                  disabled: busy || !source,
-                }),
-                view.field({
-                  key: "review-comment",
-                  label: "Comment on selected lines",
-                  editor: commentEditor,
-                  placeholder: "Leave a review comment",
-                  grow: 1,
-                  minW: narrow ? 140 : 0,
-                  disabled: busy || !source,
-                }),
-                view.button({
-                  text: "Comment",
-                  variant: "outline",
-                  disabled: busy || !source,
-                  onPress: addComment,
-                }),
-              ]),
-              view.col({ key: "review-findings", gap: 6, w: "full" }, [
-                view.text("Findings", { size: 12, weight: "semibold" }),
-                ...(findings.length
-                  ? findings
-                      .slice(0, 100)
-                      .map((finding) =>
-                        view.col(
-                          { key: finding.id, gap: 3, px: 8, py: 6, radius: 4, fill: "surface-1" },
-                          [
-                            view.text(finding.severity + " · " + finding.summary, body),
-                            view.text(finding.rule + " · " + finding.provider, muted),
-                          ],
-                        ),
-                      )
-                  : [view.text("No recorded findings for this comparison.", muted)]),
-              ]),
-            ],
-          ),
-        ],
-      ),
     ])
   }
-
   Sessions.RoutedChanged.Connect(() => {
     if (!target) return
     const session = Sessions.Routed()
@@ -789,7 +769,7 @@ function registerReview(ctx) {
     title: "Changes",
     description: "Review a task comparison and its recorded findings.",
     icon: "review",
-    width: 760,
+    width: 510,
     mobile: { title: "Changes", kind: "drawer", order: 45, icon: "review" },
     render: (view, props) =>
       view.Memo("review", String(changed.Version()) + ":" + props.width, () =>

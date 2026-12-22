@@ -11,7 +11,10 @@ import {
   SymbolWorkerRequestSchema,
   SymbolWorkerResponseSchema,
   type SymbolWorkerRequest,
+  CallerWorkerRequestSchema,
+  CallerWorkerResponseSchema,
 } from "../worker-protocol.ts"
+import { buildCallerGraph } from "../../callers.ts"
 
 export type SymbolWorkerResult = {
   state: "parsed" | "syntax-error"
@@ -134,6 +137,22 @@ async function respondToBatch(input: unknown): Promise<void> {
   parentPort!.close()
 }
 
+async function respondToCallers(input: unknown): Promise<void> {
+  let response: ReturnType<typeof CallerWorkerResponseSchema.parse>
+  try {
+    const request = CallerWorkerRequestSchema.parse(input)
+    response = CallerWorkerResponseSchema.parse({
+      ok: true,
+      kind: "callers",
+      graph: await buildCallerGraph(request),
+    })
+  } catch {
+    response = { ok: false, kind: "callers" }
+  }
+  parentPort!.postMessage(response)
+  parentPort!.close()
+}
+
 async function respondToSingle(input: unknown): Promise<void> {
   let response: ReturnType<typeof SymbolWorkerResponseSchema.parse>
   try {
@@ -148,6 +167,8 @@ async function respondToSingle(input: unknown): Promise<void> {
 async function handleMessage(input: unknown): Promise<void> {
   if (typeof input === "object" && input !== null && Reflect.get(input, "kind") === "batch")
     return await respondToBatch(input)
+  if (typeof input === "object" && input !== null && Reflect.get(input, "kind") === "callers")
+    return await respondToCallers(input)
   await respondToSingle(input)
 }
 

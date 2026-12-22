@@ -190,6 +190,24 @@ test("registered structural reads cover task, attempt, since, live, plan, and ca
     mode: "live",
     attemptID: fixture.secondAttemptID,
   })) as { identity: { comparisonID: string } }
+  for (const [side, name] of [
+    ["staged", "staged"],
+    ["unstaged", "dirty"],
+    ["untracked", "local"],
+  ]) {
+    expect(
+      await call("semantic", {
+        sessionID: "ses-review",
+        comparisonID: live.identity.comparisonID,
+        side,
+      }),
+    ).toMatchObject({
+      sections: expect.arrayContaining([expect.objectContaining({ name })]),
+    })
+  }
+  await expect(
+    call("semantic", { sessionID: "ses-foreign", comparisonID: live.identity.comparisonID }),
+  ).rejects.toThrow("Code review scope is unavailable")
   const readLiveSides = (input: {
     baseSide: "head" | "staged" | "untracked"
     headSide: "staged" | "unstaged" | "untracked"

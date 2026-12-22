@@ -1,3 +1,4 @@
+import { CallerGraphSchema } from "./caller-contract.ts"
 import { Rpc } from "@opencode/plugin/rpc"
 import { z } from "zod"
 import { ReviewFindingsInputSchema, ReviewFindingsPageSchema } from "./findings/contract.ts"
@@ -392,6 +393,22 @@ export const CodeReviewReviewedPageSchema = z.strictObject({
 })
 export type CodeReviewReviewedPage = z.infer<typeof CodeReviewReviewedPageSchema>
 
+/** Bounded semantic declaration read for the Rune impact panel. It never loads a textual diff. */
+export const CodeReviewSemanticInputSchema = z.strictObject({
+  side: z.enum(["head", "staged", "unstaged", "untracked"]).optional(),
+  sessionID: z.string().min(1).max(256),
+  comparisonID: z.string().regex(/^[0-9a-f]{64}$/),
+  limit: z.int().min(1).max(100).optional(),
+  cursor: z.string().max(2048).optional(),
+})
+export type CodeReviewSemanticInput = z.infer<typeof CodeReviewSemanticInputSchema>
+
+/** Named alias for the semantic impact panel; the page contract is shared with symbol sections. */
+export const CodeReviewSemanticPageSchema = CodeReviewSectionPageSchema.extend({
+  graph: CallerGraphSchema,
+})
+export type CodeReviewSemanticPage = z.infer<typeof CodeReviewSemanticPageSchema>
+
 export const CodeReview = Rpc.define({
   id: "lazers.codeReview",
   events: {},
@@ -439,6 +456,10 @@ export const CodeReview = Rpc.define({
     sections: {
       input: CodeReviewSectionsInputSchema,
       output: CodeReviewSectionPageSchema,
+    },
+    semantic: {
+      input: CodeReviewSemanticInputSchema,
+      output: CodeReviewSemanticPageSchema,
     },
   },
 })
