@@ -15,9 +15,6 @@ const row = Object.freeze({ w: "full", minW: 0, gap: 8, align: "center", wrap: t
 function registerReview(ctx) {
   const { Diff, Layout, Menu, Server, Sessions } = ctx.services
   const changed = ctx.CreateSignal()
-  const commentEditor = ctx.CreateEditor()
-  const startLineEditor = ctx.CreateEditor("1")
-  const endLineEditor = ctx.CreateEditor("1")
   /** @type {{id:string,serverId:string,directory:string}|undefined} */
   let target
   /** @type {any} */
@@ -28,14 +25,7 @@ function registerReview(ctx) {
   /** @type {any} */ let impact
   /** @type {any[]} */ let findings = []
   /** @type {any[]} */ let integrations = []
-  /** @type {any} */ let selectedFile
-  /** @type {Record<string,any>} */ let sourceBySide = {}
-  /** @type {Record<string,number>} */ let lineCountBySide = {}
-  let selectedSide = "head"
   let slice = "head"
-  function beforeSide() {
-    return slice === "unstaged" ? "staged" : slice === "staged" ? "head" : "base"
-  }
   let taskID = "",
     mode = "task",
     requestedFile = "",
@@ -43,7 +33,6 @@ function registerReview(ctx) {
     requestedPlanID = ""
   let error = "",
     notice = "",
-    filter = "",
     integrationID = "",
     afterPath = ""
   let request = 0,
@@ -63,7 +52,7 @@ function registerReview(ctx) {
     taskID = String(open.taskID)
     slice = "head"
     mode = open.request?.mode ?? "task"
-    requestedFile = open.request?.file ? String(open.request.file) : ""
+    requestedFile = open.request?.file ?? ""
     requestedAttemptID = open.request?.attemptID ?? ""
     requestedPlanID = open.request?.planID || ""
     integrationID = ""
@@ -137,14 +126,14 @@ function registerReview(ctx) {
   }
   async function load() {
     if (!target || !taskID) return
+    pendingPath = ""
     const reviewTarget = target
     const token = ++request
-    comparison = impact = selectedFile = undefined
+    comparison = impact = undefined
     files = []
     findings = []
     integrations = []
     expanded.clear()
-    filter = requestedFile
     checked = false
     afterPath = ""
     busy = true
@@ -206,19 +195,6 @@ function registerReview(ctx) {
       afterPath = inventory.nextPath || ""
       impact = page
       if (!impact) error = "Declaration analysis failed. You can still inspect the changed files."
-      if (filter && !files.some((f) => f.path === filter)) {
-        const exact = await read("files", {
-          side: slice,
-          changedOnly: true,
-          path: filter,
-          limit: 1,
-        })
-        if (token !== request || task.signal.aborted) return
-        if (!exact.files.length) {
-          notice = "Requested file is outside this comparison."
-          filter = ""
-        }
-      }
     } catch (cause) {
       if (token === request && !task.signal.aborted) {
         comparison = undefined
@@ -296,130 +272,33 @@ function registerReview(ctx) {
     }
   }
 
-  async function addComment() {
-    if (!target || !selectedFile || busy) return
-    const reviewTarget = target
-    const pinned = sourceBySide[selectedSide]
-    if (!pinned) {
-      error = "The selected source side is unavailable."
-      changed.Fire()
-      return
-    }
-    const comment = commentEditor.Text().trim()
-    if (!comment) {
-      error = "Enter a comment before posting it."
-      changed.Fire()
-      return
-    }
-    const startLine = Number(startLineEditor.Text().trim())
-    const endLine = Number(endLineEditor.Text().trim())
-    const maxLine = lineCountBySide[selectedSide] ?? 0
-    if (
-      !Number.isInteger(startLine) ||
-      !Number.isInteger(endLine) ||
-      startLine < 1 ||
-      endLine < startLine ||
-      endLine > maxLine
-    ) {
-      error = "Enter a valid line range within the pinned source window."
-      changed.Fire()
-      return
-    }
-    busy = true
-    error = ""
-    changed.Fire()
-    try {
-      const result = await Server.RpcAsync(
-        "lazers.codeReviewDiscussions",
-        "createThread",
-        {
-          sessionID: reviewTarget.id,
-          source: pinned,
-          range: {
-            startLine,
-            endLine,
-            startCol: 0,
-            endCol: endLine === startLine ? 1 : 0,
-          },
-          comment,
-          requestID: crypto.randomUUID(),
-        },
-        { server: reviewTarget.serverId, directory: reviewTarget.directory, timeout: 30 },
-      )
-      if (target !== reviewTarget) return
-      if (!result.ok || !result.json || !("output" in result.json))
-        throw new Error(result.error || "The review comment could not be saved.")
-      if (!result.json.output || typeof result.json.output !== "object")
-        throw new Error("The review comment acknowledgement was invalid.")
-      commentEditor.SetText("")
-      notice = "Comment added to lines " + startLine + "–" + endLine + " of the pinned source."
-    } catch (cause) {
-      if (target === reviewTarget) error = String(cause instanceof Error ? cause.message : cause)
-    } finally {
-      if (target === reviewTarget) busy = false
-      changed.Fire()
-    }
-  }
-
-  /** @param {any} file @param {string} side */
-  async function commentOn(file, side) {
-    if (!target || busy) return
-    const token = request
-    const { version, projectID, taskID, planID, attemptID, comparisonID, mode } =
-      comparison.identity
-    const source = {
-      version,
-      projectID,
-      taskID,
-      planID,
-      attemptID,
-      comparisonID,
-      mode,
-      side,
-      path: file.path,
-      revision: file.objectID,
-    }
-    busy = true
-    changed.Fire()
-    try {
-      if (side !== file.side) {
-        const other = await read("files", { side, path: file.path, limit: 1 })
-        if (token !== request) return
-        source.revision = other.files[0]?.objectID
-      }
-      if (!source.revision) throw Error("No text on this side.")
-      const shape = await rpc("shape", { sessionID: target.id, source })
-      if (token !== request) return
-      if (!shape.lineCount || shape.kind === "binary") throw Error("No text on this side.")
-      sourceBySide = { [side]: source }
-      lineCountBySide = { [side]: shape.lineCount }
-      if (selectedFile !== file) commentEditor.SetText("")
-      selectedFile = file
-      selectedSide = side
-      startLineEditor.SetText("1")
-      endLineEditor.SetText("1")
-    } catch (cause) {
-      if (token === request) error = String(cause)
-    } finally {
-      if (token === request) {
-        busy = false
-        changed.Fire()
-      }
-    }
-  }
-
   const changes = ctx.services.Contracts.Use("review.changes")
+  // Opening a dormant Review panel starts its provider asynchronously.
+  let pendingPath = ""
+  function focusPending() {
+    const review = changes.Get()
+    if (!target || !pendingPath || !review?.focus) return
+    const path = pendingPath
+    pendingPath = ""
+    review.focus(target.id, path)
+  }
+  changes.Changed.Connect(focusPending)
   /** @param {string} path @param {number} [startLine] */
   function openFile(path, startLine) {
     if (!target) return
+    pendingPath = ""
     const sid = target.id
     if (!path) return Layout.OpenPanel("review:changes", { sessionId: sid })
     const review = changes.Get()
-    const files = review?.diffs?.(sid) ?? Diff.Files(sid)
-    if (files.some((/** @type {DiffFile} */ file) => file.path === path)) {
+    const files =
+      review?.ready?.(sid) === false ? Diff.Files(sid) : (review?.diffs?.(sid) ?? Diff.Files(sid))
+    if (
+      files.some((/** @type {DiffFile} */ file) => file.path === path) &&
+      changes.State() !== "failed"
+    ) {
+      pendingPath = path
       if (!review) Layout.OpenPanel("review:changes", { sessionId: sid })
-      const active = changes.Get()
-      if (active?.focus) return active.focus(sid, path)
+      return focusPending()
     }
     ctx.services.Workspace.OpenFile(sid, path, {
       preview: true,
@@ -509,11 +388,6 @@ function registerReview(ctx) {
       else expanded.add(id)
       changed.Fire()
     }
-    /** @type {(path:string)=>void} */
-    const focus = (path) => {
-      filter = filter === path ? "" : path
-      changed.Fire()
-    }
     const shell = {
       key: "review",
       w: "full",
@@ -567,10 +441,13 @@ function registerReview(ctx) {
       )
     }
     /** @type {any[]} */
-    const all = impact?.sections || []
-    const symbols = all.filter(
-      (item) => !filter || item.headPath === filter || item.basePath === filter,
-    )
+    const symbols = [...(impact?.sections || [])]
+    // Radar deep links bring the requested declaration to the front of its group.
+    if (requestedFile) {
+      /** @param {any} item */
+      const match = (item) => Number((item.headPath || item.basePath) === requestedFile)
+      symbols.sort((/** @type {any} */ a, /** @type {any} */ b) => match(b) - match(a))
+    }
     /** @type {any[]} */
     const relations = impact?.graph.relations || []
     const groups = [
@@ -785,12 +662,6 @@ function registerReview(ctx) {
           "text-base",
         ),
       ]),
-      filter
-        ? v.row(row, [
-            fileLink("filtered-path", filter),
-            button("Clear filter", () => focus(filter)),
-          ])
-        : null,
       groups.length
         ? v.col({ gap: 8 }, [
             v.row(
@@ -817,32 +688,7 @@ function registerReview(ctx) {
       ...groups.filter((g) => g.id !== "sig").map(group),
       line(),
       head("Changed files"),
-      ...files.map((file) =>
-        v.col({ gap: 4, key: "file-" + file.path }, [
-          fileLink("changed-" + file.path, file.path, undefined, file.status),
-          v.row(row, [
-            button(
-              filter === file.path ? "Clear filter" : "Filter",
-              () => focus(file.path),
-              "filter-" + file.path,
-            ),
-            button("Comment", () => commentOn(file, file.kind === "absent" ? beforeSide() : slice)),
-          ]),
-          selectedFile === file
-            ? v.col({ gap: 6 }, [
-                v.row(row, [
-                  button(selectedSide, () =>
-                    commentOn(file, selectedSide === slice ? beforeSide() : slice),
-                  ),
-                  v.field({ key: "start", editor: startLineEditor, label: "Start", w: 80 }),
-                  v.field({ key: "end", editor: endLineEditor, label: "End", w: 80 }),
-                ]),
-                v.field({ key: "comment", editor: commentEditor, label: "Review comment" }),
-                button("Post comment", addComment),
-              ])
-            : null,
-        ]),
-      ),
+      ...files.map((file) => fileLink("changed-" + file.path, file.path)),
       afterPath ? button("More files", () => more("files")) : null,
       line(),
       checked
@@ -871,6 +717,7 @@ function registerReview(ctx) {
     const session = Sessions.Routed()
     if (!session || session.id !== target.id) {
       request++
+      pendingPath = ""
       target = undefined
       comparison = undefined
       files = []
