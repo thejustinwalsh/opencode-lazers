@@ -147,7 +147,7 @@ const Code = ({ children }: { children: string }) => (
 const lp = stylex.create({
   top: {
     display: "grid",
-    gridTemplateColumns: { default: "1fr", [bp.wide]: "7fr 5fr" },
+    gridTemplateColumns: { default: "minmax(0,1fr)", [bp.wide]: "minmax(0,1fr) minmax(0,1fr)" },
     gap: { default: 24, [bp.wide]: "4vw" },
     alignItems: "end",
   },
@@ -401,33 +401,23 @@ export function Loop() {
 const pt = stylex.create({
   grid: {
     display: "grid",
-    gridTemplateColumns: { default: "1fr", [bp.wide]: "repeat(12, 1fr)" },
-    columnGap: "3vw",
-    rowGap: { default: 56, [bp.wide]: "5vw" },
+    gap: "clamp(48px, 6vw, 92px)",
     marginBlockStart: "clamp(40px, 5vw, 80px)",
   },
   spread: {
-    position: "relative",
     display: "grid",
-    alignContent: "start",
-    gap: 18,
-    paddingBlockStart: 20,
+    gridTemplateColumns: { default: "minmax(0,1fr)", [bp.wide]: "minmax(0,1fr) minmax(0,1fr)" },
+    alignItems: "start",
+    gap: { default: 28, [bp.wide]: "6vw" },
+    paddingBlockStart: 28,
     borderBlockStart: "3px solid #13095E",
   },
-  wideL: { gridColumn: { default: "auto", [bp.wide]: "1 / span 7" } },
-  narrowR: { gridColumn: { default: "auto", [bp.wide]: "9 / span 4" } },
-  narrowL: { gridColumn: { default: "auto", [bp.wide]: "1 / span 4" } },
-  wideR: { gridColumn: { default: "auto", [bp.wide]: "6 / span 7" } },
-  rule: {
-    display: { default: "none", [bp.wide]: "block" },
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    width: 2,
-    backgroundColor: color.ink,
+  copy: { display: "grid", gap: 18, minWidth: 0 },
+  flip: {
+    gridColumn: { default: "auto", [bp.wide]: "2" },
+    gridRow: { default: "auto", [bp.wide]: "1" },
   },
-  ruleR: { left: "-1.5vw" },
-  ruleL: { right: "-1.5vw" },
+  demo: { width: "100%", maxWidth: 446, justifySelf: "center", minWidth: 0 },
   nameRow: { display: "flex", alignItems: "flex-end", gap: 14 },
   mark: {
     height: "clamp(36px, 3.4vw, 54px)",
@@ -570,26 +560,23 @@ export function Parts() {
         </p>
 
         <div {...stylex.props(pt.grid)}>
-          <article
-            id="architect"
-            aria-labelledby="architect-title"
-            {...stylex.props(pt.spread, pt.wideL)}
-          >
-            <span aria-hidden="true" {...stylex.props(pt.rule, pt.ruleL)} />
-            <div {...stylex.props(pt.nameRow)}>
-              <img src={sparkle} alt="" {...stylex.props(pt.mark)} />
-              <h3 id="architect-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
-                Architect
-              </h3>
+          <article id="architect" aria-labelledby="architect-title" {...stylex.props(pt.spread)}>
+            <div {...stylex.props(pt.copy)}>
+              <div {...stylex.props(pt.nameRow)}>
+                <img src={sparkle} alt="" {...stylex.props(pt.mark)} />
+                <h3 id="architect-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
+                  Architect
+                </h3>
+              </div>
+              <p {...stylex.props(pt.deck)}>Clarifies before anyone codes.</p>
+              <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
+              <p {...stylex.props(s.body)}>
+                Pick <strong {...stylex.props(s.strong)}>Architect</strong> in OpenCode Desktop and
+                describe the change you want or provide a plan. Architect checks it against your
+                repository, asks about open decisions, and proposes tasks with dependencies and
+                checks.
+              </p>
             </div>
-            <p {...stylex.props(pt.deck)}>Clarifies before anyone codes.</p>
-            <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
-            <p {...stylex.props(s.body)}>
-              Pick <strong {...stylex.props(s.strong)}>Architect</strong> in OpenCode Desktop and
-              describe the change you want or provide a plan. Architect checks it against your
-              repository, asks about open decisions, and proposes tasks with dependencies and
-              checks.
-            </p>
             <blockquote {...stylex.props(pt.quote)}>
               &ldquo;Add a clear empty state to a list. Show &lsquo;No tasks yet.&rsquo; Keep the
               existing actions. Add a focused behavior check.&rdquo;
@@ -597,124 +584,149 @@ export function Parts() {
             </blockquote>
           </article>
 
-          <article
-            id="scheduler"
-            aria-labelledby="scheduler-title"
-            {...stylex.props(pt.spread, pt.narrowR)}
-          >
-            <span aria-hidden="true" {...stylex.props(pt.rule, pt.ruleR)} />
-            <div {...stylex.props(pt.nameRow)}>
-              <img src={flag} alt="" {...stylex.props(pt.mark)} />
-              <h3 id="scheduler-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
-                Scheduler
-              </h3>
+          <article id="scheduler" aria-labelledby="scheduler-title" {...stylex.props(pt.spread)}>
+            <div {...stylex.props(pt.copy)}>
+              <div {...stylex.props(pt.nameRow)}>
+                <img src={flag} alt="" {...stylex.props(pt.mark)} />
+                <h3 id="scheduler-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
+                  Scheduler
+                </h3>
+              </div>
+              <p {...stylex.props(pt.deck)}>One queue, three ways to deliver.</p>
+              <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
+              <p {...stylex.props(s.body)}>
+                Independent changes can run in parallel in separate worktrees, even when they touch
+                the same files. For a single combined change, workers take turns in a shared
+                checkout. When a PR needs code from another open PR, ask for a stack with{" "}
+                <Code>gh stack</Code>.
+              </p>
+              <p {...stylex.props(s.body)}>
+                Manage the queue, inspect dependencies, and unblock held tasks in the{" "}
+                <strong {...stylex.props(s.strong)}>Tasks</strong> panel. Select a task to see its
+                attempts, open the worker session, or follow a linked pull request.
+              </p>
+              <ul aria-label="Task state filters" {...stylex.props(pt.states)}>
+                <li {...stylex.props(pt.state)}>Open</li>
+                <li {...stylex.props(pt.state)}>Queued</li>
+                <li {...stylex.props(pt.state, pt.stateLive)}>Running</li>
+                <li {...stylex.props(pt.state)}>Blocked / waiting</li>
+                <li {...stylex.props(pt.state)}>Paused</li>
+                <li {...stylex.props(pt.state, pt.stateDone)}>Completed</li>
+                <li {...stylex.props(pt.state, pt.stateDone)}>Accepted</li>
+                <li {...stylex.props(pt.state, pt.stateDone)}>Integrated</li>
+                <li {...stylex.props(pt.state, pt.stateBad)}>Failed / exhausted</li>
+                <li {...stylex.props(pt.state)}>Cancelled</li>
+                <li {...stylex.props(pt.state)}>All</li>
+              </ul>
             </div>
-            <p {...stylex.props(pt.deck)}>One queue, three ways to deliver.</p>
-            <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
-            <p {...stylex.props(s.body)}>
-              Independent changes can run in parallel in separate worktrees, even when they touch
-              the same files. For a single combined change, workers take turns in a shared checkout.
-              When a PR needs code from another open PR, ask for a stack with <Code>gh stack</Code>.
-            </p>
-            <p {...stylex.props(s.body)}>
-              Manage the queue, inspect dependencies, and unblock held tasks in the{" "}
-              <strong {...stylex.props(s.strong)}>Tasks</strong> panel. Select a task to see its
-              attempts, open the worker session, or follow a linked pull request.
-            </p>
-            <ul aria-label="Task state filters" {...stylex.props(pt.states)}>
-              <li {...stylex.props(pt.state)}>Open</li>
-              <li {...stylex.props(pt.state)}>Queued</li>
-              <li {...stylex.props(pt.state, pt.stateLive)}>Running</li>
-              <li {...stylex.props(pt.state)}>Blocked / waiting</li>
-              <li {...stylex.props(pt.state)}>Paused</li>
-              <li {...stylex.props(pt.state, pt.stateDone)}>Completed</li>
-              <li {...stylex.props(pt.state, pt.stateDone)}>Accepted</li>
-              <li {...stylex.props(pt.state, pt.stateDone)}>Integrated</li>
-              <li {...stylex.props(pt.state, pt.stateBad)}>Failed / exhausted</li>
-              <li {...stylex.props(pt.state)}>Cancelled</li>
-              <li {...stylex.props(pt.state)}>All</li>
-            </ul>
-            <Demo def={DEMOS.tasks} label="Live demo of the Tasks panel" />
+            <div {...stylex.props(pt.demo)}>
+              <Demo def={DEMOS.tasks} label="Live demo of the Tasks panel" />
+            </div>
           </article>
 
-          <article
-            id="radar"
-            aria-labelledby="radar-title"
-            {...stylex.props(pt.spread, pt.narrowL)}
-          >
-            <span aria-hidden="true" {...stylex.props(pt.rule, pt.ruleL)} />
-            <div {...stylex.props(pt.nameRow)}>
-              <img src={corner} alt="" {...stylex.props(pt.mark)} />
-              <h3 id="radar-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
-                Radar
-              </h3>
+          <article id="radar" aria-labelledby="radar-title" {...stylex.props(pt.spread)}>
+            <div {...stylex.props(pt.copy, pt.flip)}>
+              <div {...stylex.props(pt.nameRow)}>
+                <img src={corner} alt="" {...stylex.props(pt.mark)} />
+                <h3 id="radar-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
+                  Radar
+                </h3>
+              </div>
+              <p {...stylex.props(pt.deck)}>See who’s working and who’s waiting.</p>
+              <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
+              <p {...stylex.props(s.body)}>
+                Open <strong {...stylex.props(s.strong)}>Radar</strong> to follow Architect and
+                workers in the current session or across the project. Inspect a tool call or open a
+                worker session to see what needs attention. Enable Developer mode in LAZERS settings
+                to inspect runtime state machines and transitions in a local browser.
+              </p>
+              <dl {...stylex.props(pt.spec)}>
+                <dt {...stylex.props(pt.specTerm)}>Monitor</dt>
+                <dd {...stylex.props(pt.specDef)}>
+                  Live worker sessions, assigned models, in-flight tool calls, held questions, and
+                  elapsed time
+                </dd>
+                <dt {...stylex.props(pt.specTerm)}>Map</dt>
+                <dd {...stylex.props(pt.specDef)}>
+                  Explore the session tree, workers, and queued or held tasks
+                </dd>
+                <dt {...stylex.props(pt.specTerm)}>Flow</dt>
+                <dd {...stylex.props(pt.specDef)}>
+                  Follow calls from each session to its models, tools, and services. Pulses mark
+                  work in progress.
+                </dd>
+              </dl>
             </div>
-            <p {...stylex.props(pt.deck)}>See who’s working and who’s waiting.</p>
-            <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
-            <p {...stylex.props(s.body)}>
-              Open <strong {...stylex.props(s.strong)}>Radar</strong> to follow Architect and
-              workers in the current session or across the project. Inspect a tool call or open a
-              worker session to see what needs attention. Enable Developer mode in LAZERS settings
-              to inspect runtime state machines and transitions in a local browser.
-            </p>
-            <dl {...stylex.props(pt.spec)}>
-              <dt {...stylex.props(pt.specTerm)}>Monitor</dt>
-              <dd {...stylex.props(pt.specDef)}>
-                Live worker sessions, assigned models, in-flight tool calls, held questions, and
-                elapsed time
-              </dd>
-              <dt {...stylex.props(pt.specTerm)}>Map</dt>
-              <dd {...stylex.props(pt.specDef)}>
-                Explore the session tree, workers, and queued or held tasks
-              </dd>
-              <dt {...stylex.props(pt.specTerm)}>Flow</dt>
-              <dd {...stylex.props(pt.specDef)}>
-                Follow calls from each session to its models, tools, and services. Pulses mark work
-                in progress.
-              </dd>
-            </dl>
-            <Demo def={DEMOS.radar} label="Live demo of the Radar panel" />
+            <div {...stylex.props(pt.demo)}>
+              <Demo def={DEMOS.radar} label="Live demo of the Radar panel" />
+            </div>
           </article>
 
-          <article
-            id="trajectory"
-            aria-labelledby="trajectory-title"
-            {...stylex.props(pt.spread, pt.wideR)}
-          >
-            <span aria-hidden="true" {...stylex.props(pt.rule, pt.ruleR)} />
-            <div {...stylex.props(pt.nameRow)}>
-              <img src={stripesMark} alt="" {...stylex.props(pt.mark)} />
-              <h3 id="trajectory-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
-                Trajectory
-              </h3>
+          <article id="trajectory" aria-labelledby="trajectory-title" {...stylex.props(pt.spread)}>
+            <div {...stylex.props(pt.copy)}>
+              <div {...stylex.props(pt.nameRow)}>
+                <img src={stripesMark} alt="" {...stylex.props(pt.mark)} />
+                <h3 id="trajectory-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
+                  Trajectory
+                </h3>
+              </div>
+              <p {...stylex.props(pt.deck)}>The flight recorder for every task.</p>
+              <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
+              <p {...stylex.props(s.body)}>
+                Select a task in Tasks and choose{" "}
+                <strong {...stylex.props(s.strong)}>Open in Trajectory</strong>. Compare attempts,
+                zoom in on the timeline, or filter for checks and errors to see where a run went
+                wrong.
+              </p>
+              <ul aria-label="What a trajectory holds" {...stylex.props(pt.tree)}>
+                <li {...stylex.props(pt.treeRow)}>
+                  <span {...stylex.props(pt.treeKey)}>Task</span>
+                  <span>Task title, reference, and current state</span>
+                </li>
+                <li {...stylex.props(pt.treeRow, pt.indent1)}>
+                  <span {...stylex.props(pt.treeKey)}>Attempt</span>
+                  <span>Duration and outcome of each run, including retries</span>
+                </li>
+                <li {...stylex.props(pt.treeRow, pt.indent2)}>
+                  <span {...stylex.props(pt.treeKey)}>Check</span>
+                  <span>Recorded checks and their results</span>
+                </li>
+                <li {...stylex.props(pt.treeRow, pt.indent2)}>
+                  <span {...stylex.props(pt.treeKey)}>Usage</span>
+                  <span>Token totals by attempt when usage is available</span>
+                </li>
+              </ul>
             </div>
-            <p {...stylex.props(pt.deck)}>The flight recorder for every task.</p>
-            <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
-            <p {...stylex.props(s.body)}>
-              Select a task in Tasks and choose{" "}
-              <strong {...stylex.props(s.strong)}>Open in Trajectory</strong>. Compare attempts,
-              zoom in on the timeline, or filter for checks and errors to see where a run went
-              wrong.
-            </p>
-            <ul aria-label="What a trajectory holds" {...stylex.props(pt.tree)}>
-              <li {...stylex.props(pt.treeRow)}>
-                <span {...stylex.props(pt.treeKey)}>Task</span>
-                <span>Task title, reference, and current state</span>
-              </li>
-              <li {...stylex.props(pt.treeRow, pt.indent1)}>
-                <span {...stylex.props(pt.treeKey)}>Attempt</span>
-                <span>Duration and outcome of each run, including retries</span>
-              </li>
-              <li {...stylex.props(pt.treeRow, pt.indent2)}>
-                <span {...stylex.props(pt.treeKey)}>Check</span>
-                <span>Recorded checks and their results</span>
-              </li>
-              <li {...stylex.props(pt.treeRow, pt.indent2)}>
-                <span {...stylex.props(pt.treeKey)}>Usage</span>
-                <span>Token totals by attempt when usage is available</span>
-              </li>
-            </ul>
-            <Demo def={DEMOS.trajectory} label="Live demo of the Trajectory panel" />
+            <div {...stylex.props(pt.demo)}>
+              <Demo def={DEMOS.trajectory} label="Live demo of the Trajectory panel" />
+            </div>
+          </article>
+          <article id="changes" aria-labelledby="changes-title" {...stylex.props(pt.spread)}>
+            <div {...stylex.props(pt.copy, pt.flip)}>
+              <div {...stylex.props(pt.nameRow)}>
+                <img src={sparkle} alt="" {...stylex.props(pt.mark)} />
+                <h3 id="changes-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
+                  Changes
+                </h3>
+              </div>
+              <p {...stylex.props(pt.deck)}>See who calls the code that changed.</p>
+              <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
+              <p {...stylex.props(s.body)}>
+                Open <strong {...stylex.props(s.strong)}>Changes</strong> from a task to compare its
+                recorded revisions. Inspect a function’s signature, expand its callers, and scan the
+                list of changed files.
+              </p>
+              <p {...stylex.props(s.body)}>
+                Try the upload example. A retry limit changes what callers must pass. Follow the
+                branches from the queue to the function that retries each upload.
+              </p>
+              <p {...stylex.props(s.body)}>
+                In Desktop, file links open the source or an available session diff.
+              </p>
+            </div>
+            <div {...stylex.props(pt.demo)}>
+              <Demo def={DEMOS.review} label="Live demo of the Changes panel" />
+            </div>
           </article>
         </div>
       </div>
@@ -733,7 +745,7 @@ const ck = stylex.create({
   h2: { color: color.paper },
   grid: {
     display: "grid",
-    gridTemplateColumns: { default: "1fr", [bp.wide]: "7fr 5fr" },
+    gridTemplateColumns: { default: "minmax(0,1fr)", [bp.wide]: "minmax(0,1fr) minmax(0,1fr)" },
     gap: { default: 48, [bp.wide]: "5vw" },
     marginBlockStart: "clamp(32px, 4vw, 64px)",
   },
@@ -846,7 +858,9 @@ export function Checked() {
                 </li>
               ))}
             </ul>
-            <Demo def={DEMOS.models} label="Live demo of the Agents panel" tone="ink" />
+            <div {...stylex.props(pt.demo)}>
+              <Demo def={DEMOS.models} label="Live demo of the Agents panel" tone="ink" />
+            </div>
             <p {...stylex.props(s.body, ck.sideBody)}>
               In <strong {...stylex.props(s.strong)}>Compare</strong>, LAZERS prices your measured
               token usage (including retries) against configured catalogs such as{" "}

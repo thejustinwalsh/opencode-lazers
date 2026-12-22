@@ -13,7 +13,7 @@ declare global {
   }
 }
 
-// One browser document and one OpenCode VM serve all four panels. Only story
+// One browser document and one OpenCode VM serve all panels. Only story
 // boundaries cross the JS/WASM bridge. The plugin handles input and drawing.
 export async function rune(initial?: string, at?: string, settled = false) {
   const root = new URL("./stories/", location.href)
@@ -157,7 +157,7 @@ export async function rune(initial?: string, at?: string, settled = false) {
       cache.get(id) ??
       ((await fetch(
         new URL(
-          id + (["models", "radar", "trajectory"].includes(id) ? ".rune" : "") + ".json",
+          id + (["models", "radar", "trajectory", "review"].includes(id) ? ".rune" : "") + ".json",
           root,
         ),
       ).then((r) => r.json())) as Story)

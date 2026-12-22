@@ -6,7 +6,7 @@
  */
 export interface DemoDef {
   story: string
-  panel: "tasks" | "radar" | "trajectory" | "models"
+  panel: "tasks" | "radar" | "trajectory" | "models" | "review"
   size: { width: number; height: number }
   /** What the panel is, in a sentence, for the figure's text alternative. */
   summary: string
@@ -95,6 +95,23 @@ export const DEMOS = {
         name: "settle",
         caption:
           "Select the accepted attempt to review its summary and filter its recorded event log.",
+      },
+    ],
+  },
+  review: {
+    story: "review",
+    panel: "review",
+    size: { width: 440, height: 660 },
+    summary: "Changes shows how adding a retry limit affects an upload function and its callers.",
+    steps: [
+      {
+        name: "signature",
+        caption:
+          "A new limit parameter caps upload retries. The highlighted tokens show exactly what changed.",
+      },
+      {
+        name: "callers",
+        caption: "Expand retryUpload to see which callers now pass a limit and where they live.",
       },
     ],
   },

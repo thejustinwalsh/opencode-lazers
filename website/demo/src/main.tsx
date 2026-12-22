@@ -14,6 +14,7 @@ const modules: Record<PanelID, () => Promise<PanelModule>> = {
   tasks: () => import("./panels/tasks.ts") as never,
   radar: () => import("./panels/radar.ts") as never,
   trajectory: () => import("./panels/trajectory.ts") as never,
+  review: () => import("./panels/review.ts") as never,
   models: () => import("./panels/models.ts") as never,
 }
 

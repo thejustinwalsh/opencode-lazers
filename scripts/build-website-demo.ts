@@ -125,9 +125,14 @@ for (const source of stories) {
       return {
         at,
         rune:
-          story.panel === "radar"
-            ? radar(dataAt(story, at), chapter.name, at)
-            : (story.panel === "trajectory" ? trajectory : models)(dataAt(story, at), chapter.name),
+          story.panel === "review"
+            ? dataAt(story, at)
+            : story.panel === "radar"
+              ? radar(dataAt(story, at), chapter.name, at)
+              : (story.panel === "trajectory" ? trajectory : models)(
+                  dataAt(story, at),
+                  chapter.name,
+                ),
       }
     })
   await writeFile(

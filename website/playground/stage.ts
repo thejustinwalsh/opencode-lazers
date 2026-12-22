@@ -83,8 +83,9 @@ await writeFile(resolve(dest, "tasks.js"), js)
 import * as radar from "./radar"
 import * as trajectory from "./trajectory"
 import * as models from "./models"
+import * as review from "./review"
 if (!process.argv[3] || process.argv[3].includes(":")) {
-  const panels = [radar, trajectory, models]
+  const panels = [radar, trajectory, models, review]
   for (const panel of panels) await panel.stage(dest)
   const start = js.indexOf("const openTrajectory = registerTaskTrajectory(")
   const end = js.indexOf("function invalidate()", start)

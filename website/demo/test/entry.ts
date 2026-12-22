@@ -6,5 +6,6 @@ export const panels = {
   tasks: () => import("../src/panels/tasks.ts"),
   radar: () => import("../src/panels/radar.ts"),
   trajectory: () => import("../src/panels/trajectory.ts"),
+  review: () => import("../src/panels/review.ts"),
   models: () => import("../src/panels/models.ts"),
 }
