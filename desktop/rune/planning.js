@@ -306,7 +306,8 @@ function registerPlanning(ctx) {
   ctx.AddPanel({
     id: "plan",
     title: "Plan",
-    description: "Review the Architect's current plan.",
+    description: "",
+    order: 1001,
     icon: "task",
     width: 460,
     mobile: { title: "Plan", kind: "drawer", order: 20, icon: "task" },

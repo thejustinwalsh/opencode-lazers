@@ -1201,6 +1201,8 @@ function registerTaskTrajectory(ctx, rpc, options = {}) {
   ctx.AddPanel({
     id: "trajectory",
     title: "Trajectory",
+    description: "",
+    order: 1003,
     icon: "branch",
     launcher: true,
     enabled: (sessionID) => {

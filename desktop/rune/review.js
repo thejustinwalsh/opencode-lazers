@@ -880,7 +880,8 @@ function registerReview(ctx) {
   ctx.AddPanel({
     id: "review",
     title: "Changes",
-    description: "Review a task comparison and its recorded findings.",
+    description: "",
+    order: 1004,
     icon: "review",
     width: 510,
     mobile: { title: "Changes", kind: "drawer", order: 45, icon: "review" },

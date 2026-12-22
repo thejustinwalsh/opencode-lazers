@@ -517,7 +517,8 @@ function registerTasks(ctx, options = {}) {
   ctx.AddPanel({
     id: "tasks",
     title: "Tasks",
-    description: "Review and dispatch LAZERS project work.",
+    description: "",
+    order: 1000,
     icon: "checklist",
     width: 460,
     mobile: { title: "Tasks", kind: "drawer", order: 10, icon: "checklist" },

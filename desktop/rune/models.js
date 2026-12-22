@@ -2036,7 +2036,8 @@ function registerModels(ctx, options = {}) {
   const panel = {
     id: "models",
     title: "Agents",
-    description: "Review LAZERS agent routes and model evidence.",
+    description: "",
+    order: 1005,
     icon: "models",
     width: 460,
     mobile: { title: "Agents", kind: "drawer", order: 20, icon: "models" },
