@@ -82,7 +82,12 @@ function shadowed(call: Node, name: string) {
 /** Resolve explicit free/associated calls, never infer the type of a receiver. */
 export function rustCalls(root: Node, path: string, targets: readonly CallerSymbol[]) {
   const imports = new Map<string, string[]>()
+  const localModules = new Set<string>()
   for (const item of root.namedChildren) {
+    if (item.type === "mod_item" && !item.childForFieldName("body")) {
+      const name = item.childForFieldName("name")
+      if (name) localModules.add(name.text)
+    }
     if (item.type !== "use_declaration") continue
     const argument = item.childForFieldName("argument")
     if (argument) bindUse(argument, [], imports)
@@ -106,7 +111,11 @@ export function rustCalls(root: Node, path: string, targets: readonly CallerSymb
     const first = parts[0]!
     const binding = imports.get(first)
     if (binding) parts.splice(0, 1, ...binding)
-    const prefix = binding && !["self", "super"].includes(parts[0]!) ? [] : [...current.parts]
+    // Rust 2018+ bare imports need a local module. An external crate may
+    // have the same name as a changed file in this checkout.
+    if (binding && !["crate", "self", "super"].includes(parts[0]!) && !localModules.has(parts[0]!))
+      continue
+    const prefix = [...current.parts]
     if (parts[0] === "crate") {
       prefix.length = 0
       parts.shift()

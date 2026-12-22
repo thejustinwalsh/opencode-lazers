@@ -347,32 +347,34 @@ test("loop and catch bindings and function type parameters hide imported names",
   ])
 })
 
-test("nested Rust use paths distinguish root and self and ignore local patterns", async () => {
+test("Rust bare imports require a local module and respect local patterns", async () => {
   const root = symbol({ path: "src/parse.rs", name: "parse", qualifiedName: "parse" })
   const inner = { ...root, path: "src/feature/parse.rs", id: "inner" }
   const result = await buildCallerGraph({
-    targets: [root, inner],
+    targets: [root, inner, { ...inner, id: "unbound", path: "src/other/parse.rs" }],
     files: [
       { path: root.path, text: "pub fn parse() {}" },
-      { path: inner.path, text: "pub fn parse() {}" },
+      { path: "src/other/parse.rs", text: "pub fn parse() {}" },
+      { path: "src/other/mod.rs", text: "use parse::parse; fn run(){parse();}" },
+      { path: inner.path, text: "pub fn parse() -> Vec<fn()> { vec![] }" },
       {
         path: "src/feature/mod.rs",
-        text: `use parse::parse;
-    use self::parse::parse as sibling;
-    fn run() {
+        text: `mod parse; use parse::parse;
+    use crate::parse::parse as root;
+    fn run(value: Option<fn()>, next: fn() -> Option<fn()>) {
       for parse in parse() { parse(); }
       if let Some(parse) = value { parse(); }
       while let Some(parse) = next() { parse(); }
       match value { Some(parse) => parse(), None => () }
       parse();
-      sibling();
+      root();
     }`,
       },
     ],
   })
   expect(result.relations.map((e) => [e.targetID, e.references, e.callerStartLine])).toEqual([
-    ["target", 2, 4],
-    ["inner", 1, 9],
+    ["inner", 2, 4],
+    ["target", 1, 9],
   ])
 })
 
