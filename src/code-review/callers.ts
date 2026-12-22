@@ -1,3 +1,4 @@
+import { rustCalls } from "./rust-callers.ts"
 import { Language, Parser, type Node } from "web-tree-sitter"
 import { grammarWasmPath, runtimeWasmPath } from "./symbols/runtime-assets.ts"
 import { grammarForPath, type SymbolGrammar } from "./symbols/manifest.ts"
@@ -46,7 +47,7 @@ function resolveRelative(
 }
 
 type ImportBinding = { path: string; original: string }
-const callerGrammars = new Set<SymbolGrammar>(["typescript", "tsx", "javascript"])
+const callerGrammars = new Set<SymbolGrammar>(["typescript", "tsx", "javascript", "rust"])
 
 function importsFromTree(
   root: Node,
@@ -250,9 +251,14 @@ export async function buildCallerGraph(input: CallerGraphInput): Promise<CallerG
       continue
     }
     filesScanned++
-    const imports = importsFromTree(tree.rootNode, path, filePaths)
+    const rust = grammar === "rust"
+    const imports = rust
+      ? new Map<string, ImportBinding>()
+      : importsFromTree(tree.rootNode, path, filePaths)
     const uses = new Map<string, AstUse[]>()
-    for (const use of usesFromTree(tree.rootNode)) {
+    for (const use of rust
+      ? rustCalls(tree.rootNode, path, targets)
+      : usesFromTree(tree.rootNode)) {
       const items = uses.get(use.name) ?? []
       items.push(use)
       uses.set(use.name, items)
@@ -260,7 +266,8 @@ export async function buildCallerGraph(input: CallerGraphInput): Promise<CallerG
     for (const target of targets) {
       const targetPath = normalizePath(target.path)
       const aliases = new Set<string>()
-      if (path === targetPath) aliases.add(target.name)
+      if (rust) aliases.add(target.id)
+      else if (path === targetPath) aliases.add(target.name)
       for (const [alias, binding] of imports) {
         if (binding.path === targetPath && binding.original === target.name) aliases.add(alias)
       }
@@ -278,8 +285,7 @@ export async function buildCallerGraph(input: CallerGraphInput): Promise<CallerG
       for (const alias of aliases) {
         for (const use of uses.get(alias) ?? []) {
           const line = use.line
-          if (line === declarationStart) continue
-          if (shadowed(use.node, alias)) continue
+          if (!rust && (line === declarationStart || shadowed(use.node, alias))) continue
           const kind = use.kind
           const caller = callerNameAt(line, symbolsByPath.get(path) ?? [])
           // Without a symbol index, keep an honest file-level edge instead of

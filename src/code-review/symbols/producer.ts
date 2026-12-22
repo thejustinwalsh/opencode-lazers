@@ -325,7 +325,9 @@ export class CodeReviewSymbolProducer {
       s.headSymbol &&
       s.headPath &&
       s.headRange &&
-      s.headSymbol.qualifiedName === s.headSymbol.name
+      (s.headPath.endsWith(".rs")
+        ? ["function", "method"].includes(s.symbolKind)
+        : s.headSymbol.qualifiedName === s.headSymbol.name)
         ? [
             {
               id: s.id,

@@ -291,3 +291,37 @@ describe("semantic caller graph", () => {
     expect(result.reason).toContain("Relation limit 1")
   })
 })
+
+test("Rust resolves grouped imports, crate paths and associated calls without guessing receiver types or shadowed bindings", async () => {
+  const target = symbol({ path: "src/parse.rs", name: "parse", qualifiedName: "parse" })
+  const method = symbol({
+    path: "src/parse.rs",
+    id: "new",
+    name: "new",
+    qualifiedName: "Parser::new",
+  })
+  const result = await buildCallerGraph({
+    targets: [target, method],
+    files: [
+      {
+        path: target.path,
+        text: "pub fn parse() {}\nstruct Parser; impl Parser { fn new() -> Self { parse(); Self } fn make() -> Self { Self::new() } }",
+      },
+      {
+        path: "src/lib.rs",
+        text: `use crate::parse::{parse as read,Parser};
+ fn execute() { use std::fmt; read(); crate::parse::parse(); Parser::new(); thing.parse(); }
+ fn local() { use other::read; read(); }
+ fn shadow(read: fn()) { read(); }
+ fn other() { let read = || {}; read(); }`,
+      },
+    ],
+  })
+  expect(result.filesScanned).toBe(2)
+  expect(result.relations.map((e) => [e.callerPath, e.targetName, e.references])).toEqual([
+    ["src/lib.rs", "parse", 2],
+    ["src/lib.rs", "Parser::new", 1],
+    ["src/parse.rs", "parse", 1],
+    ["src/parse.rs", "Parser::new", 1],
+  ])
+})
