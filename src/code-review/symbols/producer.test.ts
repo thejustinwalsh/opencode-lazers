@@ -95,11 +95,11 @@ test("symbols and sections resolve only pinned comparison sources and retain der
   )
 })
 
-test("semantic reads classify signatures, bodies, additions and cross-file moves without Difftastic", async () => {
+test("semantic reads classify declarations and opt into Difftastic signature marks", async () => {
   const fixture = makeCodeReviewFixture({ roots, repositories })
   writeFileSync(
     join(fixture.projectDirectory, "src/a.ts"),
-    "export function answer(input: number) { return input + 2 }\nexport function stable(input: number) { return input + 1 }\nexport const removed = 1\n",
+    "export function answer(\r\n\tcafé: number,\r\n\tinput: number) { return input + 2 }\nexport function stable(input: number) { return input + 1 }\nexport const removed = 1\n",
   )
   writeFileSync(
     join(fixture.projectDirectory, "src/moved.ts"),
@@ -110,7 +110,7 @@ test("semantic reads classify signatures, bodies, additions and cross-file moves
   const base = git(fixture.projectDirectory, "rev-parse", "HEAD")
   writeFileSync(
     join(fixture.projectDirectory, "src/a.ts"),
-    'export function answer(input: string) { return input + "!" }\nexport function stable(input: number) { const result = answer(String(input * 2)); return result }\nexport const added = 3\n',
+    'export function answer(\r\n\tcafé: number,\r\n\tinput: string) { return input + "!" }\nexport function stable(input: number) { const result = answer(input, String(input * 2)); return result }\nexport const added = 3\n',
   )
   writeFileSync(
     join(fixture.projectDirectory, "src/other.ts"),
@@ -164,6 +164,21 @@ test("semantic reads classify signatures, bodies, additions and cross-file moves
   )
   expect(answer?.baseSymbol?.signature).toContain("input: number")
   expect(answer?.headSymbol?.signature).toContain("input: string")
+  expect(answer?.headSymbol?.edits).toBeUndefined()
+  const marked = await producer.semantic(
+    { comparisonID: comparison.identity.comparisonID, highlightSignatures: true },
+    new AbortController().signal,
+  )
+  const updated = marked.sections.find((s) => s.id === answer?.id)
+  if (updated?.kind !== "symbol") throw Error("Missing signature")
+  for (const [symbol, expected] of [
+    [updated.baseSymbol, "number"],
+    [updated.headSymbol, "string"],
+  ] as const) {
+    expect(symbol?.edits?.map(([start, end]) => symbol.signature?.slice(start, end))).toEqual([
+      expected,
+    ])
+  }
 })
 
 test("typed access-token defaults stay redacted in persisted and public symbol facts", async () => {

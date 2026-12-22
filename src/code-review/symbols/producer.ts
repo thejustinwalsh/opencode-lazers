@@ -1,3 +1,4 @@
+import { highlightSignatures } from "./signature-edits.ts"
 import { Buffer } from "node:buffer"
 import { z } from "zod"
 import { fingerprint } from "../../identity.ts"
@@ -205,9 +206,12 @@ export class CodeReviewSymbolProducer {
     return this.sectionPage(structural, comparisonID, sectionsID, offset, limit)
   }
 
-  /** Read declaration changes and cross-file moves without invoking Difftastic. */
+  /** Read declaration changes and cross-file moves, optionally highlighting signatures. */
   async semantic(
-    input: Pick<CodeReviewSemanticInput, "comparisonID" | "limit" | "cursor" | "side">,
+    input: Pick<
+      CodeReviewSemanticInput,
+      "comparisonID" | "limit" | "cursor" | "side" | "highlightSignatures"
+    >,
     signal: AbortSignal,
   ): Promise<CodeReviewSemanticPage> {
     signal.throwIfAborted()
@@ -222,6 +226,7 @@ export class CodeReviewSymbolProducer {
       .files(input.comparisonID, side, true, 65)
       .map((row) => row.path)
     const files: CallerFile[] = []
+    const sources = new Map<string, { base: string; head: string }>()
     const gaps: string[] = paths.slice(64)
     let remainingBytes = 16_000_000
     const indexIDs = new Set<string>()
@@ -236,6 +241,7 @@ export class CodeReviewSymbolProducer {
         gaps.push(path)
         continue
       }
+      let baseText: string | undefined
       let headText: string | undefined
       const read = async (
         which: CodeReviewSide,
@@ -252,6 +258,7 @@ export class CodeReviewSymbolProducer {
           if (text === null || (remainingBytes -= Buffer.byteLength(text)) < 0)
             return { ...emptyParsedSource(), state: "unavailable" }
           if (which === side) headText = text
+          else baseText = text
           const parsed = await this.indexSource(source, signal, text, true)
           if (parsed.indexID) indexIDs.add(parsed.indexID)
           return parsed
@@ -273,6 +280,8 @@ export class CodeReviewSymbolProducer {
         gaps.push(path)
         break
       }
+      if (input.highlightSignatures && baseText && headText)
+        sources.set(path, { base: baseText, head: headText })
       if (headText !== undefined) files.push({ path, text: headText })
       candidates.push({
         base: {
@@ -354,6 +363,7 @@ export class CodeReviewSymbolProducer {
         graph.reason = "Caller analysis unavailable."
       }
     }
+    if (input.highlightSignatures) await highlightSignatures(page, sources, signal)
     return CodeReviewSemanticPageSchema.parse({
       comparison: comparison.identity,
       sourceID,

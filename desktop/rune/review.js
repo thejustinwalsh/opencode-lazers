@@ -89,7 +89,7 @@ function registerReview(ctx) {
       sessionID: target?.id,
       comparisonID: comparison.identity.comparisonID,
       limit: 100,
-      ...(method === "semantic" ? { side: slice } : {}),
+      ...(method === "semantic" ? { side: slice, highlightSignatures: true } : {}),
       ...extra,
     })
   }
@@ -433,32 +433,66 @@ function registerReview(ctx) {
     /** @type {(s:string,c?:string)=>any} */
     const code = (s, c = strong) =>
       v.text(s, { size: 12, mono: true, wrap: true, shrink: true, color: c })
-    /** @param {string} content @param {string} path @param {"Before"|"After"} label @param {boolean} structural */
-    function signature(content, path, label, structural) {
+    // Rune's native code block has no per-range fills. Use theme-colored
+    // inline runs only when Difftastic located edits in the safe signature.
+    /** @param {string} content @param {string} path @param {[number,number][]|undefined} edits @param {boolean} removed */
+    function signature(content, path, edits, removed) {
       const language = path.slice(path.lastIndexOf(".") + 1).toLowerCase()
-      const snippet = v.code({ content, language, w: "full", wrap: true })
-      if (!structural) return v.col({ gap: 3 }, [hint(label), snippet])
-      const removed = label === "Before"
-      const tone = removed ? "status-danger" : "status-success"
-      const border = ctx.services.Theme.Resolve(tone).slice(0, 7) + "59"
-      return v.col(
-        {
-          w: "full",
-          radius: 8,
-          pad: 4,
-          gap: 4,
-          fill: removed ? "status-danger-bg" : "status-success-bg",
-          border,
-          borderWidth: 1,
-        },
-        [
-          v.row({ align: "center", gap: 6, pl: 5 }, [
-            v.text(removed ? "−" : "+", { mono: true, size: 14, weight: "semibold", color: tone }),
-            v.text(label, { size: 12, weight: "medium", color: "text-strong" }),
-          ]),
-          snippet,
-        ],
-      )
+      if (!edits) return v.code({ content, language, w: "full", wrap: true })
+      const fill = removed ? "status-danger-bg" : "status-success-bg"
+      /** @type {UiNode[]} */
+      const words = []
+      /** @type {UiNode[]} */
+      let fragments = []
+      // Keep unmarked punctuation next to the edited word when a line wraps.
+      function flush() {
+        if (!fragments.length) return
+        words.push(
+          fragments.length === 1
+            ? fragments[0]
+            : v.row({ gap: 0, align: "center", minW: 0, shrink: true }, fragments),
+        )
+        fragments = []
+      }
+      let cursor = 0
+      /** @param {string} part @param {boolean} marked */
+      function append(part, marked) {
+        for (const word of part.match(/\s+|\S+/g) || []) {
+          if (!word.trim()) {
+            flush()
+            continue
+          }
+          const runs = (word.match(/[a-zA-Z_$][\w$]*|[^a-zA-Z_$]+/g) || []).map((text) => ({
+            text,
+            mono: true,
+            size: 13,
+            color: marked
+              ? strong
+              : /^(export|pub|async|fn|function|const|def|mut|impl|self|private|public|static|readonly|type|class|interface)$/.test(
+                    text,
+                  )
+                ? "markdown-code"
+                : /^(?:[A-Z]|string$|number$|boolean$|void$|bool$|str$|[iu](?:size|8|16|32|64|128)$)/.test(
+                      text,
+                    )
+                  ? accent
+                  : "text-base",
+          }))
+          fragments.push(
+            v.box({ radius: 3, py: 1, ...(marked ? { fill } : {}), shrink: true, minW: 0 }, [
+              v.rich(runs, { mono: true, size: 13, wrap: true, shrink: true }),
+            ]),
+          )
+        }
+      }
+      for (const [start, end] of edits) {
+        append(content.slice(cursor, start), false)
+        append(content.slice(start, end), true)
+        cursor = end
+      }
+      append(content.slice(cursor), false)
+      flush()
+      return v.row({ w: "full", wrap: true, gap: 7, align: "center", py: 4 }, words)
     }
     /** @type {(s:string)=>any} */
     const hint = (s) => v.text(s, muted)
@@ -560,7 +594,7 @@ function registerReview(ctx) {
       const path = s.headPath || s.basePath
       const before = s.baseSymbol?.signature,
         after = s.headSymbol?.signature
-      const structural = ["sig", "renamed", "new", "removed"].includes(s.change)
+      const inline = s.baseSymbol?.edits || s.headSymbol?.edits
       const range = s.headRange || s.baseRange
       const open = expanded.has(s.id)
       const callers = relations.filter((edge) => edge.targetID === s.id)
@@ -586,9 +620,27 @@ function registerReview(ctx) {
         ...(s.change === "sig" || open
           ? [
               before && before !== after
-                ? signature(before, s.basePath || path, "Before", structural)
+                ? v.col({ gap: 3 }, [
+                    hint("Before"),
+                    signature(
+                      before,
+                      s.basePath || path,
+                      inline ? (s.baseSymbol?.edits ?? []) : undefined,
+                      true,
+                    ),
+                  ])
                 : null,
-              after ? signature(after, s.headPath || path, "After", structural) : null,
+              after
+                ? v.col({ gap: 3 }, [
+                    hint("After"),
+                    signature(
+                      after,
+                      s.headPath || path,
+                      inline ? (s.headSymbol?.edits ?? []) : undefined,
+                      false,
+                    ),
+                  ])
+                : null,
             ]
           : []),
         ...(open
@@ -814,7 +866,6 @@ function registerReview(ctx) {
       ]),
     ])
   }
-  ctx.services.Theme.Changed.Connect(() => changed.Fire())
   Sessions.RoutedChanged.Connect(() => {
     if (!target) return
     const session = Sessions.Routed()

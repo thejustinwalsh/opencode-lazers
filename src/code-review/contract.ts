@@ -393,8 +393,9 @@ export const CodeReviewReviewedPageSchema = z.strictObject({
 })
 export type CodeReviewReviewedPage = z.infer<typeof CodeReviewReviewedPageSchema>
 
-/** Bounded semantic declaration read for the Rune impact panel. It never loads a textual diff. */
+/** Bounded semantic declaration read for the Rune impact panel. Inline structural marks are opt-in. */
 export const CodeReviewSemanticInputSchema = z.strictObject({
+  highlightSignatures: z.boolean().optional(),
   side: z.enum(["head", "staged", "unstaged", "untracked"]).optional(),
   sessionID: z.string().min(1).max(256),
   comparisonID: z.string().regex(/^[0-9a-f]{64}$/),

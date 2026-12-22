@@ -70,6 +70,7 @@ const CodeReviewSymbolEvidenceSchema = z.strictObject({
   // Optional for indexes written before semantic evidence was introduced.
   // New producer output always includes the safe signature when available.
   signature: z.string().max(4000).nullable().optional(),
+  edits: z.array(z.tuple([z.int().min(0).max(4000), z.int().positive().max(4000)])).optional(),
   contentHash: Hash,
   textHash: Hash,
 })
