@@ -560,7 +560,7 @@ function registerDashboard(ctx, options) {
             direction: "col",
             role: "region",
             label: "LAZERS Dashboard",
-            focusReturn: "plugin-titlebar-lazers.dashboard",
+            focusReturn: "dashboard-sidebar-launcher",
             keys: ["Escape"],
             onKey: close,
             radius: 12,
@@ -595,14 +595,6 @@ function registerDashboard(ctx, options) {
         ),
       ])
     },
-  })
-  ctx.AddTitlebarItem({
-    id: "dashboard",
-    show: () => {
-      changed.Version()
-      return { label: "", title: "Open LAZERS Dashboard", icon: "eye", pressed: opened }
-    },
-    run: open,
   })
   ctx.AddSlot({
     id: "dashboard-sidebar",
