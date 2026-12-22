@@ -93,8 +93,9 @@ export async function rune(initial?: string, at?: string, settled = false) {
     post({ type: "ready", chapters: story.chapters, ...story.size })
     schedule()
   }
-  window.panelDrawn = (panel) => {
-    if (panel === story?.panel && panel !== "tasks" && !ready) {
+  // Keep the poster visible through the paint following the first data read.
+  function afterPaint() {
+    if (!ready) {
       const id = request
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
@@ -102,6 +103,9 @@ export async function rune(initial?: string, at?: string, settled = false) {
         }),
       )
     }
+  }
+  window.panelDrawn = (panel) => {
+    if (panel === story?.panel && panel !== "tasks") afterPaint()
   }
   window.demoRead = (method, input) => {
     if (story?.panel !== "tasks") return ""
@@ -112,7 +116,7 @@ export async function rune(initial?: string, at?: string, settled = false) {
       T0 + tick(),
     )
     if (!output) return ""
-    if (method === "nativeDetail") loaded()
+    if (method === "nativeDetail") afterPaint()
     return JSON.stringify({ output })
   }
   function tick() {

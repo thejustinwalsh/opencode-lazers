@@ -269,7 +269,9 @@ export function Demo({
   useEffect(() => {
     const el = plate.current
     if (!el) return
-    const ro = new ResizeObserver(() => setScale(fitScale(el.clientWidth, def.size)))
+    const ro = new ResizeObserver(() =>
+      setScale(fitScale(el.getBoundingClientRect().width, def.size)),
+    )
     ro.observe(el)
     return () => ro.disconnect()
   }, [def.size.width])
@@ -388,6 +390,7 @@ export function Demo({
   const steps = chapters.length
     ? chapters
     : def.steps.map((step, index) => ({ ...step, at: index, ms: 0 }))
+  const poster = new URL("panels/" + def.panel + (reduced ? "-final" : ""), document.baseURI).href
   const aspect = `${def.size.width} / ${def.size.height}`
   const finalChapter = def.steps[def.steps.length - 1]!.name
 
@@ -416,12 +419,25 @@ export function Demo({
                 cursor: "pointer",
               }}
             >
-              <img
-                src={new URL("panels/" + def.panel + ".png", document.baseURI).href}
-                alt=""
-                loading="lazy"
-                style={{ display: "block", width: "100%" }}
-              />
+              <picture>
+                <source
+                  media="(prefers-color-scheme: dark)"
+                  srcSet={`${poster}-dark.png, ${poster}-dark@2x.png 2x`}
+                />
+                <img
+                  src={poster + ".png"}
+                  srcSet={poster + "@2x.png 2x"}
+                  alt=""
+                  loading={def.panel === "tasks" ? "eager" : "lazy"}
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    transformOrigin: "top left",
+                    maxWidth: "none",
+                    ...(scale ? frameStyle(def.size, scale) : { width: "100%", height: "100%" }),
+                  }}
+                />
+              </picture>
             </button>
           ) : !mounted || scale === 0 ? (
             <div aria-hidden="true" {...stylex.props(s.placeholder)}>
