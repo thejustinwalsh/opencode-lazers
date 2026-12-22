@@ -244,7 +244,7 @@
  }
  pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 +    #[cfg(feature = "web-preview")]
-+    if now < 15.0 && !crate::plugin_host::ensure_plugin_running(s, "lazers") {
++    if !s.demo_panel.is_empty() && !crate::plugin_host::ensure_plugin_running(s, "lazers") {
 +        tx.wake_after(std::time::Duration::from_millis(100));
 +    }
      crate::poll(s, now, tx)
@@ -277,3 +277,16 @@
          let wake = web_api::launch_inbox_waker(handle.clone());
          let i18n_wake = wake.clone();
          opencode_i18n::on_loaded(move || i18n_wake());
+--- a/apps/desktop/src/plugin_host/runtime/dormant_sweep/activity.rs
++++ b/apps/desktop/src/plugin_host/runtime/dormant_sweep/activity.rs
+@@ -154,5 +154,10 @@
+ /// Whether plugin `i`'s private `window_half` VM is doing something a stop would end.
+ pub(super) fn busy(app: &App, i: usize, id: &str) -> bool {
++    // The playground renders its visible panel outside the desktop session slots.
++    #[cfg(feature = "web-preview")]
++    if id == "lazers" && !app.demo_panel.is_empty() {
++        return true;
++    }
+     let plugins = rune::Tracked::untracked(&app.plugins);
+     let half = &plugins.list[i].half;
+     let slots = &app.kernel.slots;

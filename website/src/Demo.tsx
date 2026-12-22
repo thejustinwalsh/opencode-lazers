@@ -167,7 +167,28 @@ const stepAnimation = stylex.keyframes({
   from: { transform: "scaleX(0)" },
   to: { transform: "scaleX(1)" },
 })
+const sweep = stylex.keyframes({
+  from: { transform: "translateX(-100%)" },
+  to: { transform: "translateX(300%)" },
+})
 const barRun = stylex.create({
+  track: {
+    position: "absolute",
+    insetInline: 0,
+    top: 0,
+    zIndex: 1,
+    height: 3,
+    overflow: "hidden",
+    pointerEvents: "none",
+    backgroundColor: "rgba(25,235,241,0.2)",
+  },
+  loading: { display: "block", height: "100%", width: "33.333%", backgroundColor: color.cyan },
+  sweep: {
+    animationName: sweep,
+    animationDuration: "1.3s",
+    animationTimingFunction: "ease-in-out",
+    animationIterationCount: "infinite",
+  },
   run: {
     animationName: stepAnimation,
     animationTimingFunction: "linear",
@@ -258,6 +279,7 @@ export function Demo({
   const [shared, setShared] = useState(__RUNE_SITE__)
   const [manual, setManual] = useState(false)
   const [playing, setPlaying] = useState(false)
+  const [loading, setLoading] = useState(false)
   const [mounted, setMounted] = useState(false)
   const [scale, setScale] = useState(0)
   const [chapters, setChapters] = useState<ChapterInfo[]>([])
@@ -266,6 +288,14 @@ export function Demo({
   const pending = useRef<string | undefined>(undefined)
   const live = useRef({ visible: false, ready: false, reduced: reducedQuery.matches })
   live.current.reduced = reduced
+
+  useEffect(() => {
+    if (!playing || !shared || live.current.ready) return
+    const timer = window.setTimeout(() => {
+      if (!live.current.ready) setLoading(true)
+    }, 3000)
+    return () => window.clearTimeout(timer)
+  }, [playing, shared])
 
   const send = (command: DemoCommandBody) =>
     iframe.current?.contentWindow?.postMessage({ demo: true, ...command }, location.origin)
@@ -327,6 +357,7 @@ export function Demo({
           iframe.current = present(el, def, label, pending.current)
           pending.current = undefined
         } else {
+          setLoading(false)
           park(el)
           iframe.current = null
           setActive(-1)
@@ -355,6 +386,7 @@ export function Demo({
           if (pointer.current) pointer.current.style.opacity = "0"
           break
         case "ready":
+          setLoading(false)
           setManual(false)
           if (shared && iframe.current) iframe.current.style.opacity = "1"
           live.current.ready = true
@@ -431,6 +463,11 @@ export function Demo({
         {...stylex.props(s.plate, flip && s.left, tone === "ink" && s.plateOnInk)}
       >
         <div ref={plate} style={{ aspectRatio: aspect }} {...stylex.props(s.view)}>
+          {shared && playing && loading && (
+            <div role="progressbar" aria-label={"Loading " + label} {...stylex.props(barRun.track)}>
+              <span {...stylex.props(barRun.loading, !reduced && barRun.sweep)} />
+            </div>
+          )}
           {shared ? (
             <button
               type="button"

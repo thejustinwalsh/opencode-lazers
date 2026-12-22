@@ -89,6 +89,11 @@ try {
       if (!reduced && deviceScaleFactor === 1) {
         // Exercise the page's viewport observer and the real canvas gesture handlers.
         await page.setViewportSize({ width: 1024, height: 800 })
+        const download = Promise.withResolvers()
+        await page.route("**/runtime.bin", async (route) => {
+          await download.promise
+          await route.fallback()
+        })
         await page.goto("https://demo.localhost/index.html")
         await page.evaluate(() => document.fonts.ready)
         for (const [id, story] of [
@@ -97,11 +102,19 @@ try {
         ]) {
           const panel = page.locator("#" + id + " button img")
           await panel.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }))
+          if (story === "hero") {
+            const bar = page.getByRole("progressbar")
+            await page.waitForTimeout(2000)
+            assert.equal(await bar.count(), 0)
+            await bar.waitFor({ timeout: 2500 })
+            download.resolve()
+          }
           await page.waitForFunction((story) => {
             const frame = document.querySelector("iframe")
             return frame?.dataset.story === story && !frame.hidden && frame.style.opacity === "1"
           }, story)
           assert.equal(await page.locator("iframe").count(), 1)
+          await page.getByRole("progressbar").waitFor({ state: "detached", timeout: 1000 })
           const rect = await panel.boundingBox()
           const y = await page.evaluate(() => scrollY)
           await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2)
@@ -111,8 +124,26 @@ try {
             .locator("#" + id + ' li:nth-child(2) button[aria-current="step"]')
             .waitFor({ timeout: 12000 })
         }
+        // Stay on Radar across the host's dormancy sweeps and the real manual timeout.
+        // A chapter message alone can arrive even when the VM has stopped drawing.
+        await iframe.click()
+        await page.getByText("You’re in control.", { exact: false }).waitFor()
+        await page
+          .getByText("You’re in control.", { exact: false })
+          .waitFor({ state: "hidden", timeout: 96000 })
         await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }))
-        await page.locator("iframe").waitFor({ state: "hidden" })
+        await iframe.waitFor({ state: "hidden" })
+        await page
+          .locator("#trajectory button img")
+          .evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }))
+        await page.waitForFunction(
+          () => {
+            const player = document.querySelector("iframe")
+            return player?.dataset.story === "trajectory" && player.style.opacity === "1"
+          },
+          null,
+          { timeout: 10000 },
+        )
       }
       await page.close()
     }
