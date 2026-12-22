@@ -408,11 +408,23 @@ function registerReview(ctx) {
     }
   }
 
-  /** @param {string} path */
-  function openFile(path) {
+  const changes = ctx.services.Contracts.Use("review.changes")
+  /** @param {string} path @param {number} [startLine] */
+  function openFile(path, startLine) {
     if (!target) return
-    Layout.OpenPanel("review:changes", { sessionId: target.id })
-    if (path) ctx.services.Contracts.Use("review.changes").Get()?.focus(target.id, path)
+    const sid = target.id
+    if (!path) return Layout.OpenPanel("review:changes", { sessionId: sid })
+    const review = changes.Get()
+    const files = review?.diffs?.(sid) ?? Diff.Files(sid)
+    if (files.some((/** @type {DiffFile} */ file) => file.path === path)) {
+      if (!review) Layout.OpenPanel("review:changes", { sessionId: sid })
+      const active = changes.Get()
+      if (active?.focus) return active.focus(sid, path)
+    }
+    ctx.services.Workspace.OpenFile(sid, path, {
+      preview: true,
+      ...(startLine ? { startLine } : {}),
+    })
   }
   /** @param {any} v @param {number} width */
   function render(v, width) {
@@ -502,7 +514,24 @@ function registerReview(ctx) {
     if (!comparison || (!impact && busy && !files.length))
       return v.col(shell, [toolbar, warning, busy ? hint("Reading task revisions…") : null])
     const { baseRevision, headRevision } = comparison.identity
-    const sessionFiles = new Set(Diff.Files(target.id).map((item) => item.path))
+    /** @param {string} key @param {string} path @param {number} [startLine] @param {string} [detail] */
+    function fileLink(key, path, startLine, detail = "") {
+      const label = path + (startLine ? ":" + startLine : "")
+      return v.row(
+        {
+          key,
+          role: "link",
+          label,
+          cursor: "pointer",
+          gap: 6,
+          align: "center",
+          minW: 0,
+          wrap: true,
+          onPress: () => openFile(path, startLine),
+        },
+        [v.text(label, { ...muted, color: accent }), detail ? hint(detail) : null],
+      )
+    }
     /** @type {any[]} */
     const all = impact?.sections || []
     const symbols = all.filter(
@@ -536,7 +565,6 @@ function registerReview(ctx) {
       const open = expanded.has(s.id)
       const callers = relations.filter((edge) => edge.targetID === s.id)
       const calls = callers.filter((e) => e.kind === "call").length
-      const location = path + ":" + range.startLine
       return v.col({ key: s.id, gap: 7, pad: 11, fill: "surface-1", radius: 8 }, [
         v.row({ ...row, key: "inspect-" + s.id, onPress: () => toggle(s.id) }, [
           code(s.headSymbol?.qualifiedName || s.name),
@@ -547,8 +575,13 @@ function registerReview(ctx) {
               (open ? "  −" : "  +"),
           ),
         ]),
-        hint(location),
-        s.change === "moved" ? hint("From " + s.basePath) : null,
+        fileLink("source-" + s.id, path, range.startLine),
+        s.change === "moved"
+          ? v.row(row, [
+              hint("From"),
+              fileLink("previous-" + s.id, s.basePath, s.baseRange?.startLine),
+            ])
+          : null,
         s.change === "renamed" ? hint("Previously " + s.baseSymbol?.qualifiedName) : null,
         ...(s.change === "sig" || open
           ? [
@@ -563,12 +596,11 @@ function registerReview(ctx) {
               ...callers.map((e) =>
                 v.col({ gap: 2 }, [
                   code(e.callerName + (e.kind === "call" ? "  →  " : "  ·  ") + s.name),
-                  hint(
-                    e.callerPath +
-                      ":" +
-                      e.callerStartLine +
-                      "   ·   " +
-                      e.references +
+                  fileLink(
+                    "ref-" + e.id,
+                    e.callerPath,
+                    e.callerStartLine,
+                    e.references +
                       (e.kind === "call"
                         ? e.references === 1
                           ? " call"
@@ -579,7 +611,6 @@ function registerReview(ctx) {
                   ),
                 ]),
               ),
-              sessionFiles.has(path) ? button("Open session diff", () => openFile(path)) : null,
             ]
           : []),
       ])
@@ -616,11 +647,11 @@ function registerReview(ctx) {
         const e = list[0]
         return v.col({ gap: 5, w: "full", radius: 7, pad: 10, fill: "surface-1" }, [
           code(e.callerName === e.callerPath ? e.callerPath.split("/").at(-1) : e.callerName),
-          hint(
-            e.callerPath +
-              ":" +
-              e.callerStartLine +
-              (e.status === "updated" ? "   ·   Edited" : ""),
+          fileLink(
+            "caller-" + e.id,
+            e.callerPath,
+            e.callerStartLine,
+            e.status === "updated" ? "Edited" : "",
           ),
           ...list.map((/** @type {any} */ edge, /** @type {number} */ i) =>
             v.row({ ...row, wrap: false }, [
@@ -646,10 +677,6 @@ function registerReview(ctx) {
               : "No direct calls resolved in the scanned files.",
           )
         : null,
-      hint(
-        "Same-file calls and named imports in changed JS and TS files only." +
-          (impact?.graph.coverage === "partial" ? " Coverage is partial." : ""),
-      ),
     ])
     /** @param {typeof groups[number]} g */
     function group(g) {
@@ -706,7 +733,12 @@ function registerReview(ctx) {
           "text-base",
         ),
       ]),
-      filter ? v.row(row, [code(filter), button("Clear filter", () => focus(filter))]) : null,
+      filter
+        ? v.row(row, [
+            fileLink("filtered-path", filter),
+            button("Clear filter", () => focus(filter)),
+          ])
+        : null,
       groups.length
         ? v.col({ gap: 8 }, [
             v.row(
@@ -735,13 +767,13 @@ function registerReview(ctx) {
       head("Changed files"),
       ...files.map((file) =>
         v.col({ gap: 4, key: "file-" + file.path }, [
-          v.row({ ...row, onPress: () => focus(file.path) }, [
-            code(file.path, filter === file.path ? accent : strong),
-            gap(),
-            hint(file.status),
-          ]),
+          fileLink("changed-" + file.path, file.path, undefined, file.status),
           v.row(row, [
-            sessionFiles.has(file.path) ? button("Session diff", () => openFile(file.path)) : null,
+            button(
+              filter === file.path ? "Clear filter" : "Filter",
+              () => focus(file.path),
+              "filter-" + file.path,
+            ),
             button("Comment", () => commentOn(file, file.kind === "absent" ? beforeSide() : slice)),
           ]),
           selectedFile === file
