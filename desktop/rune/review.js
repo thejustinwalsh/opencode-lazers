@@ -13,7 +13,7 @@ const row = Object.freeze({ w: "full", minW: 0, gap: 8, align: "center", wrap: t
 
 /** @param {WindowContext} ctx @returns {(session: ReviewScope|any, open: ReviewOpen) => void} */
 function registerReview(ctx) {
-  const { Diff, Layout, Menu, Server, Sessions } = ctx.services
+  const { Layout, Menu, Server, Sessions } = ctx.services
   const changed = ctx.CreateSignal()
   /** @type {{id:string,serverId:string,directory:string}|undefined} */
   let target
@@ -126,7 +126,6 @@ function registerReview(ctx) {
   }
   async function load() {
     if (!target || !taskID) return
-    pendingPath = ""
     const reviewTarget = target
     const token = ++request
     comparison = impact = undefined
@@ -272,34 +271,11 @@ function registerReview(ctx) {
     }
   }
 
-  const changes = ctx.services.Contracts.Use("review.changes")
-  // Opening a dormant Review panel starts its provider asynchronously.
-  let pendingPath = ""
-  function focusPending() {
-    const review = changes.Get()
-    if (!target || !pendingPath || !review?.focus) return
-    const path = pendingPath
-    pendingPath = ""
-    review.focus(target.id, path)
-  }
-  changes.Changed.Connect(focusPending)
   /** @param {string} path @param {number} [startLine] */
   function openFile(path, startLine) {
     if (!target) return
-    pendingPath = ""
     const sid = target.id
     if (!path) return Layout.OpenPanel("review:changes", { sessionId: sid })
-    const review = changes.Get()
-    const files =
-      review?.ready?.(sid) === false ? Diff.Files(sid) : (review?.diffs?.(sid) ?? Diff.Files(sid))
-    if (
-      files.some((/** @type {DiffFile} */ file) => file.path === path) &&
-      changes.State() !== "failed"
-    ) {
-      pendingPath = path
-      if (!review) Layout.OpenPanel("review:changes", { sessionId: sid })
-      return focusPending()
-    }
     ctx.services.Workspace.OpenFile(sid, path, {
       preview: true,
       ...(startLine ? { startLine } : {}),
@@ -722,7 +698,6 @@ function registerReview(ctx) {
     const session = Sessions.Routed()
     if (!session || session.id !== target.id) {
       request++
-      pendingPath = ""
       target = undefined
       comparison = undefined
       files = []
