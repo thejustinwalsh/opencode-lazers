@@ -390,7 +390,10 @@ export function Demo({
   const steps = chapters.length
     ? chapters
     : def.steps.map((step, index) => ({ ...step, at: index, ms: 0 }))
-  const poster = new URL("panels/" + def.panel + (reduced ? "-final" : ""), document.baseURI).href
+  const poster = new URL(
+    "panels/" + def.panel + (reduced ? "-final" : "") + "-dark",
+    document.baseURI,
+  ).href
   const aspect = `${def.size.width} / ${def.size.height}`
   const finalChapter = def.steps[def.steps.length - 1]!.name
 
@@ -419,25 +422,19 @@ export function Demo({
                 cursor: "pointer",
               }}
             >
-              <picture>
-                <source
-                  media="(prefers-color-scheme: dark)"
-                  srcSet={`${poster}-dark.png, ${poster}-dark@2x.png 2x`}
-                />
-                <img
-                  src={poster + ".png"}
-                  srcSet={poster + "@2x.png 2x"}
-                  alt=""
-                  loading={def.panel === "tasks" ? "eager" : "lazy"}
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    transformOrigin: "top left",
-                    maxWidth: "none",
-                    ...(scale ? frameStyle(def.size, scale) : { width: "100%", height: "100%" }),
-                  }}
-                />
-              </picture>
+              <img
+                src={poster + ".png"}
+                srcSet={poster + "@2x.png 2x"}
+                alt=""
+                loading={def.panel === "tasks" ? "eager" : "lazy"}
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  transformOrigin: "top left",
+                  maxWidth: "none",
+                  ...(scale ? frameStyle(def.size, scale) : { width: "100%", height: "100%" }),
+                }}
+              />
             </button>
           ) : !mounted || scale === 0 ? (
             <div aria-hidden="true" {...stylex.props(s.placeholder)}>

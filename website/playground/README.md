@@ -15,7 +15,7 @@ PLAYWRIGHT_CORE=/absolute/path/to/playwright-core/index.mjs node test/e2e/first-
 bun run build
 ```
 
-The capture uses the shared WASM player and checks the active chapter. It records light and dark themes at 1× and 2×. Reduced motion opens on the final chapter, so those previews have a `-final` suffix.
+The capture uses the shared WASM player and checks the active chapter. The website requests Rune’s dark theme on every system. Capture runs with a light browser preference at 1× and 2×. Reduced motion opens on the final chapter, so those previews have a `-final` suffix.
 
 ## Compare with Desktop
 

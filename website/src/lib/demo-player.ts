@@ -37,6 +37,7 @@ export function preload() {
     transformOrigin: "top left",
     zIndex: "1",
     background: "#161616",
+    colorScheme: "dark",
   })
   resize = new ResizeObserver(position)
   resize.observe(document.body)

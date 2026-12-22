@@ -252,7 +252,16 @@
  pub fn rest(s: &mut App, tx: &mut Tx) -> bool {
 --- a/apps/web/src/web.rs
 +++ b/apps/web/src/web.rs
-@@ -161,6 +161,15 @@
+@@ -143,6 +143,8 @@
+         args.push(srv.clone());
+     }
++    #[cfg(feature = "playground")]
++    args.extend(["--scheme".into(), "dark".into()]);
+     rune::tooling::set_extra_args(args.clone());
+     #[cfg(feature = "playground")]
+     {
+         let _ = (server, password);
+@@ -161,6 +163,15 @@
          };
          let app = attach_fonts(web_api::rune_app(app_spec).args(args));
          let handle = app.handle();

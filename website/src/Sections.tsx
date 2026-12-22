@@ -730,7 +730,7 @@ export function Parts() {
                   Changes
                 </h3>
               </div>
-              <p {...stylex.props(pt.deck)}>Signature changes and direct callers</p>
+              <p {...stylex.props(pt.deck)}>Semantic analysis and direct callers</p>
               <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
               <p {...stylex.props(s.body)}>
                 Changes compares the task’s base and head commits. Tree-sitter parses up to 64
