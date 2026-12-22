@@ -32,11 +32,11 @@ A clear request can go directly to a task. If the direction is open, Architect c
 
 Reviewers can raise questions about a draft. Architect uses [`lz-plan-resolve`](../../src/guidance/planning-resolve.md) to record how it resolved each one.
 
-| Source of the answer | What Architect records |
-| --- | --- |
-| Code or existing requirements | The answer and its technical basis |
-| An earlier reply from you | The answer and a quotation from the original message |
-| A duplicate question | A reference to the question it merged into |
+| Source of the answer           | What Architect records                                       |
+| ------------------------------ | ------------------------------------------------------------ |
+| Code or existing requirements  | The answer and its technical basis                           |
+| An earlier reply from you      | The answer and a quotation from the original message         |
+| A duplicate question           | A reference to the question it merged into                   |
 | An unresolved product decision | The question for you, followed by your answer when available |
 
 The resolver checks quotations against the cited messages. It groups questions referred to you in one batch, ordered by design, scope, then detail. For example, in the integration review plan, Architect reused an earlier decision about which Auditor assignment to use. One open policy question was which checks to rerun after an Auditor repair. The chosen policy covered affected task checks and combined integration checks.
