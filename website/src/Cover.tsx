@@ -439,7 +439,7 @@ const parts = [
   },
   {
     id: "changes",
-    name: "Changes",
+    name: "Semantics",
     text: "Shows edited functions and their callers.",
     mark: sparkle,
     rule: c.ruleM,

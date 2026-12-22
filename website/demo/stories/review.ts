@@ -54,7 +54,7 @@ const initial = {
 export default defineStory({
   id: "review",
   panel: "review",
-  title: "Changes",
+  title: "Semantics",
   size,
   initial,
   chapters: [...steps],

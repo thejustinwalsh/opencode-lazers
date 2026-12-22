@@ -102,7 +102,7 @@ try {
       observations.push({ reducedMotion, label, ...result })
       assert.ok(
         result.copy.some((item) => item.name === "#changes"),
-        "missing Changes link",
+        "missing Semantics link",
       )
       if (result.viewport >= 900)
         assert.ok(

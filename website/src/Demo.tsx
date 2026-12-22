@@ -409,7 +409,11 @@ export function Demo({
               type="button"
               aria-label={
                 "Explore " +
-                (def.panel === "models" ? "agents" : def.panel === "review" ? "changes" : def.panel)
+                (def.panel === "models"
+                  ? "agents"
+                  : def.panel === "review"
+                    ? "semantics"
+                    : def.panel)
               }
               onClick={() => claim(plate.current)}
               style={{

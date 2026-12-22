@@ -386,7 +386,7 @@ export function Loop() {
           <a href="#changes" {...stylex.props(lp.observer, t.inkLink)}>
             <img src={sparkle} alt="" {...stylex.props(lp.obsMark)} />
             <span>
-              <span {...stylex.props(t.display, lp.obsName)}>Changes</span>
+              <span {...stylex.props(t.display, lp.obsName)}>Semantics</span>
               <span {...stylex.props(lp.obsText)}>
                 {" "}
                 compares function signatures and maps direct callers.
@@ -727,13 +727,13 @@ export function Parts() {
               <div {...stylex.props(pt.nameRow)}>
                 <img src={sparkle} alt="" {...stylex.props(pt.mark)} />
                 <h3 id="changes-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
-                  Changes
+                  Semantics
                 </h3>
               </div>
-              <p {...stylex.props(pt.deck)}>Semantic analysis and direct callers</p>
+              <p {...stylex.props(pt.deck)}>Function signatures and direct callers</p>
               <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
               <p {...stylex.props(s.body)}>
-                Changes compares the task’s base and head commits. Tree-sitter parses up to 64
+                LAZERS compares the task’s base and head commits. Tree-sitter parses up to 64
                 changed files. LAZERS classifies declaration changes and resolves direct calls in
                 JavaScript, TypeScript and Rust.
               </p>
@@ -742,11 +742,12 @@ export function Parts() {
                 tokens and green highlights additions.
               </p>
               <p {...stylex.props(s.body)}>
-                File paths open the source or the current session diff in OpenCode.
+                In v0.4.2, the panel is called Changes. File links open the current checkout or
+                OpenCode’s active diff.
               </p>
             </div>
             <div {...stylex.props(pt.demo)}>
-              <Demo def={DEMOS.review} label="Live demo of the Changes panel" />
+              <Demo def={DEMOS.review} label="Live demo of Semantics" />
             </div>
           </article>
         </div>
