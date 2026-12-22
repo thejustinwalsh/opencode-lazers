@@ -610,7 +610,7 @@ function registerReview(ctx) {
       !trees.length
         ? hint(
             impact?.graph.coverage === "unavailable"
-              ? impact.graph.reason
+              ? (impact.graph.reason ?? "Caller analysis unavailable.")
               : "No direct calls resolved in the scanned files.",
           )
         : null,
@@ -693,9 +693,6 @@ function registerReview(ctx) {
               ),
             ),
           ])
-        : null,
-      impact?.state === "fallback"
-        ? hint("Partial analysis. Unsupported or incomplete files are listed below.")
         : null,
       impact?.nextCursor ? button("Load more declarations", () => more("semantic")) : null,
       line(),
