@@ -23,8 +23,7 @@ export const DEMOS = {
     steps: [
       {
         name: "queue",
-        caption:
-          "Tasks line up in dependency order. Every waiting task links directly to its prerequisite.",
+        caption: "LZ-202 waits for LZ-201 to finish before it can start retrying failed uploads.",
       },
       {
         name: "inspect",
@@ -47,7 +46,7 @@ export const DEMOS = {
     panel: "radar",
     size: { width: 420, height: 580 },
     summary:
-      "The Radar panel: live observability of Architect and two workers with their routed models and in-flight tool calls, a worker held on a question, and the project dependency Map.",
+      "The Radar panel: live observability of Architect and two workers with their routed models and in-flight tool calls, a worker held on a question, and the session Map.",
     steps: [
       {
         name: "start",
@@ -118,13 +117,12 @@ export const DEMOS = {
       },
       {
         name: "refresh",
-        caption:
-          "Refresh the price catalog to see how the cost of the same DeepSeek V4 Pro run changes.",
+        caption: "See how updated prices change the estimate for the same DeepSeek V4 Pro run.",
       },
       {
         name: "assign",
         caption:
-          "Assignments sets a provider and model for each role. Running workers keep their current model.",
+          "In Assignments, choose a model for each role. Running workers keep their current model.",
       },
     ],
   },

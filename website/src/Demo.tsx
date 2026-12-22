@@ -401,7 +401,7 @@ export function Demo({
           {shared ? (
             <button
               type="button"
-              aria-label={"Explore " + def.panel}
+              aria-label={"Explore " + (def.panel === "models" ? "agents" : def.panel)}
               onClick={() => claim(plate.current)}
               style={{
                 position: "absolute",

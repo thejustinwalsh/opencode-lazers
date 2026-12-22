@@ -183,14 +183,13 @@ export default defineStory<ModelsData>({
     },
     {
       name: "refresh",
-      caption:
-        "Refresh the price catalog to see how the cost of the same DeepSeek V4 Pro run changes.",
+      caption: "See how updated prices change the estimate for the same DeepSeek V4 Pro run.",
       setup: [...deepseekOpen],
     },
     {
       name: "assign",
       caption:
-        "Assignments sets a provider and model for each role. Running workers keep their current model.",
+        "In Assignments, choose a model for each role. Running workers keep their current model.",
       setup: [...deepseekOpen],
     },
   ],
