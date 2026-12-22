@@ -44,7 +44,7 @@ try {
     async function measure(label) {
       await page.waitForFunction(() => {
         const source = [...document.querySelectorAll("#top p")].find((p) =>
-          p.textContent.startsWith("Stop babysitting"),
+          p.hasAttribute("data-cover-lede"),
         )
         const spans = source?.nextElementSibling?.children
         if (!spans || spans.length < 2) return false
@@ -57,7 +57,7 @@ try {
       await page.evaluate(() => document.fonts.ready)
       const result = await page.evaluate(() => {
         const source = [...document.querySelectorAll("#top p")].find((p) =>
-          p.textContent.startsWith("Stop babysitting"),
+          p.hasAttribute("data-cover-lede"),
         )
         const rect = (element) => {
           const { left, right, top, bottom } = element.getBoundingClientRect()

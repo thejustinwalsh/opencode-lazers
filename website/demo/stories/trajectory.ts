@@ -239,24 +239,21 @@ export default defineStory<TrajectoryData>({
   chapters: [
     {
       name: "pick",
-      caption: "Open LZ-212 to trace both attempts from the first failed check through acceptance.",
+      caption: "LZ-212 failed a test on its first attempt.",
     },
     {
       name: "live",
-      caption:
-        "Attempt 2 streams onto the timeline as tool calls land, then runs tests and typecheck to reach acceptance.",
+      caption: "The second attempt runs tests and a type check.",
       setup: pick,
     },
     {
       name: "inspect",
-      caption:
-        "Select a mark to inspect a tool call or verification result. Zoom in to separate rapid edits.",
+      caption: "Timeline markers record tool calls and check results.",
       setup: pick,
     },
     {
       name: "settle",
-      caption:
-        "Select the accepted attempt to review its summary and filter its recorded event log.",
+      caption: "The event log lists the accepted attempt’s actions.",
       setup: [...pick, ...inspect],
     },
   ],

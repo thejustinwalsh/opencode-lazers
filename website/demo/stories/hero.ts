@@ -50,26 +50,24 @@ export default defineStory<TasksData>({
   chapters: [
     {
       name: "queue",
-      caption: "LZ-202 waits for LZ-201 to finish before it can start retrying failed uploads.",
+      caption: "LZ-202 depends on LZ-201.",
     },
     {
       name: "inspect",
-      caption:
-        "Click any task to inspect its live state, active attempt, file count, and assigned model.",
+      caption: "Task details include the current attempt, file count, and model.",
       task: { n: 201, inspect: true },
       setup: [{ do: "click", sel: row(201) }],
     },
     {
       name: "verify",
-      caption:
-        "The runtime runs the verification suite before acceptance—a worker's claim alone never closes a task.",
+      caption: "LAZERS runs the project checks for LZ-201.",
       task: { n: 201, inspect: true },
       setup: [{ do: "click", sel: row(201) }],
     },
     {
       name: "next",
       task: { n: 203, inspect: false },
-      caption: "Once checks pass, the task is accepted and the runtime dispatches its dependent.",
+      caption: "LZ-201 passes. The scheduler starts LZ-202.",
     },
   ],
   steps: [

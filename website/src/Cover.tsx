@@ -412,35 +412,35 @@ const parts = [
   {
     id: "architect",
     name: "Architect",
-    text: "Explores the repo, asks about tradeoffs, and turns your request into tasks with checks.",
+    text: "Reads the repository and defines tasks, dependencies, and checks.",
     mark: sparkle,
     rule: c.ruleM,
   },
   {
     id: "scheduler",
     name: "Scheduler",
-    text: "Runs the dependency queue, dispatches workers in your chosen checkout mode, and gates acceptance on real checks.",
+    text: "Assigns ready tasks to workers in shared checkouts or isolated Git worktrees.",
     mark: flag,
     rule: c.ruleC,
   },
   {
     id: "radar",
     name: "Radar",
-    text: "Shows active sessions, assigned models, tool calls, and workers waiting for input.",
+    text: "Shows worker sessions, models, tool calls, and pending questions.",
     mark: corner,
     rule: c.ruleC,
   },
   {
     id: "trajectory",
     name: "Trajectory",
-    text: "Traces attempts, tool calls, check results, and measured token use over time.",
+    text: "Records each attempt, check result, and token count.",
     mark: stripesMark,
     rule: c.ruleM,
   },
 ] as const
 
 const LEDE =
-  "Stop babysitting one long chat thread. Tell Architect what you want to ship in OpenCode. LAZERS schedules workers, runs your checks, and tracks each change through local integration or GitHub review."
+  "LAZERS runs coding agents in OpenCode. It schedules tasks by dependency, runs project checks, and tracks pull requests on GitHub."
 
 export function Cover() {
   const kit = useBeamKit("cover", 3, 16)
@@ -484,7 +484,7 @@ export function Cover() {
           Lazers
         </span>
         <span {...stylex.props(c.wmLayer, c.wmFill)}>Lazers</span>
-        <span style={srOnly}>: an OpenCode plugin for tracked work</span>
+        <span style={srOnly}>: an OpenCode plugin for coding agents</span>
       </h1>
 
       <div {...stylex.props(c.slab)}>
@@ -506,7 +506,7 @@ export function Cover() {
             <br />
             plugin for
             <br />
-            tracked work
+            coding agents
           </span>
         </p>
       </div>
@@ -541,17 +541,17 @@ export function Cover() {
 
       <div {...stylex.props(c.head)}>
         <h2 {...stylex.props(t.display, c.headText)}>
-          <span {...stylex.props(c.headLine)}>Feature</span>
-          <span {...stylex.props(c.headLine)}>request in.</span>
-          <span {...stylex.props(c.headLine)}>Tracked</span>
-          <span {...stylex.props(c.headLine)}>work out.</span>
+          <span {...stylex.props(c.headLine)}>Parallel</span>
+          <span {...stylex.props(c.headLine)}>tasks in</span>
+          <span {...stylex.props(c.headLine)}>Git</span>
+          <span {...stylex.props(c.headLine)}>worktrees</span>
         </h2>
         <Stripes sx={c.headStripes} />
       </div>
 
       <div {...stylex.props(c.ledeWrap)}>
         <div ref={box} {...stylex.props(c.ledeBox)}>
-          <p ref={source} {...stylex.props(c.lede)}>
+          <p data-cover-lede="" ref={source} {...stylex.props(c.lede)}>
             {LEDE}
           </p>
           <div ref={lines} aria-hidden="true" {...stylex.props(c.ledeLines)} />

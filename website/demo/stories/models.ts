@@ -173,23 +173,20 @@ export default defineStory<ModelsData>({
   chapters: [
     {
       name: "compare",
-      caption:
-        "Compare shows estimated cost per accepted task, including retries, using sample runs.",
+      caption: "Cost per accepted task includes retries.",
     },
     {
       name: "inspect",
-      caption:
-        "Select a model point to see its measured usage and estimated cost per accepted task.",
+      caption: "Each point shows a model’s token usage and estimated cost.",
     },
     {
       name: "refresh",
-      caption: "See how updated prices change the estimate for the same DeepSeek V4 Pro run.",
+      caption: "Updated prices change the estimate for the same DeepSeek V4 Pro run.",
       setup: [...deepseekOpen],
     },
     {
       name: "assign",
-      caption:
-        "In Assignments, choose a model for each role. Running workers keep their current model.",
+      caption: "Role assignments apply to new workers.",
       setup: [...deepseekOpen],
     },
   ],

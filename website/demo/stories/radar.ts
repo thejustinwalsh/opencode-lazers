@@ -155,23 +155,20 @@ export default defineStory<RadarData>({
   chapters: [
     {
       name: "start",
-      caption:
-        "Active workers appear as tasks launch; each row streams its model, status, and current tool call.",
+      caption: "Each row shows the worker, model, status, and current tool call.",
     },
     {
       name: "inspect",
-      caption:
-        "Follow the active workers and their tool calls in Flow. Select a session to inspect activity.",
+      caption: "Flow shows which tools each session calls.",
     },
     {
       name: "attention",
-      caption: "Radar flags a worker waiting for an answer while the other worker continues.",
+      caption: "One worker is waiting for an answer. The other is running.",
       setup: [row(203)],
     },
     {
       name: "finish",
-      caption:
-        "Map groups workers by what they are doing. Watch one task run checks while another waits.",
+      caption: "Map groups workers by activity.",
       setup: projectScope,
     },
   ],

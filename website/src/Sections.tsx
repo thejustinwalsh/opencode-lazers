@@ -272,30 +272,26 @@ const lp = stylex.create({
 const stations = [
   {
     name: "You",
-    verb: "Set the goal",
-    detail:
-      "Describe the feature, fix, or refactor. Answer high-leverage product questions when Architect surfaces a real tradeoff, and decide when to publish.",
+    verb: "Requirements",
+    detail: "You define the change and its acceptance criteria.",
     you: true,
   },
   {
     name: "Architect",
-    verb: "Scope and plan",
-    detail:
-      "Reads the repo, resolves material questions, defines scope and executable checks, and submits a task graph.",
+    verb: "Planning",
+    detail: "Defines tasks, dependencies, and checks.",
     you: false,
   },
   {
     name: "Scheduler",
     verb: "Dispatch",
-    detail:
-      "Resolves dependencies and routes each task to its assigned persona and model in a shared checkout or an isolated worktree.",
+    detail: "Starts each task when its dependencies are satisfied.",
     you: false,
   },
   {
     name: "Worker",
-    verb: "Build and check",
-    detail:
-      "Works in a native OpenCode session, makes the change, and returns it for the runtime to verify.",
+    verb: "Implementation",
+    detail: "Edits code in an OpenCode session and submits the result for verification.",
     you: false,
   },
 ] as const
@@ -317,22 +313,22 @@ export function Loop() {
       <BeamCanvas kit={kit} />
       <div {...stylex.props(s.inner)}>
         <div {...stylex.props(lp.top)}>
-          <Heading id="loop-title">From prompt to verified code</Heading>
+          <Heading id="loop-title">Task execution</Heading>
           <div {...stylex.props(lp.topCopy)}>
             <p {...stylex.props(s.lead)}>
-              Judgment belongs to Architect. Scheduling and state transitions belong to a
-              deterministic runtime.
+              Architect creates a dependency graph. The scheduler runs independent tasks in
+              parallel.
             </p>
             <p {...stylex.props(s.body)}>
-              In{" "}
+              Each worker runs in an{" "}
               <a href={links.opencode} {...stylex.props(t.inkLink)}>
                 OpenCode
-              </a>
-              , Architect plans the work and reviews the final diff while an{" "}
+              </a>{" "}
+              session.{" "}
               <a href={links.xstate} {...stylex.props(t.inkLink)}>
                 XState
               </a>{" "}
-              runtime drives worktrees, dependency queues, verification checks, and retries.
+              state machines track dispatch, verification, retries, and integration.
             </p>
           </div>
         </div>
@@ -361,11 +357,9 @@ export function Loop() {
           <span data-reveal="grow" {...stylex.props(lp.backShaft, fx.growX)} />
         </div>
         <p {...stylex.props(lp.backText)}>
-          <strong {...stylex.props(s.strong)}>
-            Passing checks and landing code are separate steps.
-          </strong>{" "}
-          The runtime records the result of each configured check. A task can be accepted while its
-          pull request is still open. Integration follows when the change lands.
+          <strong {...stylex.props(s.strong)}>Accepted</strong> means the task passed its required
+          checks. <strong {...stylex.props(s.strong)}>Integrated</strong> means the change landed on
+          its target branch.
         </p>
 
         <div {...stylex.props(lp.observers)}>
@@ -553,10 +547,10 @@ export function Parts() {
       <Cat kit={kit} sx={pt.cat} />
       <BeamCanvas kit={kit} />
       <div {...stylex.props(s.inner)}>
-        <Heading id="parts-title">Built for real codebases</Heading>
+        <Heading id="parts-title">OpenCode panels</Heading>
         <p {...stylex.props(s.body)}>
-          Explore the panels with sample data. Click or tap to take control. The walkthrough resumes
-          after 90 seconds of inactivity.
+          These demos run the Rune panels in WebAssembly with sample data. A click or tap pauses
+          playback. Playback resumes after 90 seconds of inactivity.
         </p>
 
         <div {...stylex.props(pt.grid)}>
@@ -568,19 +562,17 @@ export function Parts() {
                   Architect
                 </h3>
               </div>
-              <p {...stylex.props(pt.deck)}>Clarifies before anyone codes.</p>
+              <p {...stylex.props(pt.deck)}>Task planning</p>
               <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
               <p {...stylex.props(s.body)}>
-                Pick <strong {...stylex.props(s.strong)}>Architect</strong> in OpenCode Desktop and
-                describe the change you want or provide a plan. Architect checks it against your
-                repository, asks about open decisions, and proposes tasks with dependencies and
-                checks.
+                Architect reads the repository, asks about missing requirements, and submits a plan
+                with dependencies and verification commands.
               </p>
             </div>
             <blockquote {...stylex.props(pt.quote)}>
-              &ldquo;Add a clear empty state to a list. Show &lsquo;No tasks yet.&rsquo; Keep the
-              existing actions. Add a focused behavior check.&rdquo;
-              <cite {...stylex.props(pt.quoteCite)}>A first request, from the tutorial</cite>
+              &ldquo;Show &lsquo;No tasks yet&rsquo; when the task list is empty. Keep the existing
+              actions and add a test for the empty state.&rdquo;
+              <cite {...stylex.props(pt.quoteCite)}>Example request</cite>
             </blockquote>
           </article>
 
@@ -592,18 +584,16 @@ export function Parts() {
                   Scheduler
                 </h3>
               </div>
-              <p {...stylex.props(pt.deck)}>One queue, three ways to deliver.</p>
+              <p {...stylex.props(pt.deck)}>Git worktrees and shared checkouts</p>
               <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
               <p {...stylex.props(s.body)}>
-                Independent changes can run in parallel in separate worktrees, even when they touch
-                the same files. For a single combined change, workers take turns in a shared
-                checkout. When a PR needs code from another open PR, ask for a stack with{" "}
-                <Code>gh stack</Code>.
+                Isolated tasks run in parallel in separate Git worktrees, even when they edit the
+                same files. Shared tasks run sequentially in one checkout. Dependent pull requests
+                use <Code>gh stack</Code>.
               </p>
               <p {...stylex.props(s.body)}>
-                Manage the queue, inspect dependencies, and unblock held tasks in the{" "}
-                <strong {...stylex.props(s.strong)}>Tasks</strong> panel. Select a task to see its
-                attempts, open the worker session, or follow a linked pull request.
+                The Tasks panel shows dependencies, attempts, worker sessions, and linked pull
+                requests.
               </p>
               <ul aria-label="Task state filters" {...stylex.props(pt.states)}>
                 <li {...stylex.props(pt.state)}>Open</li>
@@ -632,13 +622,11 @@ export function Parts() {
                   Radar
                 </h3>
               </div>
-              <p {...stylex.props(pt.deck)}>See who’s working and who’s waiting.</p>
+              <p {...stylex.props(pt.deck)}>Live session activity</p>
               <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
               <p {...stylex.props(s.body)}>
-                Open <strong {...stylex.props(s.strong)}>Radar</strong> to follow Architect and
-                workers in the current session or across the project. Inspect a tool call or open a
-                worker session to see what needs attention. Enable Developer mode in LAZERS settings
-                to inspect runtime state machines and transitions in a local browser.
+                Radar shows activity for a session or project. Developer mode exposes XState
+                transitions in a local browser.
               </p>
               <dl {...stylex.props(pt.spec)}>
                 <dt {...stylex.props(pt.specTerm)}>Monitor</dt>
@@ -648,12 +636,11 @@ export function Parts() {
                 </dd>
                 <dt {...stylex.props(pt.specTerm)}>Map</dt>
                 <dd {...stylex.props(pt.specDef)}>
-                  Explore the session tree, workers, and queued or held tasks
+                  Session hierarchy, workers, and queued or blocked tasks
                 </dd>
                 <dt {...stylex.props(pt.specTerm)}>Flow</dt>
                 <dd {...stylex.props(pt.specDef)}>
-                  Follow calls from each session to its models, tools, and services. Pulses mark
-                  work in progress.
+                  Connections between sessions, models, tools, and services
                 </dd>
               </dl>
             </div>
@@ -670,13 +657,11 @@ export function Parts() {
                   Trajectory
                 </h3>
               </div>
-              <p {...stylex.props(pt.deck)}>The flight recorder for every task.</p>
+              <p {...stylex.props(pt.deck)}>Task history</p>
               <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
               <p {...stylex.props(s.body)}>
-                Select a task in Tasks and choose{" "}
-                <strong {...stylex.props(s.strong)}>Open in Trajectory</strong>. Compare attempts,
-                zoom in on the timeline, or filter for checks and errors to see where a run went
-                wrong.
+                Trajectory plots tool calls, errors, and check results on a timeline for each
+                attempt.
               </p>
               <ul aria-label="What a trajectory holds" {...stylex.props(pt.tree)}>
                 <li {...stylex.props(pt.treeRow)}>
@@ -709,19 +694,19 @@ export function Parts() {
                   Changes
                 </h3>
               </div>
-              <p {...stylex.props(pt.deck)}>See who calls the code that changed.</p>
+              <p {...stylex.props(pt.deck)}>Signature changes and direct callers</p>
               <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
               <p {...stylex.props(s.body)}>
-                Open <strong {...stylex.props(s.strong)}>Changes</strong> from a task to compare its
-                recorded revisions. Inspect a function’s signature, expand its callers, and scan the
-                list of changed files.
+                Changes compares the task’s base and head commits. Tree-sitter parses changed files.
+                LAZERS classifies declaration changes and resolves direct calls in TypeScript and
+                Rust.
               </p>
               <p {...stylex.props(s.body)}>
-                Try the upload example. A retry limit changes what callers must pass. Follow the
-                branches from the queue to the function that retries each upload.
+                Difftastic identifies edits within function signatures. Red highlights removed
+                tokens and green highlights additions.
               </p>
               <p {...stylex.props(s.body)}>
-                In Desktop, file links open the source or an available session diff.
+                File paths open the source or the current session diff in OpenCode.
               </p>
             </div>
             <div {...stylex.props(pt.demo)}>
@@ -734,7 +719,7 @@ export function Parts() {
   )
 }
 
-/* Done means checked (+ Models)                                        */
+/* Verification and agents (+ Models)                                        */
 /* ================================================================== */
 const ck = stylex.create({
   section: {
@@ -814,25 +799,24 @@ export function Checked() {
       <div {...stylex.props(s.inner)}>
         <div {...stylex.props(s.h2Wrap)}>
           <h2 id="checked-title" tabIndex={-1} {...stylex.props(t.display, s.h2, ck.h2)}>
-            Done means checked
+            Verification and agents
           </h2>
           <Stripes sx={s.h2Stripes} />
         </div>
         <div {...stylex.props(ck.grid)}>
           <div>
-            <p {...stylex.props(ck.statement)}>A worker report is not acceptance.</p>
+            <p {...stylex.props(ck.statement)}>Project checks</p>
             <div {...stylex.props(ck.copy)}>
               <p {...stylex.props(s.lead)}>
-                When a worker finishes, LAZERS runs the checks configured for your project. Open
-                Trajectory to inspect the results.
+                LAZERS runs the project’s verification commands after each worker finishes.
+                Trajectory records the results.
               </p>
               <p {...stylex.props(s.body)}>
-                Enable the optional{" "}
                 <a href={links.fallow} {...stylex.props(ck.noteLink)}>
                   Fallow
                 </a>{" "}
-                audit to look for dead code, duplication, and complexity. For GitHub delivery, PR
-                Watch tracks CI, review feedback, and merge status.
+                checks for dead code, duplication, and complexity. PR Watch tracks CI checks, review
+                feedback, and merge status.
               </p>
             </div>
           </div>
@@ -841,9 +825,8 @@ export function Checked() {
               Agents
             </h3>
             <p {...stylex.props(s.body, ck.sideBody)}>
-              Open <strong {...stylex.props(s.strong)}>Assignments</strong> to choose a provider,
-              model, and effort level for a role. Set defaults across projects or override them for
-              this project.
+              Assignments lists the provider, model, and reasoning effort for each role. Project
+              settings override global defaults.
             </p>
             <ul aria-label="Agent roles" {...stylex.props(ck.levels)}>
               {[
@@ -862,13 +845,12 @@ export function Checked() {
               <Demo def={DEMOS.models} label="Live demo of the Agents panel" tone="ink" />
             </div>
             <p {...stylex.props(s.body, ck.sideBody)}>
-              In <strong {...stylex.props(s.strong)}>Compare</strong>, LAZERS prices your measured
-              token usage (including retries) against configured catalogs such as{" "}
+              Compare estimates cost per accepted task from measured token usage, including retries,
+              and model prices from sources such as{" "}
               <a href={links.openrouter} {...stylex.props(ck.noteLink)}>
                 OpenRouter
-              </a>{" "}
-              to estimate cost per accepted task. Refresh benchmarks to recalculate past runs with
-              current prices.
+              </a>
+              .
             </p>
           </aside>
         </div>
