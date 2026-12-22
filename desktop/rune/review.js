@@ -421,6 +421,11 @@ function registerReview(ctx) {
     /** @type {(s:string,c?:string)=>any} */
     const code = (s, c = strong) =>
       v.text(s, { size: 12, mono: true, wrap: true, shrink: true, color: c })
+    /** @param {string} content @param {string} path */
+    function signature(content, path) {
+      const language = path.slice(path.lastIndexOf(".") + 1).toLowerCase()
+      return v.code({ content, language, w: "full", wrap: true })
+    }
     /** @type {(s:string)=>any} */
     const hint = (s) => v.text(s, muted)
     /** @type {(s:string)=>any} */
@@ -525,9 +530,11 @@ function registerReview(ctx) {
         ...(s.change === "sig" || open
           ? [
               before && before !== after
-                ? v.col({ gap: 3 }, [hint("Before"), code(before, "text-base")])
+                ? v.col({ gap: 3 }, [hint("Before"), signature(before, s.basePath || path)])
                 : null,
-              after ? v.col({ gap: 3 }, [hint("After"), code(after, accent)]) : null,
+              after
+                ? v.col({ gap: 3 }, [hint("After"), signature(after, s.headPath || path)])
+                : null,
             ]
           : []),
         ...(open
@@ -578,7 +585,11 @@ function registerReview(ctx) {
       v.row(row, [
         head("Direct callers"),
         gap(),
-        hint((impact?.graph.filesScanned || 0) + " changed files scanned"),
+        hint(
+          impact?.graph.filesScanned === 1
+            ? "1 changed file scanned"
+            : (impact?.graph.filesScanned || 0) + " changed files scanned",
+        ),
       ]),
       ...trees.slice(0, expanded.has("graph") ? trees.length : 3).map((list) => {
         const e = list[0]
