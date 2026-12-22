@@ -575,33 +575,39 @@ export function Parts() {
                   Architect
                 </h3>
               </div>
-              <p {...stylex.props(pt.deck)}>When Architect asks a question</p>
+              <p {...stylex.props(pt.deck)}>What Architect asks you</p>
               <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
               <p {...stylex.props(s.body)}>
-                Architect checks the request against the code, tests, and previous decisions. It
-                handles routine implementation details itself.
+                Architect reads the relevant code, tests, and earlier decisions. It answers
+                technical questions from that research and chooses implementation details that fit
+                the project.
               </p>
               <p {...stylex.props(s.body)}>
-                If two interpretations would change the behavior, scope, or acceptance criteria,
-                Architect uses OpenCode’s <Code>question</Code> tool to ask you. It records your
-                answer and uses it to define tasks and checks.
+                If the research leaves a choice about behavior, design, or scope, Architect uses
+                OpenCode’s <Code>question</Code> tool. It groups related questions and explains what
+                each option would change.
+              </p>
+              <p {...stylex.props(s.body)}>
+                When the direction is still open, Architect can offer a brainstorming session. A
+                clear request can go straight to a task.
               </p>
             </div>
             <div {...stylex.props(pt.quote)}>
               <p>
-                <strong {...stylex.props(pt.quoteCite)}>Request</strong>Retry failed uploads.
+                <strong {...stylex.props(pt.quoteCite)}>Dashboard layout</strong>The Tasks and
+                Agents tabs looked like they controlled the whole Dashboard.
               </p>
               <p>
-                <strong {...stylex.props(pt.quoteCite)}>Architect</strong>Should the app retry every
-                failure or only temporary ones, such as timeouts and server errors?
+                <strong {...stylex.props(pt.quoteCite)}>What the code shows</strong>Switching tabs
+                changes one pane. Radar stays visible and the selected project stays the same.
               </p>
               <p>
-                <strong {...stylex.props(pt.quoteCite)}>Your answer</strong>Only timeouts and HTTP
-                5xx responses. Allow two retries.
+                <strong {...stylex.props(pt.quoteCite)}>Design choice</strong>Should the tabs sit in
+                the Dashboard toolbar or above the pane they control?
               </p>
               <p>
-                <strong {...stylex.props(pt.quoteCite)}>Acceptance tests</strong>A timeout or HTTP
-                503 triggers up to two retries. HTTP 403 fails immediately.
+                <strong {...stylex.props(pt.quoteCite)}>Decision</strong>Place the tabs above their
+                pane. Keep the project selector in the toolbar.
               </p>
             </div>
           </article>
