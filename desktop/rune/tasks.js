@@ -284,16 +284,7 @@ function registerTasks(ctx, options = {}) {
         })
       }
       if (picked === "trajectory") return openTrajectory(scope, item)
-      if (picked === "review" && options.openReview) {
-        const review = item.integrationReviews?.at(-1)
-        return options.openReview(scope, {
-          projectDirectory: item.task.provenance.projectDirectory,
-          taskID: item.task.id,
-          reference: item.reference,
-          request: review ? { mode: "plan", planID: review.identity.planID } : { mode: "attempt" },
-          ...(review ? { pinned: true } : {}),
-        })
-      }
+      if (picked === "review") return detailActions.openReview()
       if (picked === "radar" && options.openRadar) return options.openRadar(scope, item.task.id)
       const sessionId =
         picked === "architect"
@@ -311,7 +302,9 @@ function registerTasks(ctx, options = {}) {
       const item = detail
       const openReview = options.openReview
       if (!scope || item?.status !== "found" || !openReview) return
-      const review = item.integrationReviews?.at(-1)
+      const review = item.attempts?.some((attempt) => attempt.artifact)
+        ? undefined
+        : item.integrationReviews?.at(-1)
       openReview(scope, {
         projectDirectory: item.task.provenance.projectDirectory,
         taskID: item.task.id,
@@ -517,7 +510,8 @@ function registerTasks(ctx, options = {}) {
   ctx.AddPanel({
     id: "tasks",
     title: "Tasks",
-    description: "Review and dispatch LAZERS project work.",
+    description: "",
+    order: 1000,
     icon: "checklist",
     width: 460,
     mobile: { title: "Tasks", kind: "drawer", order: 10, icon: "checklist" },

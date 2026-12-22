@@ -84,6 +84,7 @@ function evidence(symbol: CodeReviewSymbol | undefined) {
         name: symbol.name,
         qualifiedName: symbol.qualifiedName,
         kind: symbol.kind,
+        signature: symbol.signature,
         contentHash: symbol.contentHash,
         textHash: symbol.textHash,
       }
@@ -183,6 +184,45 @@ function identicalSymbols(
   head: InternalSymbolFact | undefined,
 ): boolean {
   return base !== undefined && head !== undefined && base.symbol.textHash === head.symbol.textHash
+}
+
+type CrossFileMove = ReturnType<typeof crossFileMoves>[number]
+
+/** Pair local declarations and replace unmatched move endpoints with one move section. */
+function mergeCrossFileMoves(
+  local: readonly CodeReviewSection[],
+  moves: readonly CrossFileMove[],
+  sectionsID: string,
+  producerVersion: string,
+  onlyHeadPath?: string | null,
+): CodeReviewSection[] {
+  const movedBases = new Set(moves.map((move) => `${move.basePath}\0${move.base.symbol.id}`))
+  const movedHeads = new Set(moves.map((move) => `${move.headPath}\0${move.head.symbol.id}`))
+  const sections = local.filter((section) => {
+    if (section.kind !== "symbol") return true
+    if (section.change === "removed" && section.baseSymbol && section.basePath)
+      return !movedBases.has(`${section.basePath}\0${section.baseSymbol.id}`)
+    if (section.change === "new" && section.headSymbol && section.headPath)
+      return !movedHeads.has(`${section.headPath}\0${section.headSymbol.id}`)
+    return true
+  })
+  for (const move of moves) {
+    if (onlyHeadPath !== undefined && move.headPath !== onlyHeadPath) continue
+    sections.push(
+      sectionFor({
+        sectionsID,
+        producerVersion,
+        basePath: move.basePath,
+        headPath: move.headPath,
+        base: move.base,
+        head: move.head,
+        change: "moved",
+        additions: 0,
+        deletions: 0,
+      }),
+    )
+  }
+  return sections
 }
 
 type PairContext = {
@@ -413,32 +453,13 @@ export function deriveChangedSections(input: {
     includeUnmatched: crossFileCoverageComplete,
   })
   const moves = crossFileCoverageComplete ? crossFileMoves(input.crossFileCandidates ?? []) : []
-  const movedBases = new Set(moves.map((move) => `${move.basePath}\0${move.base.symbol.id}`))
-  const movedHeads = new Set(moves.map((move) => `${move.headPath}\0${move.head.symbol.id}`))
-  const symbols = localSymbols.filter((section) => {
-    if (section.kind !== "symbol") return true
-    if (section.change === "removed" && section.baseSymbol && section.basePath)
-      return !movedBases.has(`${section.basePath}\0${section.baseSymbol.id}`)
-    if (section.change === "new" && section.headSymbol && section.headPath)
-      return !movedHeads.has(`${section.headPath}\0${section.headSymbol.id}`)
-    return true
-  })
-  for (const move of moves) {
-    if (move.headPath !== input.head.path) continue
-    symbols.push(
-      sectionFor({
-        sectionsID: input.sectionsID,
-        producerVersion: input.producerVersion,
-        basePath: move.basePath,
-        headPath: move.headPath,
-        base: move.base,
-        head: move.head,
-        change: "moved",
-        additions: 0,
-        deletions: 0,
-      }),
-    )
-  }
+  const symbols = mergeCrossFileMoves(
+    localSymbols,
+    moves,
+    input.sectionsID,
+    input.producerVersion,
+    input.head.path,
+  )
   const outside = outsideSections({
     sectionsID: input.sectionsID,
     diff: input.diff,
@@ -448,6 +469,42 @@ export function deriveChangedSections(input: {
     headOutside: headOwned.outside,
   })
   return [...symbols, ...outside].sort((left, right) => {
+    const leftRange = left.headRange ?? left.baseRange
+    const rightRange = right.headRange ?? right.baseRange
+    return (
+      (leftRange?.startLine ?? 0) - (rightRange?.startLine ?? 0) || left.id.localeCompare(right.id)
+    )
+  })
+}
+
+/**
+ * Classify declarations from pinned source pairs without loading a textual diff.
+ * This is the semantic-only path used by the Rune impact view. It deliberately
+ * reports declaration facts and cross-file moves only. Line hunks and outside-
+ * symbol changes belong to the host diff viewer and are not inferred here.
+ */
+export function deriveSemanticSections(input: {
+  sectionsID: string
+  producerVersion: string
+  crossFileCandidates: readonly CrossFileCandidatePair[]
+  crossFileCoverageComplete: boolean
+}): CodeReviewSection[] {
+  const local = input.crossFileCandidates.flatMap((pair) =>
+    pairFacts({
+      sectionsID: input.sectionsID,
+      producerVersion: input.producerVersion,
+      base: { ...pair.base, text: null },
+      head: { ...pair.head, text: null },
+      baseMarks: new Map(),
+      headMarks: new Map(),
+      // A partial scan still reports parsed additions and removals. Only the
+      // cross-file move claim is withheld when coverage is incomplete.
+      includeUnmatched: true,
+    }),
+  )
+  const moves = input.crossFileCoverageComplete ? crossFileMoves(input.crossFileCandidates) : []
+  const sections = mergeCrossFileMoves(local, moves, input.sectionsID, input.producerVersion)
+  return sections.sort((left, right) => {
     const leftRange = left.headRange ?? left.baseRange
     const rightRange = right.headRange ?? right.baseRange
     return (

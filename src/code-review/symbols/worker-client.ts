@@ -1,7 +1,16 @@
 import { Worker } from "node:worker_threads"
 import { workerURL } from "../../worker-url.ts"
-import type { SymbolWorkerBatchRequest, SymbolWorkerRequest } from "./worker-protocol.ts"
-import { SymbolWorkerBatchResponseSchema, SymbolWorkerResponseSchema } from "./worker-protocol.ts"
+import type { CallerGraph } from "../caller-contract.ts"
+import type {
+  SymbolWorkerBatchRequest,
+  SymbolWorkerRequest,
+  CallerWorkerRequest,
+} from "./worker-protocol.ts"
+import {
+  CallerWorkerResponseSchema,
+  SymbolWorkerBatchResponseSchema,
+  SymbolWorkerResponseSchema,
+} from "./worker-protocol.ts"
 import type { SymbolWorkerResult } from "./worker/index.ts"
 import type { SymbolWorkerBatchResult } from "./worker-protocol.ts"
 
@@ -45,8 +54,21 @@ export function runSymbolWorkerBatch(
   })
 }
 
+/** Run caller analysis in the owned parser worker so web-tree-sitter never loads in the server. */
+export function runCallerWorker(
+  input: Omit<CallerWorkerRequest, "kind">,
+  signal: AbortSignal,
+  options: { workerFactory?: () => Worker } = {},
+): Promise<CallerGraph> {
+  const request: CallerWorkerRequest = { kind: "callers", ...input }
+  return runOwnedSymbolWorker(request, signal, options, (message) => {
+    const response = CallerWorkerResponseSchema.safeParse(message)
+    return response.success && response.data.ok ? response.data.graph : undefined
+  })
+}
+
 function runOwnedSymbolWorker<Result>(
-  request: SymbolWorkerRequest | SymbolWorkerBatchRequest,
+  request: SymbolWorkerRequest | SymbolWorkerBatchRequest | CallerWorkerRequest,
   signal: AbortSignal,
   options: { workerFactory?: () => Worker },
   decode: (message: unknown) => Result | undefined,

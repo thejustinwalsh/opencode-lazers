@@ -326,12 +326,12 @@ const c = stylex.create({
     display: "flex",
     flexDirection: "column",
     gap: { default: 6, [bp.wide]: u(0.35) },
-    paddingBlock: { default: 12, [bp.wide]: u(0.8) },
+    paddingBlock: { default: 12, [bp.wide]: u(0.55) },
     paddingInline: { default: 12, [bp.wide]: u(1.5) },
     borderInlineStart: { default: "2px solid #13095E", [bp.wide]: `${"0.14vw"} solid #13095E` },
     color: color.ink,
     textDecoration: "none",
-    minHeight: { default: 0, [bp.wide]: u(11.9) },
+    minHeight: { default: 0, [bp.wide]: u(9.65) },
     backgroundColor: { default: "transparent", ":hover": "rgba(163,165,249,0.28)" },
   },
   cellHead: {
@@ -343,7 +343,7 @@ const c = stylex.create({
   },
   mark: {
     imageRendering: "pixelated",
-    height: { default: 30, [bp.wide]: u(3.9) },
+    height: { default: 30, [bp.wide]: u(3.15) },
     width: "auto",
     maxWidth: { default: 56, [bp.wide]: u(6.2) },
     flex: "none",
@@ -356,7 +356,7 @@ const c = stylex.create({
     textTransform: "none",
   },
   cellText: {
-    fontSize: { default: 16, [bp.wide]: "max(16px, calc(var(--u) * 1.2))" },
+    fontSize: { default: 16, [bp.wide]: "max(14px, calc(var(--u) * 1.15))" },
     lineHeight: 1.35,
     fontWeight: 500,
   },
@@ -412,35 +412,49 @@ const parts = [
   {
     id: "architect",
     name: "Architect",
-    text: "Explores the repo, asks about tradeoffs, and turns your request into tasks with checks.",
+    text: "Clarifies requirements and plans tasks.",
     mark: sparkle,
     rule: c.ruleM,
   },
   {
     id: "scheduler",
     name: "Scheduler",
-    text: "Runs the dependency queue, dispatches workers in your chosen checkout mode, and gates acceptance on real checks.",
+    text: "Dispatches tasks as dependencies clear.",
     mark: flag,
     rule: c.ruleC,
   },
   {
     id: "radar",
     name: "Radar",
-    text: "Shows active sessions, assigned models, tool calls, and workers waiting for input.",
+    text: "Shows active workers and tool calls.",
     mark: corner,
     rule: c.ruleC,
   },
   {
     id: "trajectory",
     name: "Trajectory",
-    text: "Traces attempts, tool calls, check results, and measured token use over time.",
+    text: "Records attempts, checks, and token use.",
     mark: stripesMark,
     rule: c.ruleM,
+  },
+  {
+    id: "changes",
+    name: "Changes",
+    text: "Shows edited functions and their callers.",
+    mark: sparkle,
+    rule: c.ruleM,
+  },
+  {
+    id: "agents",
+    name: "Agents",
+    text: "Shows model roles and task costs.",
+    mark: flag,
+    rule: c.ruleC,
   },
 ] as const
 
 const LEDE =
-  "Stop babysitting one long chat thread. Tell Architect what you want to ship in OpenCode. LAZERS schedules workers, runs your checks, and tracks each change through local integration or GitHub review."
+  "LAZERS runs coding agents in OpenCode. It schedules tasks by dependency, runs project checks, and tracks pull requests on GitHub."
 
 export function Cover() {
   const kit = useBeamKit("cover", 3, 16)
@@ -484,7 +498,7 @@ export function Cover() {
           Lazers
         </span>
         <span {...stylex.props(c.wmLayer, c.wmFill)}>Lazers</span>
-        <span style={srOnly}>: an OpenCode plugin for tracked work</span>
+        <span style={srOnly}>: an OpenCode plugin for coding agents</span>
       </h1>
 
       <div {...stylex.props(c.slab)}>
@@ -502,11 +516,9 @@ export function Cover() {
         <p {...stylex.props(c.tagline)}>
           <Stripes sx={c.taglineStripes} />
           <span>
-            An OpenCode
+            OpenCode plugin
             <br />
-            plugin for
-            <br />
-            tracked work
+            for coding agents
           </span>
         </p>
       </div>
@@ -541,24 +553,24 @@ export function Cover() {
 
       <div {...stylex.props(c.head)}>
         <h2 {...stylex.props(t.display, c.headText)}>
-          <span {...stylex.props(c.headLine)}>Feature</span>
-          <span {...stylex.props(c.headLine)}>request in.</span>
-          <span {...stylex.props(c.headLine)}>Tracked</span>
-          <span {...stylex.props(c.headLine)}>work out.</span>
+          <span {...stylex.props(c.headLine)}>Parallel</span>
+          <span {...stylex.props(c.headLine)}>tasks in</span>
+          <span {...stylex.props(c.headLine)}>Git</span>
+          <span {...stylex.props(c.headLine)}>worktrees</span>
         </h2>
         <Stripes sx={c.headStripes} />
       </div>
 
       <div {...stylex.props(c.ledeWrap)}>
         <div ref={box} {...stylex.props(c.ledeBox)}>
-          <p ref={source} {...stylex.props(c.lede)}>
+          <p data-cover-lede="" ref={source} {...stylex.props(c.lede)}>
             {LEDE}
           </p>
           <div ref={lines} aria-hidden="true" {...stylex.props(c.ledeLines)} />
         </div>
       </div>
 
-      <nav aria-label="The four parts" {...stylex.props(c.contents)}>
+      <nav aria-label="LAZERS features" {...stylex.props(c.contents)}>
         {parts.map((p) => (
           <a key={p.id} href={`#${p.id}`} {...stylex.props(c.cell)}>
             <span {...stylex.props(c.cellHead)}>

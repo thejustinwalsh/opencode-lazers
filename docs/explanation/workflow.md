@@ -22,7 +22,24 @@ A new task can build on the reviewed top of an existing stack, including a task 
 
 ## Architect plans the work
 
-Architect checks the request or supplied plan against repository context, resolves material questions, and defines task acceptance before dispatch. It offers brainstorming when direction remains open and preserves decisions you already made. One task can cover a coherent change. A plan can split independent work and record dependencies.
+Architect reads the relevant source, tests, and earlier decisions. It uses that evidence to answer technical questions and chooses routine implementation details. When a choice about intent, behavior, scope, or acceptance remains open, Architect asks you through OpenCode’s `question` tool. It also asks for access it cannot obtain itself.
+
+For example, the Dashboard has a shared project selector. Switching between Tasks and Agents changes only one pane. Architect can establish both facts from the code. Whether the tabs belong in the global toolbar or directly above that pane is a design choice. Once you choose a layout, Architect can specify the check that switching tabs preserves Radar and the selected project.
+
+A clear request can go directly to a task. If the direction is open, Architect can offer a [brainstorm](../../src/guidance/planning-brainstorm.md), explain the options, and recommend one. For larger changes, Architect breaks the work into tasks with acceptance criteria and records dependencies between them.
+
+### Questions during plan review
+
+Reviewers can raise questions about a draft. Architect uses [`lz-plan-resolve`](../../src/guidance/planning-resolve.md) to record how it resolved each one.
+
+| Source of the answer           | What Architect records                                       |
+| ------------------------------ | ------------------------------------------------------------ |
+| Code or existing requirements  | The answer and its technical basis                           |
+| An earlier reply from you      | The answer and a quotation from the original message         |
+| A duplicate question           | A reference to the question it merged into                   |
+| An unresolved product decision | The question for you, followed by your answer when available |
+
+The resolver checks quotations against the cited messages. It groups questions referred to you in one batch, ordered by design, scope, then detail. For example, in the integration review plan, Architect reused an earlier decision about which Auditor assignment to use. One open policy question was which checks to rerun after an Auditor repair. The chosen policy covered affected task checks and combined integration checks.
 
 Architect reviews returned work and chooses repair, retry, or replanning when new evidence needs judgment. Routine lifecycle transitions do not call a model.
 

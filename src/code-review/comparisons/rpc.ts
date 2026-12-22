@@ -18,6 +18,7 @@ import {
   CodeReviewStructuralInputSchema,
   CodeReviewSourceWindowInputSchema,
   CodeReviewSectionsInputSchema,
+  CodeReviewSemanticInputSchema,
   CodeReviewSymbolsInputSchema,
   type CodeReviewSourceShapeInput,
 } from "../contract.ts"
@@ -236,6 +237,21 @@ export function registerCodeReview(
               signal,
             )
             return symbolProducer.sections(request, signal)
+          },
+          catch: (error) => error,
+        }).pipe(Effect.orDie),
+      semantic: (input) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const request = CodeReviewSemanticInputSchema.parse(input)
+            await authorizeCodeReview(
+              ctx,
+              request.sessionID,
+              projectID,
+              repository.projectDirectory,
+              signal,
+            )
+            return symbolProducer.semantic(request, signal)
           },
           catch: (error) => error,
         }).pipe(Effect.orDie),

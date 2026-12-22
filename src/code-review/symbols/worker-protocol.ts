@@ -1,3 +1,4 @@
+import { CallerGraphSchema, CallerSymbolSchema, CallerFileSchema } from "../caller-contract.ts"
 import { z } from "zod"
 import { CodeReviewSymbolSchema } from "./contract.ts"
 
@@ -75,3 +76,21 @@ export type SymbolWorkerBatchResult = {
   state: "parsed" | "syntax-error"
   facts: InternalSymbolFact[]
 }
+
+export const CallerWorkerRequestSchema = z.strictObject({
+  kind: z.literal("callers"),
+  targets: z.array(CallerSymbolSchema).max(100),
+  files: z.array(CallerFileSchema).max(64),
+  headSymbols: z.array(CallerSymbolSchema).max(20_000).optional(),
+  gaps: z.array(z.string().min(1).max(4096)).max(1_000).optional(),
+  limit: z.number().int().min(1).max(1_000).optional(),
+})
+export type CallerWorkerRequest = z.infer<typeof CallerWorkerRequestSchema>
+export const CallerWorkerResponseSchema = z.discriminatedUnion("ok", [
+  z.strictObject({
+    ok: z.literal(true),
+    kind: z.literal("callers"),
+    graph: CallerGraphSchema,
+  }),
+  z.strictObject({ ok: z.literal(false), kind: z.literal("callers") }),
+])

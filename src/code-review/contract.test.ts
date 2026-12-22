@@ -172,6 +172,7 @@ test("shared review consumer RPC contracts publish the agreed operation names", 
     "reviewed",
     "symbols",
     "sections",
+    "semantic",
   ])
   expect(CodeReviewDiscussions.id).toBe("lazers.codeReviewDiscussions")
   expect(Object.keys(CodeReviewDiscussions.methods)).toEqual([

@@ -44,7 +44,7 @@ try {
     async function measure(label) {
       await page.waitForFunction(() => {
         const source = [...document.querySelectorAll("#top p")].find((p) =>
-          p.textContent.startsWith("Stop babysitting"),
+          p.hasAttribute("data-cover-lede"),
         )
         const spans = source?.nextElementSibling?.children
         if (!spans || spans.length < 2) return false
@@ -57,16 +57,18 @@ try {
       await page.evaluate(() => document.fonts.ready)
       const result = await page.evaluate(() => {
         const source = [...document.querySelectorAll("#top p")].find((p) =>
-          p.textContent.startsWith("Stop babysitting"),
+          p.hasAttribute("data-cover-lede"),
         )
         const rect = (element) => {
           const { left, right, top, bottom } = element.getBoundingClientRect()
           return { left, right, top, bottom }
         }
-        const copy = [...document.querySelectorAll('[aria-label="The four parts"] a')].map((a) => ({
-          name: a.getAttribute("href"),
-          ...rect(a.children[1]),
-        }))
+        const copy = [...document.querySelectorAll('[aria-label="LAZERS features"] a')].map(
+          (a) => ({
+            name: a.getAttribute("href"),
+            ...rect(a.children[1]),
+          }),
+        )
         const spans = [...source.nextElementSibling.children].map((span) => ({
           text: span.textContent,
           offset: parseFloat(span.style.top),
@@ -90,11 +92,23 @@ try {
           spans,
           copy,
           overlaps,
+          installTop: rect(
+            document.querySelector('#top a[href="#install"] svg').parentElement.parentElement,
+          ).top,
           viewport: innerWidth,
           scrollWidth: document.documentElement.scrollWidth,
         }
       })
       observations.push({ reducedMotion, label, ...result })
+      assert.ok(
+        result.copy.some((item) => item.name === "#changes"),
+        "missing Changes link",
+      )
+      if (result.viewport >= 900)
+        assert.ok(
+          result.copy.every((item) => item.bottom < result.installTop),
+          label + " overlaps Install",
+        )
       assert.deepEqual(result.overlaps, [], `${reducedMotion}/${label}: adjacent copy overlaps`)
       assert.ok(
         result.scrollWidth <= result.viewport,
@@ -116,6 +130,8 @@ try {
       fresh.spans.map(({ text, offset }) => [text, offset]),
       `${reducedMotion}: no-reload layout must match fresh layout`,
     )
+    await page.setViewportSize({ width: 900, height: 600 })
+    await measure("compact-900")
     await page.setViewportSize({ width: 390, height: 844 })
     await measure("resized-390")
     await page.reload()

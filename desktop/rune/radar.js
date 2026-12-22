@@ -1704,7 +1704,8 @@ function createRadar(ctx, options = {}) {
   ctx.AddPanel({
     id: "radar",
     title: "Radar",
-    description: "Live project activity and task health.",
+    description: "",
+    order: 1002,
     icon: "eye",
     width: 520,
     mobile: { title: "Radar", kind: "drawer", order: 20, icon: "eye" },
