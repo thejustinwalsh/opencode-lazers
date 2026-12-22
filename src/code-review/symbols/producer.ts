@@ -223,11 +223,14 @@ export class CodeReviewSymbolProducer {
     if (!comparison.sides.includes(side)) throw Error("Selected side is unavailable")
     const before = side === "unstaged" ? "staged" : side === "staged" ? "head" : "base"
     const paths = this.resolver.store
-      .files(input.comparisonID, side, true, 65)
+      .files(input.comparisonID, side, true, 64)
       .map((row) => row.path)
     const files: CallerFile[] = []
     const sources = new Map<string, { base: string; head: string }>()
-    const gaps: string[] = paths.slice(64)
+    const changedFiles =
+      paths.length > 64
+        ? this.resolver.store.changedFileCount(input.comparisonID, side)
+        : paths.length
     let remainingBytes = 16_000_000
     const indexIDs = new Set<string>()
     const candidates: CrossFileBuild["candidates"] = []
@@ -238,7 +241,6 @@ export class CodeReviewSymbolProducer {
       const baseFile = this.resolver.store.file(input.comparisonID, before, path)
       const headFile = this.resolver.store.file(input.comparisonID, side, path)
       if ((!baseFile && side !== "untracked") || !headFile || !grammarForPath(path)) {
-        gaps.push(path)
         continue
       }
       let baseText: string | undefined
@@ -272,12 +274,10 @@ export class CodeReviewSymbolProducer {
         read(side, headFile),
       ])
       if (base.state !== "parsed" || head.state !== "parsed") {
-        gaps.push(path)
         continue
       }
       symbolCount += base.facts.length + head.facts.length
       if (symbolCount > 20_000) {
-        gaps.push(path)
         break
       }
       if (input.highlightSignatures && baseText && headText)
@@ -291,7 +291,8 @@ export class CodeReviewSymbolProducer {
         head: { path: headFile.kind === "absent" ? null : path, facts: head.facts },
       })
     }
-    const complete = gaps.length === 0
+    const omitted = changedFiles - candidates.length
+    const complete = omitted === 0
     const sourceID = fingerprint({
       comparison: comparison.identity,
       side,
@@ -325,6 +326,8 @@ export class CodeReviewSymbolProducer {
           qualifiedName: symbol.qualifiedName,
           path: head.path!,
           startLine: symbol.range.startLine,
+          startCol: symbol.range.startCol,
+          endCol: symbol.range.endCol,
           endLine: symbol.range.endLine,
           changed: changed.has(symbol.id),
         })),
@@ -357,11 +360,20 @@ export class CodeReviewSymbolProducer {
     }
     if (targets.length) {
       try {
-        graph = await runCallerWorker({ files, headSymbols, targets, gaps }, signal)
+        graph = await runCallerWorker({ files, headSymbols, targets }, signal)
       } catch {
         signal.throwIfAborted()
         graph.reason = "Caller analysis unavailable."
       }
+    }
+    if (omitted) {
+      if (graph.coverage === "complete") graph.coverage = "partial"
+      graph.reason = [
+        `Declaration analysis skipped ${omitted} file${omitted === 1 ? "" : "s"}.`,
+        graph.reason,
+      ]
+        .filter(Boolean)
+        .join(" ")
     }
     if (input.highlightSignatures) await highlightSignatures(page, sources, signal)
     return CodeReviewSemanticPageSchema.parse({
@@ -371,6 +383,8 @@ export class CodeReviewSymbolProducer {
       producerVersion: SYMBOL_PRODUCER_VERSION,
       state,
       sections: page,
+      analyzedFiles: candidates.length,
+      changedFiles,
       graph,
       nextCursor:
         offset + page.length < sections.length

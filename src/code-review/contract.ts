@@ -406,6 +406,8 @@ export type CodeReviewSemanticInput = z.infer<typeof CodeReviewSemanticInputSche
 
 /** Named alias for the semantic impact panel; the page contract is shared with symbol sections. */
 export const CodeReviewSemanticPageSchema = CodeReviewSectionPageSchema.extend({
+  analyzedFiles: z.number().int().nonnegative(),
+  changedFiles: z.number().int().nonnegative(),
   graph: CallerGraphSchema,
 })
 export type CodeReviewSemanticPage = z.infer<typeof CodeReviewSemanticPageSchema>

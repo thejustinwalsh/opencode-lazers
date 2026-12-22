@@ -228,6 +228,17 @@ export class CodeReviewStore {
     }
   }
 
+  changedFileCount(comparisonID: string, side: CodeReviewSide) {
+    return this.repository.read(
+      (db) =>
+        db
+          .query<{ total: number }, [string, string, string]>(
+            "SELECT COUNT(*) AS total FROM code_review_files WHERE project_directory=? AND comparison_id=? AND side=? AND changed=1",
+          )
+          .get(this.repository.projectDirectory, comparisonID, side)!.total,
+    )
+  }
+
   files(
     comparisonID: string,
     side: CodeReviewSide,

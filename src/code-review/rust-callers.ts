@@ -29,6 +29,32 @@ function bindUse(node: Node, prefix: string[], imports: Map<string, string[]>) {
 
 function shadowed(call: Node, name: string) {
   for (let scope = call.parent; scope; scope = scope.parent) {
+    if (scope.type === "for_expression" || scope.type === "match_arm") {
+      const pattern = scope.childForFieldName("pattern")
+      if (
+        pattern &&
+        (scope.type === "match_arm" ||
+          call.startIndex >= (scope.childForFieldName("body")?.startIndex ?? Infinity)) &&
+        pattern.descendantsOfType("identifier").some((n) => n.text === name)
+      )
+        return true
+    }
+    if (scope.type === "if_expression" || scope.type === "while_expression") {
+      const condition = scope.childForFieldName("condition")
+      const alternative = scope.childForFieldName("alternative")
+      if (condition && (!alternative || call.startIndex < alternative.startIndex)) {
+        for (const binding of condition.descendantsOfType("let_condition")) {
+          if (
+            call.startIndex >= binding.endIndex &&
+            binding
+              .childForFieldName("pattern")
+              ?.descendantsOfType("identifier")
+              .some((n) => n.text === name)
+          )
+            return true
+        }
+      }
+    }
     if (scope.type === "block") {
       for (const item of scope.namedChildren) {
         if (item.type === "use_declaration") {
@@ -80,7 +106,7 @@ export function rustCalls(root: Node, path: string, targets: readonly CallerSymb
     const first = parts[0]!
     const binding = imports.get(first)
     if (binding) parts.splice(0, 1, ...binding)
-    const prefix = [...current.parts]
+    const prefix = binding && !["self", "super"].includes(parts[0]!) ? [] : [...current.parts]
     if (parts[0] === "crate") {
       prefix.length = 0
       parts.shift()

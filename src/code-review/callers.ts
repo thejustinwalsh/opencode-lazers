@@ -152,28 +152,29 @@ function parameterNames(node: Node): string[] {
 }
 
 function shadowed(node: Node, name: string): boolean {
-  let current = node.parent
-  while (current) {
+  for (let scope = node.parent; scope; scope = scope.parent) {
     if (
-      ["function_declaration", "function", "arrow_function", "method_definition"].includes(
-        current.type,
-      )
-    ) {
-      if (parameterNames(current).includes(name)) return true
-      const body = current.namedChildren.find((child) => child.type === "statement_block")
-      if (body && body.namedChildren.some((declaration) => declarationBindsName(declaration, name)))
-        return true
-    }
-    if (
-      current.type === "statement_block" &&
-      current.parent?.type !== "function_declaration" &&
-      current.parent?.type !== "function" &&
-      current.parent?.type !== "arrow_function" &&
-      current.parent?.type !== "method_definition" &&
-      current.namedChildren.some((declaration) => declarationBindsName(declaration, name))
+      scope.type === "statement_block" &&
+      scope.namedChildren.some((d) => declarationBindsName(d, name))
     )
       return true
-    current = current.parent
+    if (scope.type === "for_statement") {
+      const init = scope.childForFieldName("initializer")
+      if (init && declarationBindsName(init, name)) return true
+    }
+    if (scope.type === "for_in_statement" && scope.childForFieldName("kind")) {
+      const left = scope.childForFieldName("left")
+      if (left && patternNames(left).includes(name)) return true
+    }
+    if (
+      (scope.type === "catch_clause" ||
+        scope.childForFieldName("parameters") ||
+        scope.type === "arrow_function") &&
+      parameterNames(scope).includes(name)
+    )
+      return true
+    if (scope.type === "function_expression" && scope.childForFieldName("name")?.text === name)
+      return true
   }
   return false
 }
@@ -198,8 +199,16 @@ function usesFromTree(root: Node): AstUse[] {
   return out
 }
 
-function callerNameAt(line: number, symbols: readonly CallerSymbol[]): CallerSymbol | undefined {
-  return symbols.find((s) => line >= s.startLine && line <= s.endLine)
+function callerNameAt(
+  { line, node }: AstUse,
+  symbols: readonly CallerSymbol[],
+): CallerSymbol | undefined {
+  const col = node.startPosition.column
+  return symbols.find(
+    (s) =>
+      (line > s.startLine || (line === s.startLine && col >= (s.startCol ?? 0))) &&
+      (line < s.endLine || (line === s.endLine && col < (s.endCol ?? Infinity))),
+  )
 }
 
 /**
@@ -287,7 +296,7 @@ export async function buildCallerGraph(input: CallerGraphInput): Promise<CallerG
           const line = use.line
           if (!rust && (line === declarationStart || shadowed(use.node, alias))) continue
           const kind = use.kind
-          const caller = callerNameAt(line, symbolsByPath.get(path) ?? [])
+          const caller = callerNameAt(use, symbolsByPath.get(path) ?? [])
           // Without a symbol index, keep an honest file-level edge instead of
           // inventing one caller per reference line.
           const key = `${caller?.id ?? path}:${kind}`
@@ -302,7 +311,7 @@ export async function buildCallerGraph(input: CallerGraphInput): Promise<CallerG
       }
       if (!counts.size) continue
       for (const value of counts.values()) {
-        const id = `${target.id}:${path}:${value.line}:${value.kind}`
+        const id = `${target.id}:${path}:${value.caller?.id ?? value.line}:${value.kind}`
         relations.push({
           id,
           targetID: target.id,

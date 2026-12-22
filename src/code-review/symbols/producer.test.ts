@@ -240,3 +240,35 @@ test("typed access-token defaults stay redacted in persisted and public symbol f
   expect(JSON.stringify(storedRows)).not.toContain(canaries[0]!)
   expect(JSON.stringify(storedRows)).not.toContain(canaries[1]!)
 })
+
+test("semantic coverage counts all changed files beyond the scan window", async () => {
+  const fixture = makeCodeReviewFixture({ roots, repositories })
+  for (let i = 0; i < 72; i++)
+    writeFileSync(join(fixture.projectDirectory, `src/file${i}.ts`), "export function hello() {}")
+  git(fixture.projectDirectory, "add", "src")
+  git(fixture.projectDirectory, "commit", "-m", "large task")
+  const artifact = git(fixture.projectDirectory, "rev-parse", "HEAD")
+  fixture.repository.atomic((db) => {
+    db.query("UPDATE runner_attempts SET artifact=? WHERE id=?").run(
+      artifact,
+      fixture.secondAttemptID,
+    )
+  })
+  const signal = new AbortController().signal
+  const comparison = await fixture.resolver.resolve(
+    { taskID: fixture.taskID, mode: "attempt", attemptID: fixture.secondAttemptID } as never,
+    signal,
+  )
+  const page = await new CodeReviewSymbolProducer(fixture.resolver).semantic(
+    { comparisonID: comparison.identity.comparisonID },
+    signal,
+  )
+  expect(comparison.changedCount).toBeGreaterThan(70)
+  expect(page).toMatchObject({
+    state: "fallback",
+    analyzedFiles: 64,
+    changedFiles: comparison.changedCount,
+  })
+  expect(page.graph.coverage).toBe("partial")
+  expect(page.graph.reason).toContain(`skipped ${comparison.changedCount - 64} files`)
+})

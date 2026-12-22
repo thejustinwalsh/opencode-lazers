@@ -30,6 +30,8 @@ The runtime schedules **Queued** work: it checks plan eligibility, dependencies,
 
 Open **Changes** on a task to compare its recorded revisions. The panel groups changed declarations by signature, body, addition, removal, move, rename, and formatting. Expand a declaration to see its references. Select a path to open the matching session diff or jump to the line in the current workspace. Difftastic highlights changed signature tokens when structural analysis is available. The file list contains links to the current checkout. For a live assignment, choose committed, staged, unstaged, or untracked work.
 
+Tree-sitter analyzes up to the first 64 changed paths in alphabetical order per comparison side. When files are skipped, the heading shows the number analyzed and the total. The file list still pages through all changed paths.
+
 **Direct callers** traces local calls and named relative imports in changed JavaScript and TypeScript files. In Rust it follows direct calls, explicit module paths, associated functions, and named imports in conventional crate layouts. It skips dynamic dispatch and unchanged files. **Open session diff** opens OpenCode’s own view of the current session, which can differ from the pinned task revisions. **Run checks** requests analysis findings separately.
 
 ## Integration and GitHub delivery

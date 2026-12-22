@@ -7,6 +7,8 @@ export const CallerSymbolSchema = z.strictObject({
   qualifiedName: z.string().min(1),
   path: z.string().min(1),
   startLine: z.number().int().positive(),
+  startCol: z.number().int().nonnegative().optional(),
+  endCol: z.number().int().nonnegative().optional(),
   endLine: z.number().int().positive(),
   /** Set by the caller when this declaration also appears in the changed head source. */
   changed: z.boolean().optional(),

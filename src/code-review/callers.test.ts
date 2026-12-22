@@ -325,3 +325,72 @@ test("Rust resolves grouped imports, crate paths and associated calls without gu
     ["src/parse.rs", "Parser::new", 1],
   ])
 })
+
+test("loop and catch bindings and function type parameters hide imported names", async () => {
+  const result = await buildCallerGraph({
+    targets: [symbol()],
+    files: [
+      { path: "src/task.ts", text: "export function parseTask() {}" },
+      {
+        path: "src/use.ts",
+        text: `import {parseTask} from './task'
+      for(const parseTask of parsers) parseTask()
+      for(let parseTask=fn; active;) parseTask()
+      try {} catch(parseTask) { parseTask() }
+      type Callback = (parseTask: string) => typeof parseTask
+      parseTask()`,
+      },
+    ],
+  })
+  expect(result.relations.map((e) => [e.kind, e.references, e.callerStartLine])).toEqual([
+    ["call", 1, 6],
+  ])
+})
+
+test("nested Rust use paths distinguish root and self and ignore local patterns", async () => {
+  const root = symbol({ path: "src/parse.rs", name: "parse", qualifiedName: "parse" })
+  const inner = { ...root, path: "src/feature/parse.rs", id: "inner" }
+  const result = await buildCallerGraph({
+    targets: [root, inner],
+    files: [
+      { path: root.path, text: "pub fn parse() {}" },
+      { path: inner.path, text: "pub fn parse() {}" },
+      {
+        path: "src/feature/mod.rs",
+        text: `use parse::parse;
+    use self::parse::parse as sibling;
+    fn run() {
+      for parse in parse() { parse(); }
+      if let Some(parse) = value { parse(); }
+      while let Some(parse) = next() { parse(); }
+      match value { Some(parse) => parse(), None => () }
+      parse();
+      sibling();
+    }`,
+      },
+    ],
+  })
+  expect(result.relations.map((e) => [e.targetID, e.references, e.callerStartLine])).toEqual([
+    ["target", 2, 4],
+    ["inner", 1, 9],
+  ])
+})
+
+test("two callers on one line retain distinct edges", async () => {
+  const text = "function a(){parseTask()} function b(){parseTask()}"
+  const path = "src/use.ts"
+  const result = await buildCallerGraph({
+    targets: [symbol()],
+    files: [
+      { path: "src/task.ts", text: "export function parseTask() {}" },
+      { path, text: "import {parseTask} from './task'\n" + text },
+    ],
+    headSymbols: ["a", "b"].map((name, i) => ({
+      ...symbol({ path, id: name, name, qualifiedName: name, startLine: 2, endLine: 2 }),
+      startCol: i * 26,
+      endCol: i * 26 + 25,
+    })),
+  })
+  expect(result.relations.map((e) => e.callerName)).toEqual(["a", "b"])
+  expect(new Set(result.relations.map((e) => e.id)).size).toBe(2)
+})

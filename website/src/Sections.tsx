@@ -733,9 +733,9 @@ export function Parts() {
               <p {...stylex.props(pt.deck)}>Signature changes and direct callers</p>
               <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
               <p {...stylex.props(s.body)}>
-                Changes compares the task’s base and head commits. Tree-sitter parses changed files.
-                LAZERS classifies declaration changes and resolves direct calls in TypeScript and
-                Rust.
+                Changes compares the task’s base and head commits. Tree-sitter parses up to 64
+                changed files. LAZERS classifies declaration changes and resolves direct calls in
+                JavaScript, TypeScript and Rust.
               </p>
               <p {...stylex.props(s.body)}>
                 Difftastic identifies edits within function signatures. Red highlights removed

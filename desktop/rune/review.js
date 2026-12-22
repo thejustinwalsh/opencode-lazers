@@ -548,7 +548,7 @@ function registerReview(ctx) {
     const edges = relations.filter((e) => targets.has(e.targetID) && e.kind === "call")
     const branches = new Map()
     for (const e of edges) {
-      const key = e.callerPath + ":" + e.callerStartLine
+      const key = e.callerPath + ":" + e.callerStartLine + ":" + e.callerName
       if (!branches.has(key)) branches.set(key, [])
       branches.get(key).push(e)
     }
@@ -567,9 +567,11 @@ function registerReview(ctx) {
         head("Direct callers"),
         gap(),
         hint(
-          impact?.graph.filesScanned === 1
-            ? "1 changed file scanned"
-            : (impact?.graph.filesScanned || 0) + " changed files scanned",
+          impact?.graph.coverage === "partial"
+            ? impact.graph.filesScanned + "/" + impact.changedFiles + " scanned · limited"
+            : impact?.graph.filesScanned === 1
+              ? "1 changed file scanned"
+              : (impact?.graph.filesScanned || 0) + " changed files scanned",
         ),
       ]),
       ...trees.slice(0, expanded.has("graph") ? trees.length : 3).map((list) => {
@@ -651,14 +653,17 @@ function registerReview(ctx) {
           { size: 16, weight: "medium", color: strong, wrap: true },
         ),
         code(
-          slice !== "head"
+          (slice !== "head"
             ? slice + " · " + files.length + " files loaded"
             : (baseRevision || "").slice(0, 9) +
-                "  →  " +
-                (headRevision || "").slice(0, 9) +
-                "   ·   " +
-                comparison.changedCount +
-                (comparison.changedCount === 1 ? " file" : " files"),
+              "  →  " +
+              (headRevision || "").slice(0, 9) +
+              "   ·   " +
+              comparison.changedCount +
+              (comparison.changedCount === 1 ? " file" : " files")) +
+            (impact?.state === "fallback"
+              ? " · " + impact.analyzedFiles + "/" + impact.changedFiles + " analyzed"
+              : ""),
           "text-base",
         ),
       ]),
