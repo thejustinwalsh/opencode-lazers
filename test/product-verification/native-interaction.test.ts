@@ -34,9 +34,9 @@ const binding: NativeBinding = {
   candidate: {
     workspace: candidatePath,
     revision: "a".repeat(40),
-    dirtyPaths: ["src/gui.tsx"],
+    dirtyPaths: ["desktop/rune/init.js"],
     pluginEntry: `${candidatePath}/src/index.ts`,
-    guiEntry: `${candidatePath}/dist/gui-experimental.cjs`,
+    guiEntry: `${candidatePath}/desktop/rune/plugin.toml`,
     guiEntryBytes: 1234,
     guiEntryModifiedAt: "2026-11-01T12:00:00.000Z",
     architectDescription: "Defines scoped tasks and acceptance evidence",

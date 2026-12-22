@@ -201,7 +201,7 @@ fresh output directory and run the Rune release packer described in
 [release preparation](release.md):
 
 ```sh
-bun run package:release v0.4.3 .cache/rune-test-unique-run-id --rune
+bun run package:release v0.4.3 .cache/rune-test-unique-run-id
 ```
 
 Use a new directory for every run. The output includes

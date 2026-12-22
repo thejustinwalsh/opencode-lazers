@@ -6,7 +6,6 @@
  *   refresh/reconnect → keep the last content, dim it, one banner with Retry
  *   failed            → one sentence in user terms + Retry; transport detail behind Details
  *
- * This file is the pure decision; `panel-status.tsx` renders it.
  */
 
 export const SLOW_AFTER_MS = 10_000

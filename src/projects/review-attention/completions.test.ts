@@ -22,7 +22,7 @@ import {
   notifyReviewAttention,
   reviewAttentionNotice,
   type ReviewAttentionAction as CompletionAction,
-} from "../review-attention.tsx"
+} from "./notification.fixture.ts"
 import type { ReviewAttentionCandidate } from "./candidates.ts"
 import { queryReviewAttention, type CompletionCursorRow } from "./completions.ts"
 import { createReviewAttentionPoller, type ReviewAttentionTimerDriver } from "./poller.ts"
@@ -426,19 +426,18 @@ test("two polling sessions notify the closed task owner and share one committed 
       notify: () =>
         notifyReviewAttention(
           {
-            toast: {
-              show(value) {
+            Toast: {
+              Show(value) {
                 toasts.push(value)
                 return { dismiss() {} }
               },
             },
-            attention: {
-              async notify(value) {
-                expect(value.session).toEqual({ server: "sidecar", id: owner })
+            Notifications: {
+              Notify(value) {
+                expect(value.sessionId).toBe(owner)
                 const id = value.id!
                 if (!notifications.has(id)) notifications.set(id, value)
                 if (++contenders === 2) entered.resolve()
-                await release.promise
                 return { notification: false, sound: false }
               },
             },
@@ -447,7 +446,10 @@ test("two polling sessions notify the closed task owner and share one committed 
           { server: "sidecar", sessionID },
           {
             resolveSession: () => operations.completionAttentionSession(input),
-            acknowledge: () => operations.acknowledgeCompletionAttention(input),
+            acknowledge: async () => {
+              await release.promise
+              return operations.acknowledgeCompletionAttention(input)
+            },
             claimToast: () => operations.claimCompletionToast(input),
           },
         ),
@@ -478,10 +480,10 @@ test("two polling sessions notify the closed task owner and share one committed 
       {
         id: `lazers-review-attention:${completionInput(f, "poller-a").id}`,
         title: "PR #8 merged automatically",
-        message:
-          "GitHub confirmed the automatic merge of PR #8. Open the task to inspect the completed merge.",
+        body: "GitHub confirmed the automatic merge of PR #8. Open the task to inspect the completed merge.",
         variant: "default",
-        session: { server: "sidecar", id: owner },
+        server: "sidecar",
+        sessionId: owner,
       },
     ])
   } finally {
@@ -777,17 +779,17 @@ test("an archived owner cannot stall later pages; only pending attention recover
     const input = { ...action, sessionID: "poller-a" }
     return notifyReviewAttention(
       {
-        toast: {
-          show() {
+        Toast: {
+          Show() {
             toasts.push(action.id)
             return { dismiss() {} }
           },
         },
-        attention: {
-          async notify(value) {
+        Notifications: {
+          Notify(value) {
             attempts.push(action.id)
             if (action.kind === "autoMergeCompleted")
-              expect(value.session?.id).toBe(action.id === firstID ? owner : liveOwner)
+              expect(value.sessionId).toBe(action.id === firstID ? owner : liveOwner)
             if (action.id === "completion-2" && fail) {
               fail = false
               throw new Error("attention did not settle")

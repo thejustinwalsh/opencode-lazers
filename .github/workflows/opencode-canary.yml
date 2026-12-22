@@ -20,10 +20,8 @@ name: OpenCode canary
 # GITHUB_TOKEN tag push creates no workflow run — the release run is created
 # by the explicit workflow_dispatch instead (GitHub's documented exception).
 #
-# Out of scope: a full OpenCode Desktop render test. The GUI coverage
-# here is the plugin-side contract only — the @opencode/plugin/gui vite build,
-# the bundle load smoke (scripts/verify-gui-bundle.ts) and the type-check of
-# src/gui.tsx — not the Desktop renderer itself.
+# The GUI check verifies Rune modules against the pinned native declarations.
+# Live Desktop rendering is verified separately.
 
 on:
   schedule:

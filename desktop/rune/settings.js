@@ -11,7 +11,7 @@ const row = Object.freeze({ w: "full", minW: 0, gap: 8, align: "center", wrap: t
  * The owner settings surface for the native plugin. This intentionally composes the existing
  * Projects, Models and Retention RPCs instead of adding a second settings store. The native
  * Agents panel owns model assignment editing; this page gives the owner the project/runtime
- * controls that used to be spread over several Solid settings pages.
+ * controls.
  *
  * @param {WindowContext} ctx
  */

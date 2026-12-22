@@ -155,15 +155,10 @@ export async function rune(initial?: string, at?: string, settled = false) {
   const host = boot()
   function fail(error: unknown) {
     console.warn("Rune playground unavailable", error)
-    if (!initial) parent.postMessage({ demo: true, type: "fallback" }, location.origin)
-    else {
-      const params = new URLSearchParams(location.hash.slice(1))
-      params.set("solid", "1")
-      const fallback = new URL(location.href)
-      fallback.searchParams.set("solid", "1")
-      fallback.hash = params.toString()
-      location.replace(fallback.href)
-    }
+    clearTimeout(watchdog)
+    pause()
+    if (parent !== window) parent.postMessage({ demo: true, type: "fallback" }, location.origin)
+    else document.body.textContent = "Live demo unavailable."
   }
   async function select(id: string, chapter?: string) {
     if (!/^[a-z0-9-]+$/.test(id)) return

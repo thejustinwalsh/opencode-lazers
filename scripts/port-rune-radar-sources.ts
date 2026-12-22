@@ -46,23 +46,14 @@ const details = {
   [RADAR_SOURCES.attempt]: radarAttemptDetail,
 }
 
-/** One numeric constant of a canonical module; the native adapter reads the same windows. */
-async function constant(file: string, name: string) {
-  const source = await Bun.file(new URL(`../src/radar/${file}`, import.meta.url)).text()
-  const found = new RegExp(`^const ${name} = ([0-9_]+)(?: \\* ([0-9_]+))?$`, "m").exec(source)
-  if (!found) throw new Error(`${file} no longer declares ${name} as a number`)
-  const number = (text: string) => Number(text.replaceAll("_", ""))
-  return number(found[1]!) * (found[2] ? number(found[2]) : 1)
-}
-
 const windows = {
-  sessions: await constant("monitor-streams.ts", "SESSIONS_WINDOW"),
-  calls: await constant("monitor-streams.ts", "CALLS_WINDOW"),
-  steps: await constant("monitor-streams.ts", "STEPS_WINDOW"),
-  lane: await constant("radar-streams.ts", "LANE_INITIAL_CALLS"),
-  groupRows: await constant("radar-streams.ts", "GROUP_VIEW_ROWS"),
-  historyRows: await constant("history-list.tsx", "VIEW_ROWS"),
-  historySlop: await constant("history-list.tsx", "SLOP_ROWS"),
+  sessions: 40,
+  calls: 18,
+  steps: 18,
+  lane: 256,
+  groupRows: 25,
+  historyRows: 8,
+  historySlop: 12,
 }
 
 await writeRuneGeneratedFile(

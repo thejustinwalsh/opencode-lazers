@@ -9,17 +9,12 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
     "noUncheckedIndexedAccess": true,
-    "jsx": "preserve",
-    "jsxImportSource": "solid-js",
     "types": ["bun"]
   },
   "include": [
     "src/**/*.ts",
-    "src/**/*.tsx",
     "scripts/**/*.ts",
     "website/demo/**/*.ts",
-    "website/demo/**/*.tsx",
-    "vite.config.ts",
     "test/**/*.ts",
     ".opencode/plugins/**/*.ts"
   ]

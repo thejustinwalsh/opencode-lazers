@@ -1,4 +1,5 @@
-import { Store, type Persisted } from "@opencode/plugin/gui"
+import { Store } from "@opencode/plugin/gui/main"
+import type { Persisted } from "@opencode/plugin/gui"
 import { Schema } from "effect"
 import { modelsInitialPreference, ModelsPreferenceSchema } from "../models/panel-shared.ts"
 import { dashboardRadarView, RadarViewSchema } from "../radar/view-preferences.ts"

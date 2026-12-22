@@ -1,8 +1,6 @@
 import type { StorySource } from "../src/story.ts"
 import { reads as tasksReads } from "../src/panels/tasks-answers.ts"
 import type { Read } from "../src/adapter.ts"
-import { reads as radarReads } from "../src/panels/radar-answers.ts"
-import { reads as trajectoryReads } from "../src/panels/trajectory-streams.ts"
 import { reads as modelsReads } from "../src/panels/models-answers.ts"
 import review from "./review.ts"
 import hero from "./hero.ts"
@@ -24,7 +22,7 @@ export const stories: StorySource<never>[] = [
 export const readers: Record<string, (data: never) => Read[]> = {
   review: () => [], // Local presentation frames, no RPC reads.
   tasks: tasksReads as never,
-  radar: radarReads as never,
+  radar: () => [],
   models: modelsReads as never,
-  trajectory: trajectoryReads as never,
+  trajectory: () => [],
 }

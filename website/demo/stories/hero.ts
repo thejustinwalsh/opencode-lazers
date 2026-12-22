@@ -38,9 +38,6 @@ const done = accepted.map((x) =>
       : x,
 )
 
-const row = (n: number) => `.lazers-tasks-entry[aria-label^="LZ-${n},"]`
-const open = { do: "click", sel: ".lazers-details-chevron" } as const
-
 export default defineStory<TasksData>({
   id: "hero",
   panel: "tasks",
@@ -57,13 +54,11 @@ export default defineStory<TasksData>({
       name: "inspect",
       caption: "Task details include the current attempt, file count, and model.",
       task: { n: 201, inspect: true },
-      setup: [{ do: "click", sel: row(201) }],
     },
     {
       name: "verify",
       caption: "LAZERS runs the project checks for LZ-201.",
       task: { n: 201, inspect: true },
-      setup: [{ do: "click", sel: row(201) }],
     },
     {
       name: "next",
@@ -76,23 +71,14 @@ export default defineStory<TasksData>({
       at: 0,
       chapter: "queue",
       data: t(queued),
-      actions: [
-        { do: "wait", ms: 800 },
-        { do: "click", sel: '[aria-label="Expand LZ-202"]' },
-      ],
     },
     {
       at: 5000,
       chapter: "inspect",
-      actions: [
-        { do: "click", sel: row(201) },
-        { do: "wait", ms: 1500 },
-      ],
     },
-    { at: 10500, chapter: "verify", data: t(verifying), actions: [{ do: "wait", ms: 2500 }] },
-    { at: 14500, chapter: "next", data: t(accepted), actions: [{ do: "click", sel: row(203) }] },
+    { at: 10500, chapter: "verify", data: t(verifying) },
+    { at: 14500, chapter: "next", data: t(accepted) },
     { at: 19500, data: t(done) },
   ],
   end: 23000,
 })
-void open

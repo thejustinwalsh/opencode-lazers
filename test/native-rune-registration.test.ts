@@ -1,32 +1,356 @@
+import hero from "../website/demo/stories/hero.ts"
+import { nativeRead } from "../website/demo/src/panels/tasks-answers.ts"
+import trajectory from "../website/demo/stories/trajectory.ts"
+import { fixture } from "../website/demo/src/panels/trajectory-rune.ts"
+import { TaskStateFilter } from "../src/tasks/state-filter.ts"
+import { taskStateLabel } from "../src/tasks/state-selection.ts"
+import { PROGRESS_STEPS } from "../src/tasks/task-progress.ts"
 import { expect, test } from "bun:test"
-import { createRequire } from "node:module"
+import { readFileSync } from "node:fs"
 import { runInNewContext } from "node:vm"
 
-test("Changes registers without access to OpenCode's built-in plugin contracts", async () => {
-  const file = new URL("../desktop/rune/review.js", import.meta.url)
-  const require = createRequire(file)
-  const module = { exports: { registerReview: (_ctx: unknown) => {} } }
-  runInNewContext(await Bun.file(file).text(), {
-    module,
-    require: (id: string) => (id === "@opencode/ui" ? {} : require(id)),
+type Node = { key?: string; text?: string; selected?: boolean; onPress?: () => unknown }
+type Panel = { id: string; render(view: unknown, props: unknown): unknown }
+type Request = {
+  limit?: number
+  sessionID: string
+  states?: string[]
+  taskID?: string
+  after?: string
+  scope?: string
+}
+type Read = (method: string, input: Request) => unknown
+
+// Execute the packaged entry and its actual CommonJS children. Only Desktop owns these services.
+function desktop(read: Read = () => undefined) {
+  const panels = new Map<string, Panel>()
+  const settings = new Map<string, Panel>()
+  const slots = new Map<string, string>()
+  const slotViews = new Map<string, Panel>()
+  const focused: string[] = []
+  const opened: string[] = []
+  const files: string[][] = []
+  const nodes = new Map<string, Node>()
+  const pending: (() => void)[] = []
+  const abort = new AbortController()
+  const session = { id: "session", serverId: "local", directory: "/project" }
+  let choice = ""
+  const signal = () => {
+    const listeners: ((event: unknown) => void)[] = []
+    return {
+      Connect(fn: (event: unknown) => void) {
+        listeners.push(fn)
+        return { Disconnect() {} }
+      },
+      Fire(event?: unknown) {
+        for (const fn of listeners) fn(event)
+      },
+      Version: () => 1,
+    }
+  }
+  const store = (_key: string, value: unknown) => ({
+    Get: () => value,
+    Version: () => 1,
+    Changed: signal(),
   })
-  const panels: string[] = []
-  module.exports.registerReview({
+  const routed = signal()
+  const events = new Map<string, ReturnType<typeof signal>>()
+  const ctx = {
     services: {
+      I18n: { Date: () => "Today" },
+      Workspace: { OpenFile: (session: string, path: string) => files.push([session, path]) },
       Contracts: {
         Use() {
-          throw new Error("reserved for built-in plugins")
+          throw Error("reserved for built-in plugins")
         },
       },
-      Sessions: { RoutedChanged: { Connect() {} } },
+      Server: {
+        Connected: signal(),
+        CanWrite: () => true,
+        OnEvent(name: string) {
+          if (!events.has(name)) events.set(name, signal())
+          return events.get(name)
+        },
+        async RpcAsync(_contract: string, method: string, input: Request) {
+          return { ok: true, json: { output: await read(method, input) } }
+        },
+      },
+      Sessions: {
+        Open: () => [],
+        RoutedChanged: routed,
+        Changed: signal(),
+        Routed: () => session,
+        List: () => [],
+      },
+      Servers: { Changed: signal(), List: () => [] },
+      Store: { Value: store, SessionValue: store },
+      Windows: { ParentBounds: () => null },
+      Layout: {
+        Narrow: () => false,
+        Focus: (key: string) => focused.push(key),
+        OpenPanel: (id: string) => opened.push(id),
+        PanelState: () => "selected",
+      },
+      Menu: { OpenAsync: async () => choice },
+      Theme: { Changed: signal(), Resolve: () => "#ffffff" },
+      Tabs: { Changed: signal(), List: () => [] },
+      Shaders: {
+        Load: (file: string) =>
+          readFileSync(new URL("../desktop/rune/" + file, import.meta.url), "utf8"),
+      },
     },
-    CreateSignal() {
-      return {}
-    },
-    AddPanel({ id }: { id: string }) {
-      panels.push(id)
-    },
+    CreateSignal: signal,
+    CreateEditor: (text = "") => ({
+      Changed: signal(),
+      Version: () => 1,
+      KeyPressed: signal(),
+      Text: () => text,
+    }),
+    BindHotState() {},
     AddCommand() {},
+    AddLinkHandler() {},
+    AddSettingsPage: (page: Panel) => settings.set(page.id, page),
+    AddSlot: (slot: Panel & { at: string }) => {
+      slots.set(slot.id, slot.at)
+      slotViews.set(slot.id, slot)
+    },
+    AddPanel: (panel: Panel) => panels.set(panel.id, panel),
+  }
+  const task = {
+    signal: abort.signal,
+    defer: (fn: () => void) => pending.push(fn),
+    delay: (seconds: number, fn: () => void) => {
+      if (seconds < 1) pending.push(fn)
+      return () => {}
+    },
+  }
+  const ui = new Proxy(
+    {},
+    {
+      get: () => (props: Node, children: unknown) => {
+        if (props?.key) nodes.set(props.key, props)
+        if (props?.text) nodes.set(props.text, props)
+        return { props, children }
+      },
+    },
+  )
+  const modules = new Map<string, unknown>()
+  function require(id: string): unknown {
+    if (id === "@opencode/ui") return ui
+    if (id === "@opencode/plugin")
+      return { defineWindow: (setup: (host: unknown) => void) => setup(ctx) }
+    if (!/^\.\/[\w-]+$/.test(id)) throw Error(id)
+    if (!modules.has(id)) {
+      const module = { exports: {} }
+      const path = new URL("../desktop/rune/" + id + ".js", import.meta.url)
+      runInNewContext(
+        readFileSync(path, "utf8"),
+        {
+          module,
+          require,
+          task,
+          console,
+          AbortSignal,
+          TextDecoder,
+          atob,
+          setTimeout: () => 1,
+          clearTimeout: () => {},
+        },
+        { filename: path.pathname },
+      )
+      modules.set(id, module.exports)
+    }
+    return modules.get(id)
+  }
+  require("./init")
+  let active = "tasks"
+  function render(id = "tasks", width = 360) {
+    active = id
+    nodes.clear()
+    const view = { Memo: (_id: string, _key: string, make: () => unknown) => make() }
+    const panel = panels.get(id) ?? slotViews.get(id) ?? settings.get(id)!
+    return panel.render(view, { active: true, sessionId: session.id, width, height: 600 })
+  }
+  async function flush() {
+    for (let turn = 0; turn < 10; turn++) {
+      for (const fn of pending.splice(0)) fn()
+      await Bun.sleep(0)
+      if (!pending.length) return
+    }
+    throw Error("UI did not settle")
+  }
+  return {
+    panels,
+    settings,
+    slots,
+    focused,
+    opened,
+    files,
+    render,
+    flush,
+    nodes,
+    events,
+    routed,
+    session,
+    abort,
+    async press(key: string, pick = "") {
+      choice = pick
+      await nodes.get(key)!.onPress!()
+      await flush()
+      render(active)
+    },
+  }
+}
+
+test("the public Rune host registers the complete Desktop window without built-in contracts", () => {
+  const host = desktop()
+  expect([...host.panels.keys()].sort()).toEqual([
+    "models",
+    "plan",
+    "radar",
+    "review",
+    "tasks",
+    "trajectory",
+  ])
+  expect([...host.settings.keys()].sort()).toEqual([
+    "developer",
+    "gambits",
+    "lazers",
+    "lazers-session-meters",
+    "verification",
+  ])
+  expect(host.slots.get("dashboard-sidebar")).toBe("sidebar.section")
+  expect(host.slots.get("dashboard-overlay")).toBe("window.overlay")
+  for (const id of [...host.panels.keys(), ...host.settings.keys()])
+    expect(host.render(id)).toBeTruthy()
+})
+test("native Tasks scopes, combines states, follows the cursor and selects a row", async () => {
+  const calls: Request[] = []
+  const host = desktop((method, input) => {
+    if (method === "nativeList") {
+      calls.push(input)
+      const rows = Array.from({ length: 26 }, (_, i) => ({
+        taskID: String(i),
+        title: "Task " + i,
+        state: "running",
+      }))
+      const items = input.after ? rows.slice(25) : rows.slice(0, input.limit)
+      return { items, count: 26, next: items.length === 25 ? "cursor" : null }
+    }
+    if (method === "nativeDetail") return { status: "missing" }
   })
-  expect(panels).toEqual(["review"])
+  host.render()
+  await host.flush()
+  host.render()
+  expect(host.nodes.get("task:0")?.selected).toBe(true)
+  await host.press("task-scope", "project")
+  await host.press("task-state-filter", "accepted")
+  expect(calls.at(-1)).toMatchObject({ scope: "project", states: ["open", "accepted"] })
+  await host.press("task-state-filter", "all")
+  expect(calls.at(-1)?.states).toEqual([])
+  await host.press("Load more")
+  expect(calls.at(-1)?.after).toBe("cursor")
+  expect(host.nodes.has("Load more")).toBe(false)
+  await host.press("task:25")
+  expect(host.nodes.get("task:25")?.selected).toBe(true)
+})
+
+test("native controls match task query states and progress", () => {
+  const controls = require("../desktop/rune/tasks-controls.js")
+  expect(controls.states).toEqual(
+    TaskStateFilter.options.map((value) => ({ value, label: taskStateLabel(value) })),
+  )
+  expect(controls.progress).toEqual(PROGRESS_STEPS)
+})
+
+test("Tasks ignores stale sessions and coalesces project invalidations", async () => {
+  const slow = Promise.withResolvers<unknown>()
+  const calls: string[] = []
+  const page = (id: string) => ({
+    projectDirectory: "/project",
+    items: [{ taskID: id, title: id, state: "running" }],
+    count: 1,
+    next: null,
+  })
+  const host = desktop((method, input) => {
+    if (method === "nativeDetail") return { status: "missing" }
+    if (method !== "nativeList") return
+    calls.push(input.sessionID)
+    return calls.length === 1 ? slow.promise : page(input.sessionID)
+  })
+  host.render()
+  await host.flush()
+  host.session.id = "other"
+  host.routed.Fire(host.session)
+  host.render()
+  await host.flush()
+  slow.resolve(page("session"))
+  await host.flush()
+  host.render()
+  expect(host.nodes.has("task:session")).toBe(false)
+  expect(host.nodes.has("task:other")).toBe(true)
+  const type = "rpc.lazers.tasks.changed"
+  const change = (projectDirectory: string) =>
+    host.events.get(type)!.Fire({ type, serverId: "local", data: { projectDirectory } })
+  change("/unrelated")
+  await host.flush()
+  expect(calls).toEqual(["session", "other"])
+  for (let i = 0; i < 5; i++) change("/project")
+  await host.flush()
+  expect(calls).toEqual(["session", "other", "other"])
+})
+
+test("the task inspector opens its trajectory and comparison and navigates to the changed file", async () => {
+  const calls: [string, Request][] = []
+  const host = desktop((method, input) => {
+    calls.push([method, input])
+    if (method === "history") return { revisions: [] }
+    if (method === "list") return { integrations: [] }
+    if (method === "resolve")
+      return {
+        available: true,
+        taskTitle: "Retry failed uploads",
+        identity: { comparisonID: "comparison", baseRevision: "base", headRevision: "head" },
+      }
+    if (method === "files") return { files: [{ path: "src/queue.ts" }] }
+    if (method === "nativeTrajectory") return fixture(trajectory.initial, method, input)
+    const value = nativeRead(hero.initial, method, { taskID: input.taskID })
+    if (value && "attempts" in value && value.attempts)
+      return { ...value, attempts: value.attempts.map((a) => ({ ...a, artifact: "head" })) }
+    return value
+  })
+  host.render()
+  await host.flush()
+  host.render()
+  await host.press("task-inspector-toggle")
+  await host.press("task-open-trajectory")
+  host.render("trajectory")
+  await host.flush()
+  host.render("trajectory")
+  expect(host.nodes.has("trajectory-timeline")).toBe(true)
+  host.render()
+  await host.press("task-open-review")
+  host.render("review")
+  expect(host.opened).toEqual(["trajectory", "review"])
+  const id = calls.find(([name]) => name === "nativeDetail")![1].taskID
+  expect(id).toBeTruthy()
+  for (const name of ["nativeTrajectory", "resolve"])
+    expect(calls.find(([key]) => key === name)?.[1].taskID).toBe(id)
+  host.nodes.get("changed-src/queue.ts")!.onPress!()
+  expect(host.files).toEqual([["session", "src/queue.ts"]])
+})
+
+test("Dashboard opens from the sidebar, clears the titlebar and restores focus on close", async () => {
+  const host = desktop()
+  expect(host.render("dashboard-overlay")).toBeNull()
+  host.render("dashboard-sidebar")
+  await host.press("dashboard-sidebar-launcher")
+  host.render("dashboard-overlay", 1200)
+  expect(host.focused).toEqual(["dashboard-close"])
+  expect(host.nodes.get("dashboard-card")).toMatchObject({
+    pin: { left: 48, right: 48, top: 48, bottom: 48 },
+    focusReturn: "dashboard-sidebar-launcher",
+  })
+  await host.press("dashboard-close")
+  expect(host.render("dashboard-overlay")).toBeNull()
 })

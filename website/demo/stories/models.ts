@@ -159,11 +159,6 @@ const initial: ModelsData = {
   ],
 }
 
-const point = (id: string) => `.lazers-chart-point[data-point-id="configuration:${id}"]`
-const pick = (key: string) => `.oc-dialog [role="option"][data-value='${key}']`
-/** What the chapters before "refresh" left on screen: DeepSeek V4 Pro selected, details open. */
-const deepseekOpen = [{ do: "click", sel: point("opencode-go/deepseek-v4-pro::none") }] as const
-
 export default defineStory<ModelsData>({
   id: "models",
   panel: "models",
@@ -182,34 +177,20 @@ export default defineStory<ModelsData>({
     {
       name: "refresh",
       caption: "Updated prices change the estimate for the same DeepSeek V4 Pro run.",
-      setup: [...deepseekOpen],
     },
     {
       name: "assign",
       caption: "Role assignments apply to new workers.",
-      setup: [...deepseekOpen],
     },
   ],
   steps: [
     {
       at: 0,
       chapter: "compare",
-      actions: [
-        { do: "wait", ms: 900 },
-        { do: "scroll", sel: ".lazers-models-top", to: 240 },
-        { do: "wait", ms: 700 },
-        { do: "scroll", sel: ".lazers-models-top", to: 0 },
-      ],
     },
     {
       at: 5000,
       chapter: "inspect",
-      actions: [
-        { do: "click", sel: point("anthropic/claude-opus-5-5::high") },
-        { do: "wait", ms: 2000 },
-        { do: "click", sel: point("opencode-go/deepseek-v4-pro::none") },
-        { do: "wait", ms: 1800 },
-      ],
     },
     {
       at: 14000,
@@ -219,24 +200,10 @@ export default defineStory<ModelsData>({
         pricesRetrievedAt: provenance.after.retrievedAt,
         pricesGeneration: provenance.after.generation,
       },
-      actions: [
-        { do: "click", sel: 'button[aria-label="Refresh"]' },
-        { do: "wait", ms: 2500 },
-      ],
     },
     {
       at: 19000,
       chapter: "assign",
-      actions: [
-        { do: "click", sel: "#lazers-models-assignments-tab" },
-        { do: "click", sel: '[data-agent="implementor"]' },
-        { do: "wait", ms: 800 },
-        { do: "click", sel: ".lazers-models-assignment-choice button" },
-        { do: "click", sel: pick('["opencode-go","deepseek-v4-pro"]') },
-        { do: "wait", ms: 600 },
-        { do: "click", sel: ".lazers-details-actions button" },
-        { do: "wait", ms: 2000 },
-      ],
     },
   ],
   end: 31000,

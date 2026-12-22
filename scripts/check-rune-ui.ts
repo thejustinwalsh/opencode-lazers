@@ -6,8 +6,6 @@ const contract = fileURLToPath(
 )
 const sources = [...new Bun.Glob("desktop/rune/*.js").scanSync({ cwd: root })].sort()
 for (const generator of [
-  "port-rune-task-controls",
-  "port-rune-ui-metrics",
   "port-rune-radar-sources",
   "port-rune-model-sources",
   "port-rune-model-chart",
@@ -43,8 +41,6 @@ const result = Bun.spawn(
     "--skipLibCheck",
     contract,
     "src/assets.d.ts",
-    "src/tasks/assets.d.ts",
-    "src/webgpu/assets.d.ts",
     ...sources,
   ],
   { cwd: root, stdout: "inherit", stderr: "inherit" },

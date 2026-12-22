@@ -1,4 +1,4 @@
-import { Ipc } from "@opencode/plugin/gui"
+import { Ipc } from "@opencode/plugin/gui/main"
 import { Schema } from "effect"
 
 const ID = Schema.String.check(Schema.isBetweenLength(1, 1024))

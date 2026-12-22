@@ -1,11 +1,6 @@
-import { Streams } from "../../../../src/streams/contract.ts"
-import { radarStreams } from "./radar-streams.ts"
-import type { Read } from "../adapter.ts"
-import { T0 } from "../story.ts"
-
 /**
  * Pure answers for the Radar panel: a compact description of the world at one moment, expanded
- * into the stream frames (`radar-streams.ts`) the real panel reads. No browser or Solid code, so the build script can validate it.
+ * into the stream frames (`radar-streams.ts`) the real panel reads. No browser dependencies, so the build script can validate it.
  * Times are story milliseconds: 0 is the story's start and the demo's `Date.now()` is `T0 + clock`.
  */
 export interface DemoCall {
@@ -63,48 +58,4 @@ export interface RadarData {
   needsYou: DemoTaskRef[]
   failed: DemoTaskRef[]
   queued: DemoTaskRef[]
-}
-
-export const PROJECT = { canonical: "/workspace/lazers-demo", id: "demo-project" }
-/** The session the panel is open beside: the Architect's. */
-const ARCHITECT = "ses-demo"
-/** RFC 4122 v4-shaped ids, stable per kind and number. */
-const uid = (kind: number, n: number) =>
-  `${kind.toString(16).padStart(8, "0")}-0000-4000-8000-${n.toString(16).padStart(12, "0")}`
-const taskID = (n: number) => uid(1, n)
-const attemptID = (n: number) => uid(2, n)
-const ref = (n: number) => `LZ-${n}`
-const workerSession = (n: number) => `ses-worker-${n}`
-const abs = (at: number) => T0 + at
-
-/** The open streams of the mounted panel, told to re-read when the story moves. */
-let streams: ReturnType<typeof radarStreams> | undefined
-
-export function rpc(data: () => RadarData) {
-  streams = radarStreams(data, {
-    project: PROJECT.canonical,
-    architect: ARCHITECT,
-    taskID,
-    attemptID,
-    ref,
-    workerSession,
-    abs,
-  })
-  return { [Streams.id]: streams } as unknown as Record<
-    string,
-    Record<string, (input: never) => unknown>
-  >
-}
-
-/** Every distinct read this data answers, with the contract schema that must accept it. */
-export function reads(_data: RadarData): Read[] {
-  return []
-}
-
-/**
- * What the service publishes after a change: the `changed` event of every open stream, so each
- * re-reads its window over the moved data.
- */
-export function radarChanged(emit: (type: string, data: unknown) => void, _data: RadarData) {
-  for (const event of streams?.changes() ?? []) emit(`rpc.${Streams.id}.changed`, event)
 }

@@ -1,14 +1,13 @@
 # Contributor contracts
 
-Use this reference when you change LAZERS. It describes current package contracts,
-including the prepared, unpublished 0.3.0 candidate. Read the linked source and
+Use this reference when you change LAZERS. It describes current package contracts. Read the linked source and
 design records before changing a contract.
 
 ## Package boundary
 
-LAZERS is one reusable OpenCode plugin package. The server plugin registers Architect, task tools, the scheduler, and model or context tools in [`src/index.ts`](../../src/index.ts). The Desktop bundle registers Tasks, Radar, Models, Trajectory, local inference, and settings in [`src/gui.tsx`](../../src/gui.tsx).
+LAZERS is one reusable OpenCode plugin package. The server plugin registers Architect, task tools, the scheduler, and model or context tools in [`src/index.ts`](../../src/index.ts). The [Rune manifest](../../desktop/rune/plugin.toml) loads [`init.js`](../../desktop/rune/init.js) to register Tasks, Radar, Agents, Trajectory, Plan, Semantics, Dashboard and settings.
 
-The v0.1.0 release was tested with OpenCode Desktop 2.2.6. The current plugin SDK target is 2.4.2, the version pinned in `package.json`. Resolve the installed public definitions before changing an integration. These facts do not define compatibility with other host versions.
+Development pins the server SDK to 2.5.1 and the native GUI SDK alias `@opencode/rune-sdk` to 2.6.7. The release packer aligns peer versions with the target host. Check installed public definitions before changing an integration.
 
 ## Task specifications and plans
 

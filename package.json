@@ -42,20 +42,14 @@
       "types": "./src/code-review/symbols/index.ts",
       "default": "./dist/code-review-symbols.js"
     },
-    "./gui-experimental": "./dist/gui-experimental.cjs",
-    "./webgpu/rpc": "./src/webgpu/rpc.ts",
-    "./webgpu/contract": "./src/webgpu/contract.ts",
-    "./webgpu/system-one": "./src/planning/decision/system-one.ts"
+    "./gui-experimental": "./desktop/rune/plugin.toml"
   },
   "files": [
     "src",
     "dist",
     "licenses",
-    "vendor/runntime/*.tgz",
-    "CHANGELOG.md"
-  ],
-  "bundledDependencies": [
-    "runntime"
+    "CHANGELOG.md",
+    "desktop/rune"
   ],
   "scripts": {
     "package:release": "bun scripts/release-package.ts",
@@ -65,7 +59,7 @@
     "test:dispatch-properties": "bombadil terminal test --exit-on-violation --time-limit 60s --quiescence-timeout-ms 30 --specification test/bombadil/dispatch.specification.ts -- bun test/bombadil/dispatch-driver.ts",
     "verify": "bun fmt && bun lint --fix && bun fmt && bun scripts/check-unbounded-reads.ts && bun scripts/check-show-reads.ts && bun check && bun run check:rune",
     "check:rune": "bun scripts/check-rune-ui.ts",
-    "build:gui": "vite build && bun scripts/verify-gui-bundle.ts",
+    "build:gui": "bun run check:rune",
     "build:server": "bun scripts/build-server.ts",
     "build:cccc-wasm": "bun scripts/build-cccc-wasm.ts",
     "build": "bun run build:gui && bun run build:server",
@@ -93,21 +87,16 @@
     "@types/shell-quote": "1.7.5",
     "effect": "4.1.0",
     "happy-dom": "^21.0.4",
-    "solid-js": "1.9.18",
     "typescript": "7.0.2",
     "vite": "8.3.5",
-    "vite-plugin-solid": "2.11.15"
+    "elkjs": "0.12.1"
   },
   "dependencies": {
     "@statelyai/inspect": "0.7.2",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@repomix/tree-sitter-wasms": "0.1.17",
-    "@tanstack/solid-virtual": "3.13.53",
-    "elkjs": "0.12.1",
     "repomix": "1.18.1",
-    "runntime": "./vendor/runntime/runntime-0.2.0-e3a5791.tgz",
     "shell-quote": "1.12.0",
-    "typegpu": "0.12.5",
     "web-tree-sitter": "0.27.1",
     "xstate": "5.33.3",
     "zod": "4.6.7"

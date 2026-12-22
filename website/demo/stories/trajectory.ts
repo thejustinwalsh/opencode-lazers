@@ -1,6 +1,4 @@
 import { defineStory } from "../src/story.ts"
-import type { Action } from "../src/story.ts"
-import { markID } from "../src/panels/trajectory-answers.ts"
 import type {
   DemoCall,
   DemoCheck,
@@ -203,24 +201,6 @@ function frame(calls: number, phase: 0 | 1 | 2 | 3, version: number): Partial<Tr
 
 const initial = { ...frame(8, 0, 1), others } as TrajectoryData
 
-const plot = ".lazers-trajectory-scroll"
-
-/** Chapter 3: inspect the failed attempt, then zoom into the second attempt's burst of edits. */
-const inspect: Action[] = [
-  { do: "click", sel: `.lazers-trajectory-check-marker[data-result="failed"]` },
-  { do: "wait", ms: 900 },
-  { do: "click", sel: `[data-mark-id="${markID(1, "test-2")}"]` },
-  { do: "wait", ms: 900 },
-  { do: "click", sel: '.lazers-trajectory-zoom [aria-label="Zoom in"]' },
-  { do: "click", sel: '.lazers-trajectory-zoom [aria-label="Zoom in"]' },
-  { do: "click", sel: '.lazers-trajectory-zoom [aria-label="Zoom in"]' },
-  { do: "wheel", sel: plot, delta: 260 },
-  { do: "wheel", sel: plot, delta: 260 },
-  { do: "click", sel: `[data-mark-id="${markID(2, "edit-flush")}"]` },
-  { do: "wait", ms: 900 },
-  { do: "click", sel: `.lazers-trajectory-zoom button[title^="Fit to panel"]` },
-]
-
 export default defineStory<TrajectoryData>({
   id: "trajectory",
   panel: "trajectory",
@@ -243,7 +223,6 @@ export default defineStory<TrajectoryData>({
     {
       name: "settle",
       caption: "Checks shows the failed test and both passing checks on retry.",
-      setup: inspect,
     },
   ],
   steps: [
@@ -253,15 +232,10 @@ export default defineStory<TrajectoryData>({
     { at: 10500, data: frame(10, 2, 4) },
     { at: 12500, data: frame(10, 3, 5) },
     // The data is frozen from here: the pointer only inspects and zooms.
-    { at: 14500, chapter: "inspect", actions: inspect },
+    { at: 14500, chapter: "inspect" },
     {
       at: 24500,
       chapter: "settle",
-      actions: [
-        { do: "click", sel: ".lazers-trajectory-attempt", nth: 1 },
-        { do: "click", sel: ".lazers-kit-disclosure-toggle", nth: 0 },
-        { do: "click", sel: ".lazers-trajectory-filter", nth: 1 },
-      ],
     },
   ],
   end: 31500,

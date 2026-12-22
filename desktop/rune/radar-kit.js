@@ -5,7 +5,7 @@ const metrics = require("./tasks-controls").metrics
 const radar = require("./ui-metrics").radar
 
 /**
- * The details kit (`src/details/components.tsx`, `styles.ts`) as native nodes: the same pieces at
+ * The native details kit at
  * the same sizes, so the Radar inspector reads as the shipped one. Colors are host tokens.
  */
 
@@ -419,7 +419,7 @@ function note(key, text) {
 }
 
 /**
- * The Tasks ring glyphs (`src/tasks/state-glyph.tsx`): state marks on the host's 20-unit icon
+ * The Tasks ring glyphs: state marks on the host's 20-unit icon
  * grid, drawn at 16 points in the row's tone.
  * @param {string} glyph @param {Color} color @param {string=} key
  */

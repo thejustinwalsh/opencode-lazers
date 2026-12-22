@@ -1,4 +1,4 @@
-import { Store } from "@opencode/plugin/gui"
+import { Store } from "@opencode/plugin/gui/main"
 import { Schema } from "effect"
 import type { ReviewRequest } from "./model/anchor.ts"
 

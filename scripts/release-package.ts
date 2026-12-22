@@ -27,49 +27,31 @@ const run = async (cwd: string, ...command: string[]) => {
   if ((await process.exited) !== 0) throw Error(`Failed: ${command.join(" ")}`)
 }
 
-/** Stages the normal release, including the exact locally pinned inference package.
- * A relative tarball locator cannot resolve from a downstream consumer's cwd;
- * install it here first, then bundle it under its actual version for publication. */
 export async function stageReleasePackage(options: {
   root: string
   packageDirectory: string
   version: string
   distDirectory?: string
   changelog?: string
-  rune?: boolean
 }) {
   const { root, packageDirectory: pkg, version } = options
   const dist = options.distDirectory ?? join(root, "dist")
   const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"))
   manifest.version = version
-  if (options.rune) {
-    // The Solid reference stays on its shipped host SDK during the port. Native archives
-    // resolve server peers to the same release as the pinned Rune contract.
-    const hostVersion = manifest.devDependencies["@opencode/rune-sdk"]?.match(
-      /^npm:@opencode\/plugin@(.+)$/,
-    )?.[1]
-    if (!hostVersion) throw Error("Missing pinned Rune SDK release")
-    for (const peer of ["@opencode/plugin", "@opencode/schema", "@opencode/client"])
-      manifest.peerDependencies[peer] = hostVersion
-    manifest.exports["./gui-experimental"] = runeManifest
-    delete manifest.exports["./webgpu/rpc"]
-    delete manifest.exports["./webgpu/contract"]
-    delete manifest.exports["./webgpu/system-one"]
-    for (const dependency of ["runntime", "typegpu", "elkjs", "@tanstack/solid-virtual"])
-      delete manifest.dependencies[dependency]
-    manifest.bundledDependencies = manifest.bundledDependencies.filter(
-      (name: string) => name !== "runntime",
-    )
-    manifest.files = manifest.files.filter((file: string) => file !== "vendor/runntime/*.tgz")
-    manifest.files.push(runeDirectory)
-    const rune = join(pkg, runeDirectory)
-    await cp(join(root, runeDirectory), rune, { recursive: true })
-    const file = join(rune, "plugin.toml")
-    const toml = await readFile(file, "utf8")
-    const versionLine = /^version = "[^"]+"$/m
-    if (!versionLine.test(toml)) throw Error("Rune manifest is missing its version")
-    await writeFile(file, toml.replace(versionLine, `version = "${version}"`))
-  }
+  // Native archives resolve server peers to the pinned Desktop SDK.
+  const hostVersion = manifest.devDependencies["@opencode/rune-sdk"]?.match(
+    /^npm:@opencode\/plugin@(.+)$/,
+  )?.[1]
+  if (!hostVersion) throw Error("Missing pinned Rune SDK release")
+  for (const peer of ["@opencode/plugin", "@opencode/schema", "@opencode/client"])
+    manifest.peerDependencies[peer] = hostVersion
+  const rune = join(pkg, runeDirectory)
+  await cp(join(root, runeDirectory), rune, { recursive: true })
+  const file = join(rune, "plugin.toml")
+  const toml = await readFile(file, "utf8")
+  const versionLine = /^version = "[^"]+"$/m
+  if (!versionLine.test(toml)) throw Error("Rune manifest is missing its version")
+  await writeFile(file, toml.replace(versionLine, `version = "${version}"`))
   delete manifest.devDependencies
   delete manifest.scripts
   await mkdir(join(pkg, "dist"), { recursive: true })
@@ -78,31 +60,12 @@ export async function stageReleasePackage(options: {
     cp(join(root, "README.md"), join(pkg, "README.md")),
     cp(options.changelog ?? join(root, "CHANGELOG.md"), join(pkg, "CHANGELOG.md")),
     cp(join(root, "licenses"), join(pkg, "licenses"), { recursive: true }),
-    ...(!options.rune
-      ? [cp(join(root, "vendor/runntime"), join(pkg, "vendor/runntime"), { recursive: true })]
-      : []),
     cp(join(root, "src"), join(pkg, "src"), {
       recursive: true,
       filter: (file) => !/\.(?:test|fixture)\.[cm]?[jt]sx?$/.test(basename(file)),
     }),
     ...runtimeScripts.map((file) => cp(join(dist, file.slice(5)), join(pkg, file))),
-    ...(!options.rune
-      ? [cp(join(dist, "gui-experimental.cjs"), join(pkg, "dist/gui-experimental.cjs"))]
-      : []),
   ])
-  // This resolves the committed archive, never a registry version of ruNNtime.
-  // Packing consumes this installed tree without re-resolving the release locator.
-  await run(pkg, "bun", "install", "--ignore-scripts", "--production")
-  if (!options.rune) {
-    const inference = JSON.parse(
-      await readFile(join(pkg, "node_modules/runntime/package.json"), "utf8"),
-    )
-    manifest.dependencies.runntime = inference.version
-    manifest.bundledDependencies = [
-      ...new Set([...(manifest.bundledDependencies ?? []), "runntime"]),
-    ]
-    await writeFile(join(pkg, "package.json"), JSON.stringify(manifest, null, 2) + "\n")
-  }
 }
 
 /** Checks an installed release's normal exports, workers and Review behavior. */
@@ -120,7 +83,8 @@ export async function smokeInstalledPackage(consumer: string, version: string) {
         if (!(await Bun.file("node_modules/opencode-lazers/" + entry).exists()))
           throw Error("Missing installed plugin entry: " + entry)
       }
-      if (manifest.exports["./gui-experimental"] === ${JSON.stringify(runeManifest)}) {
+      if (manifest.exports["./gui-experimental"] !== ${JSON.stringify(runeManifest)}) throw Error("Missing Rune export")
+      {
         for (const peer of ["@opencode/plugin", "@opencode/schema", "@opencode/client"]) {
           const resolved = await Bun.file("node_modules/" + peer + "/package.json").json()
           if (resolved.version !== manifest.peerDependencies[peer]) throw Error("Rune peer version mismatch: " + peer)
@@ -151,8 +115,6 @@ export async function smokeInstalledPackage(consumer: string, version: string) {
 async function main() {
   const root = fileURLToPath(new URL("..", import.meta.url))
   const args = process.argv.slice(2)
-  const rune = args.at(-1) === "--rune"
-  if (rune) args.pop()
   const [tag, destination, changelog] = args
   if (
     !tag ||
@@ -162,7 +124,7 @@ async function main() {
     changelog?.startsWith("--")
   )
     throw Error(
-      "Usage: bun run package:release vMAJOR.MINOR.PATCH OUTPUT_DIRECTORY [CHANGELOG_FILE] [--rune]",
+      "Usage: bun run package:release vMAJOR.MINOR.PATCH OUTPUT_DIRECTORY [CHANGELOG_FILE]",
     )
   const output = resolve(destination)
   // Publishing checks the checkout manifest in CI; artifact-only builds stamp the requested version.
@@ -186,7 +148,7 @@ async function main() {
   }
   try {
     staging = await mkdtemp(join(tmpdir(), "lazers-release-"))
-    await run(root, "bun", "run", rune ? "build:server" : "build")
+    await run(root, "bun", "run", "build:server")
     const { installedSmokePath } = await import("./code-review-package/installed-smoke.ts")
     const pkg = join(staging, "package")
     const consumer = join(staging, "consumer")
@@ -195,7 +157,6 @@ async function main() {
       root,
       packageDirectory: pkg,
       version,
-      rune,
       changelog: changelog ? resolve(changelog) : undefined,
     })
     await Promise.all([

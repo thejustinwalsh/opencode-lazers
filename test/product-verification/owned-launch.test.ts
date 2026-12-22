@@ -82,7 +82,7 @@ const candidate: CandidateIdentity = {
   revision: "a".repeat(40),
   dirtyPaths: ["src/verification/opencode/owned-launch.ts"],
   pluginEntry: `${input.candidatePath}/src/index.ts`,
-  guiEntry: `${input.candidatePath}/dist/gui-experimental.cjs`,
+  guiEntry: `${input.candidatePath}/desktop/rune/plugin.toml`,
   guiEntryBytes: 123456,
   guiEntryModifiedAt: "2026-11-01T11:59:00.000Z",
   architectDescription: "Defines scoped tasks and acceptance evidence from repository findings",

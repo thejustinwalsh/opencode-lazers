@@ -49,7 +49,7 @@ const blank = (key = ""): TasksPanelData => ({
 /** Task ids one activity read may name (the contract's own limit). */
 const ACTIVITY_TASKS = 40
 
-/** Owns cancellation and response identity independently of the mounted Solid view. */
+/** Owns cancellation and response identity independently of the mounted view. */
 export class TaskPanelState {
   data = blank()
   private controller = new AbortController()

@@ -6,8 +6,7 @@ export const LOADER_HEIGHT = 32
 /**
  * The Tasks list as one flat, priority-ordered sequence of task rows. A task with dependencies is
  * an accordion: expanding it lists its dependency tree beneath it as nested rows. Nesting survives
- * only as `depth` and `parentKey`, so a virtualizer can mount any window of it. Pure: no Solid or
- * DOM imports.
+ * only as `depth` and `parentKey`, so a virtualizer can mount any window of it.
  */
 
 export type VirtualTaskItem = {

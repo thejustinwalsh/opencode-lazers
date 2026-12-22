@@ -1,5 +1,4 @@
 import { defineStory } from "../src/story.ts"
-import type { Action } from "../src/story.ts"
 import type { DemoCall, DemoModel, DemoWorker, RadarData } from "../src/panels/radar-answers.ts"
 
 const spark = (variant: string): DemoModel => ({
@@ -138,11 +137,6 @@ const calls204: DemoCall[] = [{ tool: "read", path: "src/sync/merge.ts", at: 30_
 const set = (rev: number, patch: Partial<RadarData>): Partial<RadarData> => ({ rev, ...patch })
 
 /** The Monitor's scope menu: open it, choose "Project". */
-const projectScope: Action[] = [
-  { do: "click", sel: 'button[aria-label="This session"]' },
-  { do: "click", sel: '[role="menuitem"]', nth: 1 },
-]
-const row = (n: number): Action => ({ do: "click", sel: `[data-session-id="ses-worker-${n}"]` })
 
 export default defineStory<RadarData>({
   id: "radar",
@@ -162,12 +156,10 @@ export default defineStory<RadarData>({
     {
       name: "attention",
       caption: "One worker is waiting for an answer. The other is running.",
-      setup: [row(203)],
     },
     {
       name: "finish",
       caption: "Map shows the sessions under Architect and the tasks still queued.",
-      setup: projectScope,
     },
   ],
   steps: [
@@ -178,11 +170,9 @@ export default defineStory<RadarData>({
         workers: [w202([...w202tests, tests()], 12), editing],
       }),
     },
-    { at: 8_000, actions: [{ do: "hover", sel: '[data-session-id="ses-worker-202"]' }] },
     {
       at: 9_000,
       chapter: "inspect",
-      actions: [row(202)],
     },
     {
       at: 11_500,
@@ -192,10 +182,8 @@ export default defineStory<RadarData>({
     },
     {
       at: 12_000,
-      actions: [{ do: "click", sel: '.lazers-radar-row-target[data-failed="true"]' }],
     },
     { at: 14_000, data: set(6, { workers: [w202(w202failed, 14), w203("running", calls203b)] }) },
-    { at: 14_700, actions: [row(203)] },
     {
       at: 18_000,
       chapter: "attention",
@@ -204,8 +192,6 @@ export default defineStory<RadarData>({
         needsYou: [q203],
       }),
     },
-    { at: 19_500, actions: projectScope },
-    { at: 23_000, actions: [row(202)] },
     {
       at: 27_000,
       chapter: "finish",
@@ -222,8 +208,6 @@ export default defineStory<RadarData>({
         queued: [],
       }),
     },
-    { at: 31_500, actions: [{ do: "click", sel: '[role="tab"]', nth: 1 }] },
-    { at: 33_000, actions: [{ do: "click", sel: '[role="button"][aria-label^="Waiting"]' }] },
   ],
   end: 36_000,
 })

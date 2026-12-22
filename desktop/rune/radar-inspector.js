@@ -6,7 +6,7 @@ const metrics = require("./ui-metrics").radar
 const { windows } = require("./radar-sources")
 
 /**
- * The details pane of Monitor and Map (`RadarMonitorView`, `src/radar/monitor-view.tsx`): one
+ * The details pane of Monitor and Map: one
  * header line saying what is selected, and under it the selected worker's first screen or a Map
  * group's facts.
  *

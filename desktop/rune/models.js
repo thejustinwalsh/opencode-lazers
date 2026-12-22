@@ -16,7 +16,7 @@ const {
 } = require("./model-chart-layout")
 
 /**
- * Native Agents surface. The Solid panel had two very different jobs: inspect the decision
+ * Native Agents surface. Inspect the decision
  * evidence and edit the routes LAZERS will use. Keeping those jobs in explicit tabs makes the
  * Rune port readable on narrow panes and avoids rebuilding a large chart for every assignment
  * change. Data is fetched once per selected session and only refreshed after an explicit action.

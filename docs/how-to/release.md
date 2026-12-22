@@ -20,7 +20,7 @@ For preparation without publication, stop before creating a tag. After setting
 the manifest and notes, run:
 
 ```sh
-bun run package:release v0.4.3 .cache/release-qualification-0.4.3 --rune
+bun run package:release v0.4.3 .cache/release-qualification-0.4.3
 ```
 
 The existing packer builds server/GUI, stages the pinned dependencies, packs and

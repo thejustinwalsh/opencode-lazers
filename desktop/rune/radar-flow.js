@@ -5,7 +5,7 @@ const kit = require("./radar-kit")
 const metrics = require("./ui-metrics").radar
 
 /**
- * The Flow canvas and its pane (`src/radar/flow-view.tsx`): sessions on the left, destinations on
+ * The Flow canvas and its pane: sessions on the left, destinations on
  * the right, a wire for each session and destination that met in the last two minutes.
  *
  * ```
@@ -24,7 +24,7 @@ const metrics = require("./ui-metrics").radar
 const DIM = 0.16
 
 /**
- * The destination hues (`HUE`, `flow-view.tsx`); `tools` is `--lazers-hue-tools`.
+ * The destination hues; `tools` is `--lazers-hue-tools`.
  * @param {Color} tools @returns {Record<string, Color>}
  */
 const huesOf = (tools) => ({

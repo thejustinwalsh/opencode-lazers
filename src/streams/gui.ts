@@ -1,6 +1,5 @@
-import { batch, createEffect, createSignal, onCleanup, type Accessor } from "solid-js"
 import { readFrame, type Columns, type Row } from "./frame.ts"
-import { STREAM_LEASE_MS, type StreamAnchorInput, type StreamFrame } from "./contract.ts"
+import { type StreamAnchorInput, type StreamFrame } from "./contract.ts"
 import { streamColumns, type SourceRef } from "./source.ts"
 
 /**
@@ -36,22 +35,6 @@ export type StreamsTransport = {
   onChanged(listener: (event: ChangedEvent) => void): () => void
 }
 
-export type GuiStream<C extends Columns> = {
-  items: Accessor<readonly Row<C>[]>
-  before: Accessor<number | "more">
-  after: Accessor<number | "more">
-  revision: Accessor<number>
-  /** The last failure, cleared by the next frame. */
-  error: Accessor<Error | undefined>
-  /** The first frame of the current options has arrived; false again while a reopen is pending. */
-  loaded: Accessor<boolean>
-  /** A frame is loaded and event delivery has not lapsed since its last successful refresh. */
-  fresh: Accessor<boolean>
-  /** Move the window by items; the new frame replaces `items`. */
-  slide(delta: number): void
-  seek(anchor: StreamAnchorInput): void
-}
-
 export const base64ToBytes = (text: string): Uint8Array => {
   const binary = atob(text)
   const bytes = new Uint8Array(binary.length)
@@ -59,243 +42,9 @@ export const base64ToBytes = (text: string): Uint8Array => {
   return bytes
 }
 
-const failureType = (error: unknown) =>
-  typeof error === "object" && error !== null && "type" in error
-    ? String((error as { type: unknown }).type)
-    : undefined
-
 let counter = 0
 const newStreamID = () =>
   `g${Date.now().toString(36)}${(counter++).toString(36)}${Math.random().toString(36).slice(2, 8)}`
-
-/**
- * A reactive stream. It opens when its owner runs, reopens when `options()` changes, closes on
- * cleanup, and reopens by itself if the server lost the stream (a restart, a lapsed lease).
- */
-export function createStream<F, C extends Columns>(
-  connectionTransport: StreamsTransport | Accessor<StreamsTransport>,
-  source: SourceRef<F, C>,
-  options: () => GuiStreamOptions<F>,
-): GuiStream<C> {
-  const [items, setItems] = createSignal<readonly Row<C>[]>([])
-  const [before, setBefore] = createSignal<number | "more">(0)
-  const [after, setAfter] = createSignal<number | "more">(0)
-  const [revision, setRevision] = createSignal(0)
-  const [error, setError] = createSignal<Error | undefined>(undefined)
-  const [loaded, setLoaded] = createSignal(false)
-  const [fresh, setFresh] = createSignal(false)
-  let previousTransport: StreamsTransport | undefined
-  let controls: { slide(delta: number): void; seek(anchor: StreamAnchorInput): void } | undefined
-  onCleanup(() => {
-    batch(() => {
-      setItems([])
-      setBefore(0)
-      setAfter(0)
-      setRevision(0)
-      setError(undefined)
-      setLoaded(false)
-      setFresh(false)
-    })
-  })
-
-  createEffect(() => {
-    const transport =
-      typeof connectionTransport === "function" ? connectionTransport() : connectionTransport
-    const opts = options()
-    setLoaded(false)
-    if (previousTransport && previousTransport !== transport) {
-      batch(() => {
-        setItems([])
-        setBefore(0)
-        setAfter(0)
-        setRevision(0)
-        setError(undefined)
-      })
-    }
-    previousTransport = transport
-    const columns = streamColumns(source, opts.window)
-    type Opening = {
-      stream: string
-      applied: number
-      anchor: StreamAnchorInput
-      opened: boolean
-      openPending: boolean
-      failed: boolean
-      needsPostOpenRead: boolean
-      retired: boolean
-    }
-    let current: Opening | undefined
-    let closed = false
-    // A request issued before a lost subscription cannot confirm coverage for its replacement.
-    let connection: object | undefined = {}
-
-    const currentOpening = (opening: Opening) => !closed && current === opening && !opening.retired
-
-    const retire = (opening: Opening) => {
-      opening.retired = true
-      void transport.close(opening.stream).catch(() => {})
-    }
-
-    const apply = (opening: Opening, frame: StreamFrame) => {
-      if (frame.seq <= opening.applied) return
-      const bytes = base64ToBytes(frame.data)
-      const decoded = readFrame(bytes.buffer, bytes.byteOffset, columns)
-      opening.applied = frame.seq
-      if (frame.anchor) opening.anchor = frame.anchor
-      setItems(Array.from({ length: decoded.header.count }, (_, i) => decoded.row(i) as Row<C>))
-      setBefore(decoded.header.before)
-      setAfter(decoded.header.after)
-      setRevision(decoded.header.revision)
-      setLoaded(true)
-    }
-
-    const confirm = (opening: Opening, requested: typeof connection) => {
-      if (!requested || requested !== connection) return
-      // The server may return the already-applied frame if nothing changed.
-      opening.failed = false
-      setError(undefined)
-      setFresh(true)
-    }
-
-    const guard = async (opening: Opening, call: () => Promise<StreamFrame>) => {
-      const requested = connection
-      try {
-        const frame = await call()
-        if (!currentOpening(opening)) {
-          retire(opening)
-          return
-        }
-        batch(() => {
-          apply(opening, frame)
-          confirm(opening, requested)
-        })
-        if (opening.needsPostOpenRead && connection) {
-          opening.needsPostOpenRead = false
-          readChanged(opening)
-        }
-      } catch (failure) {
-        if (!currentOpening(opening)) {
-          retire(opening)
-          return
-        }
-        opening.failed = true
-        if (failureType(failure) === "unknown_stream" && opening.opened) start(opening.anchor)
-        else
-          setError(
-            failure instanceof Error
-              ? failure
-              : new Error(String((failure as { message?: unknown })?.message ?? failure)),
-          )
-      }
-    }
-
-    const start = (anchor: StreamAnchorInput) => {
-      const previous = current
-      const opening: Opening = {
-        stream: newStreamID(),
-        applied: -1,
-        anchor,
-        opened: false,
-        openPending: true,
-        failed: false,
-        needsPostOpenRead: false,
-        retired: false,
-      }
-      current = opening
-      setLoaded(false)
-      setFresh(false)
-      if (previous) retire(previous)
-      void guard(opening, async () => {
-        try {
-          const frame = await transport.open({
-            stream: opening.stream,
-            source: source.name,
-            filter: opts.filter,
-            order: opts.order,
-            window: opts.window,
-            anchor: opening.anchor,
-          })
-          opening.opened = true
-          return frame
-        } finally {
-          opening.openPending = false
-        }
-      })
-    }
-
-    controls = {
-      slide: (delta) => {
-        const opening = current
-        if (opening?.opened) void guard(opening, () => transport.slide(opening.stream, delta))
-      },
-      seek: (anchor) => {
-        const opening = current
-        if (!opening?.opened) return
-        void guard(opening, () => transport.seek(opening.stream, anchor))
-      },
-    }
-    const readChanged = (opening: Opening) => {
-      void guard(opening, () => transport.read(opening.stream))
-    }
-    const resync = (opening: Opening | undefined) => {
-      connection = {}
-      setFresh(false)
-      if (!opening) return
-      if (opening.opened) {
-        opening.needsPostOpenRead = false
-        readChanged(opening)
-      } else if (opening.openPending) opening.needsPostOpenRead = true
-      else start(opening.anchor)
-    }
-    const off = transport.onChanged((event) => {
-      const opening = current
-      if (event === "disconnected") {
-        connection = undefined
-        setFresh(false)
-        return
-      }
-      if (event === "resync") return resync(opening)
-      if (opening?.opened && event.stream === opening.stream && event.seq > opening.applied)
-        readChanged(opening)
-    })
-    const lease = setInterval(() => {
-      const opening = current
-      if (!opening) return
-      if (!opening.opened) {
-        if (opening.failed) start(opening.anchor)
-        return
-      }
-      transport.touch(opening.stream).then(
-        (reply) => {
-          if (currentOpening(opening) && !reply.alive) start(opening.anchor)
-        },
-        () => {},
-      )
-    }, STREAM_LEASE_MS / 3)
-    start(opts.anchor ?? "head")
-    onCleanup(() => {
-      closed = true
-      off()
-      clearInterval(lease)
-      if (controls) controls = undefined
-      if (current) retire(current)
-      current = undefined
-    })
-  })
-
-  return {
-    items,
-    before,
-    after,
-    revision,
-    error,
-    loaded,
-    fresh,
-    slide: (delta) => controls?.slide(delta),
-    seek: (anchor) => controls?.seek(anchor),
-  }
-}
-
 type CallOptions = { signal: AbortSignal; location?: { directory: string } }
 type RpcCall<I, O> = (input: I, options: CallOptions) => Promise<O>
 /** The shape of `ctx.client.rpc(Streams)` that the transport uses. */
@@ -445,8 +194,7 @@ export function rpcStreamsTransport(
 }
 
 /**
- * One window of a source read once: open, decode, close. For a caller that is not a Solid owner
- * (a controller that loads a list on demand); a panel list uses `createStream`.
+ * Open, decode and close a single window for on-demand reads.
  */
 export async function readWindow<F, C extends Columns>(
   transport: StreamsTransport,

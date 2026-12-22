@@ -309,7 +309,7 @@ function createRadarStreamManager(ctx, options = {}) {
     }
     const now = Date.now()
     for (const lease of leases.values()) {
-      // A lease whose open failed tries again here, as the Solid client does on its lease tick.
+      // A lease whose open failed tries again here on the next tick.
       if (!lease.opened) {
         if (lease.error) schedule(lease)
         continue

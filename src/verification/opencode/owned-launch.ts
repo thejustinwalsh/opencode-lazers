@@ -402,7 +402,7 @@ export async function startOwnedDesktop(
       prepared.candidate.workspace !== resolve(input.targetPath) ||
       prepared.candidate.pluginEntry !== join(resolve(input.candidatePath), "src", "index.ts") ||
       prepared.candidate.guiEntry !==
-        join(resolve(input.candidatePath), "dist", "gui-experimental.cjs")
+        join(resolve(input.candidatePath), "desktop", "rune", "plugin.toml")
     ) {
       throw new Error(
         "Candidate and target identities do not resolve to the requested workspace source",
@@ -1642,7 +1642,7 @@ async function writeCandidateConfig(paths: RuntimePaths, candidate: Candidate): 
     type: "module",
     exports: {
       ".": "./index.ts",
-      "./gui-experimental": "./gui-experimental.cjs",
+      "./gui-experimental": "./rune/plugin.toml",
     },
   }
   await writeFile(
@@ -1657,7 +1657,7 @@ async function writeCandidateConfig(paths: RuntimePaths, candidate: Candidate): 
     mode: 0o600,
     flag: "wx",
   })
-  await symlink(candidate.guiEntry, join(paths.candidatePlugin, "gui-experimental.cjs"), "file")
+  await symlink(dirname(candidate.guiEntry), join(paths.candidatePlugin, "rune"), "dir")
 }
 
 async function inspectDesktop(bundlePath: string, cliPath?: string): Promise<DesktopBundle> {
@@ -1718,16 +1718,14 @@ async function inspectCandidate(candidatePath: string): Promise<Candidate> {
     throw new Error("Candidate Architect definition must be a regular workspace file")
   }
   const agent = await readFile(architectPath, "utf8")
-  const guiEntry = join(workspace, "dist", "gui-experimental.cjs")
+  const guiEntry = join(workspace, "desktop", "rune", "plugin.toml")
   const guiStat = await lstat(guiEntry, { bigint: true }).catch(() => undefined)
   if (guiStat === undefined || !guiStat.isFile() || guiStat.isSymbolicLink()) {
-    throw new Error(
-      "Candidate Desktop GUI bundle is missing; run the project GUI build before launch",
-    )
+    throw new Error("Candidate Rune plugin manifest is missing")
   }
   const guiEntryBytes = Number(guiStat.size)
   if (!Number.isSafeInteger(guiEntryBytes) || guiEntryBytes > 2_147_483_647) {
-    throw new Error("Candidate Desktop GUI bundle exceeds the supported identity size")
+    throw new Error("Candidate Rune manifest exceeds the supported identity size")
   }
   const match = /^description:\s*(.+)$/m.exec(agent)
   if (!match) throw new Error("Candidate Architect definition does not declare a description")

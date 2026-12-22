@@ -3,7 +3,7 @@
 const { windows } = require("./radar-sources")
 
 /**
- * The details pane's own reads (`src/radar/radar-streams.ts`, `history-list.tsx`), each a retained
+ * The details pane's own reads, each a retained
  * stream opened while its pane shows and closed when the selection moves on.
  *
  * ```

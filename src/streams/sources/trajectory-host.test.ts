@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { afterAll, beforeAll, expect, mock, test } from "bun:test"
+import { afterAll, beforeAll, expect, test } from "bun:test"
 import { Cause, Effect, Queue, Stream } from "effect"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -10,7 +10,6 @@ import { messageSliceEvents, object } from "../../trajectory/message-events.ts"
 import { privacyStats, safeText } from "../../trajectory/privacy.ts"
 import { dateMillis } from "../../transcript-meta/step.ts"
 import { readFrame } from "../frame.ts"
-import type { StreamsTransport } from "../gui.ts"
 import { bindHostRuntime, defineHostSource, openHostStream } from "../host-source.ts"
 import { createStreamsService } from "../rpc.ts"
 import type { StreamContext } from "../source.ts"
@@ -379,7 +378,7 @@ test("authorize: scope checks plus the session must be an attempt of the task", 
   await expect(authorize(base, context(new Set(["ses-owner"])))).rejects.toThrow("Not permitted")
 })
 
-test("through the Streams service and the GUI client: open, slide, seek, change", async () => {
+test("transcript stream enforces owner access on open and slides in host order", async () => {
   const pushed: [string, number][] = []
   const service = createStreamsService({
     pool: undefined as never,
@@ -408,40 +407,6 @@ test("through the Streams service and the GUI client: open, slide, seek, change"
   await expect(denied.open({ stream: "t2", ...input })).rejects.toThrow("Not permitted")
   expect(service.close({ stream: "t1" })).toEqual({ closed: true })
 
-  const transport: StreamsTransport = {
-    open: (i) => service.open(i),
-    slide: (stream, delta) => service.slide({ stream, delta }),
-    seek: (stream, anchor) => service.seek({ stream, anchor }),
-    read: async (stream) => service.read({ stream }),
-    touch: async (stream) => service.touch({ stream }),
-    close: async (stream) => void service.close({ stream }),
-    onChanged: () => () => {},
-  }
-  // The GUI client is reactive: load the browser build of Solid (the server build never runs effects).
-  const browserSolid = "../../../node_modules/solid-js/dist/solid.js"
-  const serverSolid = await import("solid-js")
-  const browser = (await import(browserSolid)) as typeof import("solid-js")
-  mock.module("solid-js", () => browser)
-  const { createRoot } = browser
-  const guiModule = "../gui.ts?browser-solid"
-  const { createStream } = (await import(guiModule)) as typeof import("../gui.ts")
-  await createRoot(async (disposeRoot) => {
-    const gui = createStream(
-      transport,
-      { name: TRAJECTORY_SOURCES.transcript, columns: trajectoryTranscriptColumns },
-      () => ({
-        filter: input.filter,
-        order: "transcript",
-        window: 8,
-      }),
-    )
-    await until(() => gui.items().length === 8)
-    expect(gui.items().map((row) => row.id)).toEqual(refIds(0, 8))
-    gui.slide(4)
-    await until(() => gui.items()[0]?.id === reference[4]![0])
-    disposeRoot()
-  })
-  mock.module("solid-js", () => serverSolid)
   service.dispose()
 })
 

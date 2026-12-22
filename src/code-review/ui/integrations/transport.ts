@@ -10,12 +10,7 @@ import {
 } from "../../integrations/contract.ts"
 import type { IntegrationCursor } from "../../integrations/store.ts"
 import { Streams } from "../../../streams/contract.ts"
-import {
-  createStream,
-  rpcStreamsTransport,
-  type StreamsRpc,
-  type GuiStream,
-} from "../../../streams/gui.ts"
+import { rpcStreamsTransport, type StreamsRpc } from "../../../streams/gui.ts"
 import { integrationWindowRef } from "../../../streams/sources/code-review-integrations-ref.ts"
 import { PagedStreamReader } from "../paged-stream.ts"
 
@@ -35,7 +30,6 @@ export interface ReviewIntegrationsTransport {
     comparisonID: string,
     signal: AbortSignal,
   ): Promise<CodeReviewIntegration | null>
-  stream(taskID: string): GuiStream<typeof integrationWindowRef.columns>
   pages(
     taskID: string,
     signal: AbortSignal,
@@ -74,11 +68,6 @@ export function rpcIntegrationTransport(input: {
     location: { directory: input.projectDirectory },
   })
   const rpc = () => input.client.rpc(CodeReviewIntegrations) as unknown as IntegrationRpc
-  const streamTransport = rpcStreamsTransport(
-    () => input.client.rpc(Streams) as unknown as StreamsRpc,
-    input.signal,
-    { location: { directory: input.projectDirectory } },
-  )
   return {
     async baseline(taskID, comparisonID, signal) {
       const integration = CodeReviewIntegrationSchema.nullable().parse(
@@ -92,13 +81,6 @@ export function rpcIntegrationTransport(input: {
       )
         throw new Error("The server returned an integration outside the selected task.")
       return integration
-    },
-    stream(taskID) {
-      return createStream(streamTransport, integrationWindowRef, () => ({
-        filter: { taskID, scope: { kind: "session", sessionID: input.sessionID } },
-        order: "created",
-        window: 50,
-      }))
     },
     pages(taskID, signal, pageSize = 50) {
       const streams = rpcStreamsTransport(

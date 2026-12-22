@@ -77,7 +77,7 @@ jobs:
       - name: Build and smoke-install the release package
         env:
           RELEASE_TAG: ${{ inputs.version || github.ref_name }}
-        run: bun run package:release "$RELEASE_TAG" release release/CHANGELOG.md --rune
+        run: bun run package:release "$RELEASE_TAG" release release/CHANGELOG.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: opencode-lazers

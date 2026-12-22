@@ -1,4 +1,4 @@
-import { Store } from "@opencode/plugin/gui"
+import { Store } from "@opencode/plugin/gui/main"
 import type { SetupContext } from "@opencode/plugin/gui"
 import { Schema } from "effect"
 import type { ModelDecisionTaskKind } from "./decision-contract.ts"

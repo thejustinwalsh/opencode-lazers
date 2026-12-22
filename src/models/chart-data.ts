@@ -1,5 +1,9 @@
 import { BENCHMARK_PRICE_MIX } from "./benchmark-baseline.ts"
-import type { ModelChartPoint, RankingChartRow } from "./model-chart.tsx"
+import type { ChartDatum, RankRow } from "./chart-layout.ts"
+
+type ChartLabel = { tooltip: readonly string[]; description: string }
+export type ModelChartPoint = ChartDatum & ChartLabel
+export type RankingChartRow = RankRow & ChartLabel
 import type { CatalogEntry } from "./catalog-projection.ts"
 import { costConfigurationLabel, costLine, costPosition, costRange } from "./configuration-cost.ts"
 import type { ConfigurationCost } from "./configuration-cost.ts"

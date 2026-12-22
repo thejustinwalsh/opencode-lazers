@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { fileURLToPath } from "node:url"
 import { runOwnedTestProcess } from "../src/audit/wasm/owned-test-process.ts"
 
-test("normal release staging installs the corrected local ruNNtime in a fresh consumer", async () => {
+test("release staging installs the Rune panel and server in a fresh consumer", async () => {
   const result = await runOwnedTestProcess(
     [
       process.execPath,

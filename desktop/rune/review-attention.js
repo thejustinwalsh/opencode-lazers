@@ -1,10 +1,8 @@
 // @ts-check
 
 /*
- * Native Rune does not have the Solid GUI's `ctx.storage`, `ctx.attention` or `ctx.toast` facade.
- * This adapter keeps the same durable ledger and completion acknowledgement protocol over the
- * host Store, Notifications and Toast services. The project RPC remains the authority for what
- * needs attention; this file only sweeps open tabs and presents those durable results.
+ * The host Store, Notifications and Toast services deliver project attention.
+ * The project RPC owns the durable ledger and completion acknowledgements.
  */
 
 const POLL_MS = 30_000
@@ -102,6 +100,44 @@ function sameSweep(left, right) {
 }
 
 /**
+ * @param {Pick<WindowContext["services"],"Notifications" | "Toast">} services
+ * @param {any} action
+ * @param {any} candidate
+ * @param {AbortSignal} signal
+ * @param {{ resolveSession(): Promise<string | null>, acknowledge(): Promise<boolean>, claimToast(): Promise<boolean> } | null} delivery
+ * @param {boolean} alreadyNotified
+ */
+async function deliverNotice(
+  { Notifications, Toast },
+  action,
+  candidate,
+  signal,
+  delivery,
+  alreadyNotified,
+) {
+  const destination = delivery ? await delivery.resolveSession() : candidate.sessionID
+  if (!destination) throw new Error("Merge completion has no available task owner")
+  signal.throwIfAborted()
+  const { title, description } = noticeFor(action)
+  Notifications.Notify({
+    id: "lazers-review-attention:" + action.id,
+    title,
+    body: description,
+    variant: "default",
+    server: candidate.server,
+    sessionId: destination,
+  })
+  if (delivery) {
+    signal.throwIfAborted()
+    if (!(await delivery.acknowledge()) || alreadyNotified) return
+    signal.throwIfAborted()
+    if (!(await delivery.claimToast())) return
+    signal.throwIfAborted()
+  }
+  Toast.Show({ title, description, persistent: true })
+}
+
+/**
  * Register the durable PR/review attention sweep for Native Rune.
  * @param {WindowContext} ctx
  */
@@ -167,37 +203,6 @@ function registerReviewAttention(ctx) {
     const claimToast = async () =>
       Boolean(await rpc(candidate, "claimCompletionToast", input, timeout).catch(() => false))
     return { input, resolveSession, acknowledge, claimToast }
-  }
-
-  /** @param {any} action @param {any} candidate @param {AbortSignal} signal */
-  async function notify(action, candidate, signal) {
-    const { title, description } = noticeFor(action)
-    const completed = action.kind === "autoMergeCompleted"
-    const alreadyNotified = readSeen().includes(action.id)
-    let destination = candidate.sessionID
-    const delivery = completed ? await completionDelivery(candidate, action) : null
-    if (delivery) {
-      destination = await delivery.resolveSession()
-      if (!destination) return
-    }
-    signal.throwIfAborted()
-    Notifications.Notify({
-      id: "lazers-review-attention:" + action.id,
-      title,
-      body: description,
-      variant: "default",
-      server: candidate.server,
-      sessionId: destination,
-    })
-    if (!completed) {
-      Toast.Show({ title, description, persistent: true })
-      return
-    }
-    if (!delivery) return
-    signal.throwIfAborted()
-    if (!(await delivery.acknowledge()) || alreadyNotified) return
-    signal.throwIfAborted()
-    if (await delivery.claimToast()) Toast.Show({ title, description, persistent: true })
   }
 
   /** @param {any} candidate @param {AbortSignal} signal */
@@ -268,7 +273,15 @@ function registerReviewAttention(ctx) {
           const useSeen = action.kind !== "autoMergeCompleted"
           if (useSeen && readSeen().includes(action.id)) continue
           try {
-            await notify(action, candidate, signal)
+            const delivery = useSeen ? null : await completionDelivery(candidate, action)
+            await deliverNotice(
+              { Notifications, Toast },
+              action,
+              candidate,
+              signal,
+              delivery,
+              readSeen().includes(action.id),
+            )
           } catch {
             continue
           }
@@ -329,4 +342,4 @@ function registerReviewAttention(ctx) {
   }
 }
 
-module.exports = { registerReviewAttention, reviewAttentionCandidates, noticeFor }
+module.exports = { registerReviewAttention, reviewAttentionCandidates, noticeFor, deliverNotice }

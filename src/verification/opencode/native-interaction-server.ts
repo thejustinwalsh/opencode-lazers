@@ -393,7 +393,7 @@ export class NativeInteractionBroker {
       binding.candidate.pluginEntry !==
         join(resolve(binding.candidate.workspace), "src", "index.ts") ||
       binding.candidate.guiEntry !==
-        join(resolve(binding.candidate.workspace), "dist", "gui-experimental.cjs") ||
+        join(resolve(binding.candidate.workspace), "desktop", "rune", "plugin.toml") ||
       !binding.target.desktopBundle.endsWith(".app") ||
       !binding.desktop.command.includes(
         join(binding.target.desktopBundle, "Contents", "MacOS", "OpenCode"),

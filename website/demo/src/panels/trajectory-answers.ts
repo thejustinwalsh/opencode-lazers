@@ -2,15 +2,12 @@ import type { TaskState } from "../../../../src/runner/schema.ts"
 import { T0 } from "../story.ts"
 
 /**
- * Pure answers for the Trajectory panel: a compact description of one task's recorded work at one
- * moment, expanded into the rows of the four `trajectory.*` stream sources (and `tasks.schedule`)
- * the real panel reads. No browser or Solid code, so the build script can validate it.
+ * Recorded task data for the native Trajectory timeline.
  *
  * All times are seconds after the work began; the work began six minutes before the story's
  * wall-clock origin, so every recorded time is in the story's past.
  */
 export interface DemoCall {
-  /** Stable name; `markID` turns it into the id of its mark on the timeline. */
   key: string
   attempt: 1 | 2
   tool: "Read" | "Grep" | "Edit" | "Bash"
@@ -64,7 +61,6 @@ export interface TrajectoryData {
   others: DemoOtherTask[]
 }
 
-export const PROJECT = { canonical: "/workspace/lazers-demo", id: "demo-project" }
 const SEC = 1000
 const WORK_START = T0 - 360 * SEC
 export const when = (seconds: number) => WORK_START + Math.round(seconds * SEC)
@@ -72,7 +68,6 @@ export const sessionOf = (attempt: number) => `ses-worker-${attempt}`
 export const callID = (call: Pick<DemoCall, "key">) => `call-${call.key}`
 
 /** The id of a call's mark on the timeline (`data-mark-id`), for the story's selectors. */
-export const markID = (attempt: 1 | 2, key: string) => `${sessionOf(attempt)}:tool:call-${key}`
 /** RFC 4122 v4-shaped ids, stable per kind and number. */
 const uid = (kind: number, n: number) =>
   `${kind.toString(16).padStart(8, "0")}-0000-4000-8000-${n.toString(16).padStart(12, "0")}`

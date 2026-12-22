@@ -37,7 +37,7 @@ import type { DemoTask } from "./tasks-answers.ts"
 /**
  * Pure answers for the Models panel: a compact description of the project's models at one moment,
  * expanded into the exact contract shapes (`lazers.models`, `lazers.models.decision.v2`, plus the
- * tasks and trajectory reads the panel makes for its task filter). No browser or Solid code, so
+ * tasks and trajectory reads the panel makes for its task filter). No browser dependencies, so
  * the build script can validate it. Model names, context sizes and per-token prices are the
  * OpenRouter model catalog's published figures as this product recorded them (provenance in
  * stories/models.ts); every run, count and token figure is an invented fixture about a fictional

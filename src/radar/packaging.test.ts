@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import * as gui from "@opencode/plugin/gui"
+import * as gui from "@opencode/plugin/gui/main"
 import * as effect from "effect"
 import type { MainContext } from "@opencode/plugin/gui/main"
 import type { RadarLayoutInput, RadarLayoutResult } from "./layout-ipc.ts"
@@ -19,7 +19,7 @@ test("Desktop's filename-free bundle evaluator registers and runs the self-conta
     entrypoints: [fileURLToPath(new URL("./layout-main.ts", import.meta.url))],
     target: "node",
     format: "cjs",
-    external: ["effect", "@opencode/plugin/gui"],
+    external: ["effect", "@opencode/plugin/gui/main"],
     define: { __LAZERS_RADAR_WORKER_SOURCE__: JSON.stringify(source) },
   })
   expect(bundle.success).toBe(true)
@@ -32,7 +32,7 @@ test("Desktop's filename-free bundle evaluator registers and runs the self-conta
   const native = createRequire(import.meta.url)
   new Function("require", "module", "exports", await bundle.outputs[0]!.text())(
     (name: string) => {
-      if (name === "@opencode/plugin/gui") return gui
+      if (name === "@opencode/plugin/gui/main") return gui
       if (name === "effect") return effect
       return native(name)
     },

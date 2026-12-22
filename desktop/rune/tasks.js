@@ -7,7 +7,7 @@ const { renderTasksList } = require("./tasks-list")
 const { renderTaskDetail, textControl } = require("./task-detail")
 const { registerTaskTrajectory } = require("./task-trajectory")
 
-/** Blend the same host hues as the Solid tool-call track. @param {string} interactive @param {string} critical */
+/** Blend host hues for the tool-call track. @param {string} interactive @param {string} critical */
 function mixTrackInk(interactive, critical) {
   if (!/^#[0-9a-f]{8}$/i.test(interactive) || !/^#[0-9a-f]{8}$/i.test(critical))
     return "text-interactive"

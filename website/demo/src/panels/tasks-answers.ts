@@ -20,7 +20,7 @@ import { taskStreams } from "./tasks-streams.ts"
 
 /**
  * Pure answers for the Tasks panel: a compact description of the tasks at one moment, expanded
- * into the exact contract shapes the real panel reads (its streams and `lazers.tasks`). No browser or Solid code, so the build script can validate it.
+ * into the exact contract shapes the real panel reads (its streams and `lazers.tasks`). No browser dependencies, so the build script can validate it.
  */
 export interface DemoTask {
   /** Reference number: 204 is LZ-204. */
@@ -295,7 +295,7 @@ export function tasksChanged(emit: (type: string, data: unknown) => void) {
   emit("rpc.lazers.tasks.changed", { projectDirectory: PROJECT.canonical, version: Date.now() })
 }
 
-/** Read-only browser playground RPCs, sharing the Solid stories' answer builders. */
+/** Read-only browser playground RPCs, sharing the story data. */
 export function nativeRead(
   data: TasksData,
   method: string,

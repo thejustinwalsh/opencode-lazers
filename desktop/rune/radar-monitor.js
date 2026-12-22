@@ -5,7 +5,7 @@ const kit = require("./radar-kit")
 const metrics = require("./ui-metrics").radar
 
 /**
- * The Monitor list (`RadarMonitorView`'s session rows, `src/radar/monitor-view.tsx`): the current
+ * The Monitor list: the current
  * Architect first, workers nested under it behind a guide line, and under each session its
  * concurrent activity lane, the calls still running plus the one that finished last.
  *

@@ -4,8 +4,8 @@ const ui = require("@opencode/ui")
 const metrics = require("./ui-metrics").radar
 
 /**
- * The Map canvas (`src/radar/map-view.tsx`): the compact org tree placed by the canonical
- * `layoutMap`, drawn with pinned boxes where the Solid view drew one SVG.
+ * The Map canvas: the compact org tree placed by the canonical
+ * `layoutMap`, drawn with pinned boxes on a shared canvas.
  *
  * ```
  * layoutMap ─► nodes (x, y, width, height) ─► a bordered box each, its two lines of text pinned

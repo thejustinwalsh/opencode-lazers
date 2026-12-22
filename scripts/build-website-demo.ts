@@ -4,16 +4,14 @@
  *
  * 1. Compiles every story (website/demo/stories) and validates each state's reads against the
  *    panel read contracts' schemas. A contract change that a story no longer satisfies fails here.
- * 2. Builds the demo entry with Vite (relative base) using the repo's solid-js and the real panels.
+ * 2. Builds the demo entry with Vite (relative base) for the shared Rune runtime.
  * 3. Writes the compiled stories as JSON beside it and prints the byte cost.
  */
 import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises"
-import { existsSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 import { fileURLToPath } from "node:url"
 import { join } from "node:path"
 import { build } from "vite"
-import solid from "vite-plugin-solid"
 import { compile, dataAt } from "../website/demo/src/story.ts"
 import { readers, stories } from "../website/demo/stories/index.ts"
 import { DEMOS } from "../website/src/demos.ts"
@@ -104,12 +102,6 @@ await build({
   configFile: false,
   base: "./",
   logLevel: "warn",
-  plugins: [solid()],
-  define: {
-    __RUNE__: JSON.stringify(existsSync(join(outDir, "../rune/runtime.bin"))),
-    "process.env.NODE_ENV": JSON.stringify("production"),
-    __LAZERS_RADAR_WORKER_SOURCE__: JSON.stringify(""),
-  },
   resolve: { conditions: ["module", "browser", "development|production"] },
   build: { outDir, emptyOutDir: true, target: "es2022", chunkSizeWarningLimit: 4000 },
 })

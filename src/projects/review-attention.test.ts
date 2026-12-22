@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test"
-import { notifyReviewAttention, reviewAttentionNotice } from "./review-attention.tsx"
+import {
+  notifyReviewAttention,
+  reviewAttentionNotice,
+} from "./review-attention/notification.fixture.ts"
 import type { MountedSession, SessionRef } from "@opencode/plugin/gui"
 import { reviewAttentionCandidates } from "./review-attention/candidates.ts"
 import {
@@ -30,9 +33,9 @@ test("review readiness uses GUI attention without invoking a session turn", asyn
   const notifications: unknown[] = []
   await notifyReviewAttention(
     {
-      toast: { show: (value: unknown) => toasts.push(value) } as never,
-      attention: {
-        notify: async (value: unknown) => {
+      Toast: { Show: (value: unknown) => toasts.push(value) } as never,
+      Notifications: {
+        Notify: (value: unknown) => {
           notifications.push(value)
           return { notification: true, sound: true }
         },
@@ -46,10 +49,10 @@ test("review readiness uses GUI attention without invoking a session turn", asyn
     {
       id: "lazers-review-attention:action-1",
       title: "PR #42 ready to merge",
-      message:
-        "All configured checks and approvals are complete. Open the task to inspect the current GitHub state.",
+      body: "All configured checks and approvals are complete. Open the task to inspect the current GitHub state.",
       variant: "default",
-      session: { server: "sidecar", id: "session-1" },
+      server: "sidecar",
+      sessionId: "session-1",
     },
   ])
 })

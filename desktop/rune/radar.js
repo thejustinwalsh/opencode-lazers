@@ -13,8 +13,7 @@ const inspector = require("./radar-inspector")
 const metrics = require("./ui-metrics").radar
 
 /**
- * The native Radar panel: the Solid panel's three views (`src/radar/panel.tsx`,
- * `monitor-view.tsx`) over the same stored rows and the same projections.
+ * Radar renders three views over shared stored rows and projections.
  *
  * ```
  * streams (radar-monitor-data.js) ─► assembleLive ─► RadarLive
@@ -358,7 +357,7 @@ function createRadar(ctx, options = {}) {
     return derived
   }
 
-  /** What the pane describes, as the Solid view decides it. @param {any} d */
+  /** What the pane describes. @param {any} d */
   function selection(d) {
     const mode = viewMode()
     const sessions = d.live?.sessions ?? []
