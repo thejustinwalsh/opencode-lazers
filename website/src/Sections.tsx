@@ -739,8 +739,8 @@ export function Parts() {
                   tokens and green highlights additions.
                 </p>
                 <p {...stylex.props(s.body)}>
-                  In v0.4.2, the panel is called Changes. File links open the current checkout or
-                  OpenCode’s active diff.
+                  In v0.4.3, the panel is called Changes. File links open the current checkout. Open
+                  session diff shows the active session’s changes.
                 </p>
               </div>
             </Demo>
