@@ -86,6 +86,34 @@ try {
           el.contentWindow.postMessage({ demo: true, type: "pause" }, location.origin),
         )
       }
+      if (!reduced && deviceScaleFactor === 1) {
+        // Exercise the page's viewport observer and the real canvas gesture handlers.
+        await page.setViewportSize({ width: 1024, height: 800 })
+        await page.goto("https://demo.localhost/index.html")
+        await page.evaluate(() => document.fonts.ready)
+        for (const [id, story] of [
+          ["scheduler", "hero"],
+          ["radar", "radar"],
+        ]) {
+          const panel = page.locator("#" + id + " button img")
+          await panel.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }))
+          await page.waitForFunction((story) => {
+            const frame = document.querySelector("iframe")
+            return frame?.dataset.story === story && !frame.hidden && frame.style.opacity === "1"
+          }, story)
+          assert.equal(await page.locator("iframe").count(), 1)
+          const rect = await panel.boundingBox()
+          const y = await page.evaluate(() => scrollY)
+          await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2)
+          await page.mouse.wheel(0, 60)
+          await page.waitForFunction((y) => scrollY > y, y, { timeout: 3000 })
+          await page
+            .locator("#" + id + ' li:nth-child(2) button[aria-current="step"]')
+            .waitFor({ timeout: 12000 })
+        }
+        await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }))
+        await page.locator("iframe").waitFor({ state: "hidden" })
+      }
       await page.close()
     }
     console.log(deviceScaleFactor)

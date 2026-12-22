@@ -25,7 +25,18 @@ function send() {
   )
   target.chapter = undefined
 }
-export function preload() {
+const nearby = new Set<string>()
+function warm() {
+  if (!listening) return
+  for (const story of nearby)
+    frame?.contentWindow?.postMessage({ demo: true, type: "preload", story }, location.origin)
+  nearby.clear()
+}
+export function preload(story?: string) {
+  if (story) {
+    nearby.add(story)
+    warm()
+  }
   if (frame) return
   frame = document.createElement("iframe")
   frame.src = new URL("demo/index.html#shared", document.baseURI).href
@@ -75,6 +86,7 @@ window.addEventListener("message", (event) => {
     return
   if (event.data.type === "listening") {
     listening = true
+    warm()
     send()
   }
   if (event.data.type === "fallback") {

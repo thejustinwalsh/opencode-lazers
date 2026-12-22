@@ -41,7 +41,7 @@ const w203 = (state: DemoWorker["state"], calls: DemoCall[], extra: Partial<Demo
     n: 203,
     title: q203.title,
     state,
-    startedAt: 5_500,
+    startedAt: -9_000,
     model: spark("medium"),
     calls,
     toolCount: calls.length,
@@ -62,15 +62,21 @@ const architect = (calls: DemoCall[], updatedAt: number): RadarData["architect"]
   updatedAt,
 })
 
+const reading = w203("running", [{ tool: "read", path: "src/ui/status-bar.tsx", at: -500 }])
+const editing = w203("running", [
+  { tool: "read", path: "src/ui/status-bar.tsx", at: -500, ms: 500 },
+  { tool: "edit", path: "src/ui/status-bar.tsx", op: "edit", at: 1_500 },
+])
 const initial: RadarData = {
   rev: 1,
-  architect: architect([dispatch(202, -4_000)], -3_300),
+  architect: architect([dispatch(202, -360_000), dispatch(203, -9_000)], -8_300),
   workers: [
     w202([...w202calls, { tool: "edit", path: "src/sync/upload.ts", op: "edit", at: -1_500 }], 11),
+    reading,
   ],
   needsYou: [],
   failed: [],
-  queued: [q203, q204],
+  queued: [q204],
 }
 
 /* 3.0 s: the edit lands and the worker runs the tests. */
@@ -86,14 +92,6 @@ const tests = (ms?: number, failed?: string): DemoCall => ({
   ...(failed ? { failed } : {}),
 })
 
-/* 5.5 s: the next task starts on a second worker. */
-const startCalls203: DemoCall[] = []
-/* 7.5 s: it reads the status bar and starts editing. */
-const calls203a: DemoCall[] = [
-  { tool: "read", path: "src/ui/status-bar.tsx", at: 7_000, ms: 500 },
-  { tool: "edit", path: "src/ui/status-bar.tsx", op: "edit", at: 7_500 },
-]
-
 /* 11.5 s: LZ-202's test run fails, and it edits again. */
 const failure = "1 test failed: retry delay did not double"
 const w202failed: DemoCall[] = [
@@ -102,15 +100,15 @@ const w202failed: DemoCall[] = [
   { tool: "edit", path: "src/sync/upload.ts", op: "edit", at: 11_400 },
 ]
 const calls203b: DemoCall[] = [
-  { tool: "read", path: "src/ui/status-bar.tsx", at: 7_000, ms: 500 },
-  { tool: "edit", path: "src/ui/status-bar.tsx", op: "edit", at: 7_500, ms: 1_800 },
+  { tool: "read", path: "src/ui/status-bar.tsx", at: -500, ms: 500 },
+  { tool: "edit", path: "src/ui/status-bar.tsx", op: "edit", at: 1_500, ms: 7_800 },
   { tool: "bash", detail: "bun typecheck", at: 14_000 },
 ]
 
 /* 18 s: LZ-203 stops to ask a question the Architect has to answer. */
 const calls203c: DemoCall[] = [
-  { tool: "read", path: "src/ui/status-bar.tsx", at: 7_000, ms: 500 },
-  { tool: "edit", path: "src/ui/status-bar.tsx", op: "edit", at: 7_500, ms: 1_800 },
+  { tool: "read", path: "src/ui/status-bar.tsx", at: -500, ms: 500 },
+  { tool: "edit", path: "src/ui/status-bar.tsx", op: "edit", at: 1_500, ms: 7_800 },
   { tool: "bash", detail: "bun typecheck", at: 14_000, ms: 3_200 },
   { tool: "question", detail: "Show the offline state as an icon or as text?", at: 17_800 },
 ]
@@ -155,11 +153,11 @@ export default defineStory<RadarData>({
   chapters: [
     {
       name: "start",
-      caption: "Each row shows the worker, model, status, and current tool call.",
+      caption: "Flow connects each session to its model and tools.",
     },
     {
       name: "inspect",
-      caption: "Flow shows which tools each session calls.",
+      caption: "Monitor shows the current call and elapsed time for each worker.",
     },
     {
       name: "attention",
@@ -168,7 +166,7 @@ export default defineStory<RadarData>({
     },
     {
       name: "finish",
-      caption: "Map groups workers by activity.",
+      caption: "Map shows the sessions under Architect and the tasks still queued.",
       setup: projectScope,
     },
   ],
@@ -177,22 +175,7 @@ export default defineStory<RadarData>({
     {
       at: 3_000,
       data: set(2, {
-        architect: architect([dispatch(202, -4_000)], -3_300),
-        workers: [w202([...w202tests, tests()], 12)],
-      }),
-    },
-    {
-      at: 5_500,
-      data: set(3, {
-        architect: architect([dispatch(203, 5_200)], 5_900),
-        workers: [w202([...w202tests, tests(2_500)], 12), w203("preparing", startCalls203)],
-        queued: [q204],
-      }),
-    },
-    {
-      at: 7_500,
-      data: set(4, {
-        workers: [w202([...w202tests, tests(2_500)], 12), w203("running", calls203a)],
+        workers: [w202([...w202tests, tests()], 12), editing],
       }),
     },
     { at: 8_000, actions: [{ do: "hover", sel: '[data-session-id="ses-worker-202"]' }] },

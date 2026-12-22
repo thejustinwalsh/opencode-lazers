@@ -38,8 +38,8 @@ const s = stylex.create({
     backgroundColor: color.paper,
     color: color.ink,
     paddingInline: "clamp(18px, 4vw, 64px)",
-    paddingBlockStart: "clamp(72px, 9vw, 140px)",
-    paddingBlockEnd: "clamp(64px, 8vw, 128px)",
+    paddingBlockStart: "clamp(52px, 6vw, 96px)",
+    paddingBlockEnd: "clamp(48px, 6vw, 96px)",
   },
   inner: {
     position: "relative",
@@ -147,20 +147,20 @@ const Code = ({ children }: { children: string }) => (
 const lp = stylex.create({
   top: {
     display: "grid",
-    gridTemplateColumns: { default: "minmax(0,1fr)", [bp.wide]: "minmax(0,1fr) minmax(0,1fr)" },
-    gap: { default: 24, [bp.wide]: "4vw" },
-    alignItems: "end",
+    gridTemplateColumns: { default: "minmax(0,1fr)", [bp.panels]: "minmax(0,1fr) minmax(0,1fr)" },
+    gap: { default: 24, [bp.panels]: "4vw" },
+    alignItems: "center",
   },
   topCopy: {
     display: "grid",
     gap: 16,
-    borderInlineStart: { default: "none", [bp.wide]: "3px solid #13095E" },
-    paddingInlineStart: { default: 0, [bp.wide]: "2vw" },
+    borderInlineStart: { default: "none", [bp.panels]: "3px solid #13095E" },
+    paddingInlineStart: { default: 0, [bp.panels]: "2vw" },
   },
   track: {
     position: "relative",
     display: "grid",
-    gridTemplateColumns: { default: "1fr", [bp.wide]: "repeat(4, 1fr)" },
+    gridTemplateColumns: { default: "1fr", [bp.panels]: "repeat(4, 1fr)" },
     columnGap: "5vw",
     rowGap: 46,
     marginBlockStart: "clamp(48px, 6vw, 96px)",
@@ -184,7 +184,7 @@ const lp = stylex.create({
     boxShadow: "6px 8px 0 #A3A5F9",
   },
   plateYou: { backgroundColor: color.magenta, boxShadow: "6px 8px 0 #13095E" },
-  name: { fontSize: "clamp(34px, 3.2vw, 50px)", textTransform: "none" },
+  name: { fontSize: "clamp(27px, 3.2vw, 50px)", textTransform: "none" },
   verb: {
     fontFamily: type.face,
     fontStretch: "75%",
@@ -203,12 +203,12 @@ const lp = stylex.create({
     display: "flex",
     alignItems: "center",
     pointerEvents: "none",
-    top: { default: "auto", [bp.wide]: "clamp(44px, 4vw, 62px)" },
-    bottom: { default: -40, [bp.wide]: "auto" },
-    left: { default: 22, [bp.wide]: "calc(100% + 0.6vw)" },
-    width: { default: 34, [bp.wide]: "3.8vw" },
-    height: { default: 34, [bp.wide]: 14 },
-    transform: { default: "rotate(90deg)", [bp.wide]: "none" },
+    top: { default: "auto", [bp.panels]: "clamp(44px, 4vw, 62px)" },
+    bottom: { default: -40, [bp.panels]: "auto" },
+    left: { default: 22, [bp.panels]: "calc(100% + 0.6vw)" },
+    width: { default: 34, [bp.panels]: "3.8vw" },
+    height: { default: 34, [bp.panels]: 14 },
+    transform: { default: "rotate(90deg)", [bp.panels]: "none" },
   },
   shaft: { flex: 1, height: 6, backgroundColor: color.ink },
   head: {
@@ -241,7 +241,7 @@ const lp = stylex.create({
   /* Task inspection panels */
   observers: {
     display: "grid",
-    gridTemplateColumns: { default: "1fr", [bp.wide]: "repeat(3, minmax(0, 1fr))" },
+    gridTemplateColumns: { default: "1fr", [bp.panels]: "repeat(3, minmax(0, 1fr))" },
     gap: { default: 18, [bp.mid]: "3vw" },
     marginBlockStart: "clamp(40px, 5vw, 72px)",
   },
@@ -259,14 +259,14 @@ const lp = stylex.create({
   obsName: { fontSize: "clamp(26px, 2.2vw, 34px)", textTransform: "none" },
   obsText: { fontSize: "clamp(15px, 1.05vw, 17px)", lineHeight: 1.45 },
   cat: {
-    left: { default: "-16vw", [bp.wide]: "-4vw" },
-    bottom: { default: "-6vw", [bp.wide]: "-3vw" },
-    width: { default: "44vw", [bp.wide]: "15vw" },
-    height: { default: "42vw", [bp.wide]: "14.4vw" },
+    left: { default: "-16vw", [bp.panels]: "-4vw" },
+    bottom: { default: "-6vw", [bp.panels]: "-3vw" },
+    width: { default: "44vw", [bp.panels]: "15vw" },
+    height: { default: "42vw", [bp.panels]: "14.4vw" },
   },
   field: { left: 0, bottom: 0, width: "40vw", height: "26vw" },
   /* Leave the peeking cat its own band so it never sits under copy. */
-  section: { paddingBlockEnd: { default: "40vw", [bp.wide]: "13vw" } },
+  section: { paddingBlockEnd: { default: "min(40vw,220px)", [bp.panels]: "13vw" } },
 })
 
 const stations = [
@@ -405,23 +405,19 @@ export function Loop() {
 const pt = stylex.create({
   grid: {
     display: "grid",
-    gap: "clamp(48px, 6vw, 92px)",
+    gap: "clamp(32px, 4vw, 60px)",
     marginBlockStart: "clamp(40px, 5vw, 80px)",
   },
   spread: {
     display: "grid",
-    gridTemplateColumns: { default: "minmax(0,1fr)", [bp.wide]: "minmax(0,1fr) minmax(0,1fr)" },
+    gridTemplateColumns: { default: "minmax(0,1fr)", [bp.panels]: "minmax(0,1fr) minmax(0,1fr)" },
     alignItems: "start",
-    gap: { default: 28, [bp.wide]: "6vw" },
+    gap: { default: 28, [bp.panels]: "6vw" },
     paddingBlockStart: 28,
     borderBlockStart: "3px solid #13095E",
   },
   copy: { display: "grid", gap: 18, minWidth: 0 },
-  flip: {
-    gridColumn: { default: "auto", [bp.wide]: "2" },
-    gridRow: { default: "auto", [bp.wide]: "1" },
-  },
-  demo: { width: "100%", maxWidth: 446, justifySelf: "center", minWidth: 0 },
+  panel: { paddingBlockStart: 28, borderBlockStart: "3px solid #13095E", minWidth: 0 },
   nameRow: { display: "flex", alignItems: "flex-end", gap: 14 },
   mark: {
     height: "clamp(36px, 3.4vw, 54px)",
@@ -530,14 +526,16 @@ const pt = stylex.create({
   indent1: { marginInlineStart: "1.5em" },
   indent2: { marginInlineStart: "3em" },
   cat: {
-    left: { default: "-14vw", [bp.wide]: "-3.6vw" },
-    top: { default: "auto", [bp.wide]: "46%" },
-    bottom: { default: "-4vw", [bp.wide]: "auto" },
-    width: { default: "36vw", [bp.wide]: "10.5vw" },
-    height: { default: "34vw", [bp.wide]: "10vw" },
+    left: { default: "-14vw", [bp.panels]: "-3.6vw" },
+    top: { default: "auto", [bp.panels]: "46%" },
+    bottom: { default: "-4vw", [bp.panels]: "auto" },
+    width: { default: "36vw", [bp.panels]: "10.5vw" },
+    height: { default: "34vw", [bp.panels]: "10vw" },
   },
   field: { right: 0, top: 0, width: "34vw", height: "22vw" },
-  section: { paddingBlockEnd: { default: "33vw", [bp.wide]: "clamp(64px, 8vw, 128px)" } },
+  section: {
+    paddingBlockEnd: { default: "min(33vw,190px)", [bp.panels]: "clamp(48px, 6vw, 96px)" },
+  },
   dotsTR: {
     maskImage: "linear-gradient(215deg, #000 10%, transparent 65%)",
     WebkitMaskImage: "linear-gradient(215deg, #000 10%, transparent 65%)",
@@ -562,8 +560,9 @@ export function Parts() {
       <div {...stylex.props(s.inner)}>
         <Heading id="parts-title">OpenCode panels</Heading>
         <p {...stylex.props(s.body)}>
-          These demos run the Rune panels in WebAssembly with sample data. A click or tap pauses
-          playback. Playback resumes after 90 seconds of inactivity.
+          These demos run the Rune panels in WebAssembly with sample data. The most visible panel
+          plays automatically. Click or tap to take control. Playback resumes after 90 seconds of
+          inactivity.
         </p>
 
         <div {...stylex.props(pt.grid)}>
@@ -612,143 +611,139 @@ export function Parts() {
             </div>
           </article>
 
-          <article id="scheduler" aria-labelledby="scheduler-title" {...stylex.props(pt.spread)}>
-            <div {...stylex.props(pt.copy)}>
-              <div {...stylex.props(pt.nameRow)}>
-                <img src={flag} alt="" {...stylex.props(pt.mark)} />
-                <h3 id="scheduler-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
-                  Scheduler
-                </h3>
+          <article id="scheduler" aria-labelledby="scheduler-title" {...stylex.props(pt.panel)}>
+            <Demo def={DEMOS.tasks} label="Live demo of the Tasks panel">
+              <div {...stylex.props(pt.copy)}>
+                <div {...stylex.props(pt.nameRow)}>
+                  <img src={flag} alt="" {...stylex.props(pt.mark)} />
+                  <h3 id="scheduler-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
+                    Scheduler
+                  </h3>
+                </div>
+                <p {...stylex.props(pt.deck)}>Git worktrees and shared checkouts</p>
+                <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
+                <p {...stylex.props(s.body)}>
+                  Isolated tasks run in parallel in separate Git worktrees, even when they edit the
+                  same files. Shared tasks run sequentially in one checkout. Dependent pull requests
+                  use <Code>gh stack</Code>.
+                </p>
+                <p {...stylex.props(s.body)}>
+                  The Tasks panel shows dependencies, attempts, worker sessions, and linked pull
+                  requests.
+                </p>
+                <ul aria-label="Task state filters" {...stylex.props(pt.states)}>
+                  <li {...stylex.props(pt.state)}>Open</li>
+                  <li {...stylex.props(pt.state)}>Queued</li>
+                  <li {...stylex.props(pt.state, pt.stateLive)}>Running</li>
+                  <li {...stylex.props(pt.state)}>Blocked / waiting</li>
+                  <li {...stylex.props(pt.state)}>Paused</li>
+                  <li {...stylex.props(pt.state, pt.stateDone)}>Completed</li>
+                  <li {...stylex.props(pt.state, pt.stateDone)}>Accepted</li>
+                  <li {...stylex.props(pt.state, pt.stateDone)}>Integrated</li>
+                  <li {...stylex.props(pt.state, pt.stateBad)}>Failed / exhausted</li>
+                  <li {...stylex.props(pt.state)}>Cancelled</li>
+                  <li {...stylex.props(pt.state)}>All</li>
+                </ul>
               </div>
-              <p {...stylex.props(pt.deck)}>Git worktrees and shared checkouts</p>
-              <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
-              <p {...stylex.props(s.body)}>
-                Isolated tasks run in parallel in separate Git worktrees, even when they edit the
-                same files. Shared tasks run sequentially in one checkout. Dependent pull requests
-                use <Code>gh stack</Code>.
-              </p>
-              <p {...stylex.props(s.body)}>
-                The Tasks panel shows dependencies, attempts, worker sessions, and linked pull
-                requests.
-              </p>
-              <ul aria-label="Task state filters" {...stylex.props(pt.states)}>
-                <li {...stylex.props(pt.state)}>Open</li>
-                <li {...stylex.props(pt.state)}>Queued</li>
-                <li {...stylex.props(pt.state, pt.stateLive)}>Running</li>
-                <li {...stylex.props(pt.state)}>Blocked / waiting</li>
-                <li {...stylex.props(pt.state)}>Paused</li>
-                <li {...stylex.props(pt.state, pt.stateDone)}>Completed</li>
-                <li {...stylex.props(pt.state, pt.stateDone)}>Accepted</li>
-                <li {...stylex.props(pt.state, pt.stateDone)}>Integrated</li>
-                <li {...stylex.props(pt.state, pt.stateBad)}>Failed / exhausted</li>
-                <li {...stylex.props(pt.state)}>Cancelled</li>
-                <li {...stylex.props(pt.state)}>All</li>
-              </ul>
-            </div>
-            <div {...stylex.props(pt.demo)}>
-              <Demo def={DEMOS.tasks} label="Live demo of the Tasks panel" />
-            </div>
+            </Demo>
           </article>
 
-          <article id="radar" aria-labelledby="radar-title" {...stylex.props(pt.spread)}>
-            <div {...stylex.props(pt.copy, pt.flip)}>
-              <div {...stylex.props(pt.nameRow)}>
-                <img src={corner} alt="" {...stylex.props(pt.mark)} />
-                <h3 id="radar-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
-                  Radar
-                </h3>
+          <article id="radar" aria-labelledby="radar-title" {...stylex.props(pt.panel)}>
+            <Demo def={DEMOS.radar} label="Live demo of the Radar panel" flip>
+              <div {...stylex.props(pt.copy)}>
+                <div {...stylex.props(pt.nameRow)}>
+                  <img src={corner} alt="" {...stylex.props(pt.mark)} />
+                  <h3 id="radar-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
+                    Radar
+                  </h3>
+                </div>
+                <p {...stylex.props(pt.deck)}>Live session activity</p>
+                <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
+                <p {...stylex.props(s.body)}>
+                  Radar shows activity for a session or project. Developer mode exposes XState
+                  transitions in a local browser.
+                </p>
+                <dl {...stylex.props(pt.spec)}>
+                  <dt {...stylex.props(pt.specTerm)}>Monitor</dt>
+                  <dd {...stylex.props(pt.specDef)}>
+                    Live worker sessions, assigned models, in-flight tool calls, held questions, and
+                    elapsed time
+                  </dd>
+                  <dt {...stylex.props(pt.specTerm)}>Map</dt>
+                  <dd {...stylex.props(pt.specDef)}>
+                    Session hierarchy, workers, and queued or blocked tasks
+                  </dd>
+                  <dt {...stylex.props(pt.specTerm)}>Flow</dt>
+                  <dd {...stylex.props(pt.specDef)}>
+                    Connections between sessions, models, tools, and services
+                  </dd>
+                </dl>
               </div>
-              <p {...stylex.props(pt.deck)}>Live session activity</p>
-              <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
-              <p {...stylex.props(s.body)}>
-                Radar shows activity for a session or project. Developer mode exposes XState
-                transitions in a local browser.
-              </p>
-              <dl {...stylex.props(pt.spec)}>
-                <dt {...stylex.props(pt.specTerm)}>Monitor</dt>
-                <dd {...stylex.props(pt.specDef)}>
-                  Live worker sessions, assigned models, in-flight tool calls, held questions, and
-                  elapsed time
-                </dd>
-                <dt {...stylex.props(pt.specTerm)}>Map</dt>
-                <dd {...stylex.props(pt.specDef)}>
-                  Session hierarchy, workers, and queued or blocked tasks
-                </dd>
-                <dt {...stylex.props(pt.specTerm)}>Flow</dt>
-                <dd {...stylex.props(pt.specDef)}>
-                  Connections between sessions, models, tools, and services
-                </dd>
-              </dl>
-            </div>
-            <div {...stylex.props(pt.demo)}>
-              <Demo def={DEMOS.radar} label="Live demo of the Radar panel" />
-            </div>
+            </Demo>
           </article>
 
-          <article id="trajectory" aria-labelledby="trajectory-title" {...stylex.props(pt.spread)}>
-            <div {...stylex.props(pt.copy)}>
-              <div {...stylex.props(pt.nameRow)}>
-                <img src={stripesMark} alt="" {...stylex.props(pt.mark)} />
-                <h3 id="trajectory-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
-                  Trajectory
-                </h3>
+          <article id="trajectory" aria-labelledby="trajectory-title" {...stylex.props(pt.panel)}>
+            <Demo def={DEMOS.trajectory} label="Live demo of the Trajectory panel">
+              <div {...stylex.props(pt.copy)}>
+                <div {...stylex.props(pt.nameRow)}>
+                  <img src={stripesMark} alt="" {...stylex.props(pt.mark)} />
+                  <h3 id="trajectory-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
+                    Trajectory
+                  </h3>
+                </div>
+                <p {...stylex.props(pt.deck)}>Timeline and event log</p>
+                <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
+                <p {...stylex.props(s.body)}>
+                  Each bar represents a task attempt. The rows beneath it line up tool calls and
+                  verification checks by time.
+                </p>
+                <ul aria-label="What a trajectory holds" {...stylex.props(pt.tree)}>
+                  <li {...stylex.props(pt.treeRow)}>
+                    <span {...stylex.props(pt.treeKey)}>Zoom</span>
+                    <span>Separate overlapping calls or fit the whole run in view.</span>
+                  </li>
+                  <li {...stylex.props(pt.treeRow, pt.indent1)}>
+                    <span {...stylex.props(pt.treeKey)}>Events</span>
+                    <span>Filter the log by tool calls, checks, or errors.</span>
+                  </li>
+                  <li {...stylex.props(pt.treeRow, pt.indent2)}>
+                    <span {...stylex.props(pt.treeKey)}>Details</span>
+                    <span>Select a marker to inspect the recorded event.</span>
+                  </li>
+                  <li {...stylex.props(pt.treeRow, pt.indent2)}>
+                    <span {...stylex.props(pt.treeKey)}>Usage</span>
+                    <span>Compare models and token counts across attempts.</span>
+                  </li>
+                </ul>
               </div>
-              <p {...stylex.props(pt.deck)}>Task history</p>
-              <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
-              <p {...stylex.props(s.body)}>
-                Trajectory plots tool calls, errors, and check results on a timeline for each
-                attempt.
-              </p>
-              <ul aria-label="What a trajectory holds" {...stylex.props(pt.tree)}>
-                <li {...stylex.props(pt.treeRow)}>
-                  <span {...stylex.props(pt.treeKey)}>Task</span>
-                  <span>Task title, reference, and current state</span>
-                </li>
-                <li {...stylex.props(pt.treeRow, pt.indent1)}>
-                  <span {...stylex.props(pt.treeKey)}>Attempt</span>
-                  <span>Duration and outcome of each run, including retries</span>
-                </li>
-                <li {...stylex.props(pt.treeRow, pt.indent2)}>
-                  <span {...stylex.props(pt.treeKey)}>Check</span>
-                  <span>Recorded checks and their results</span>
-                </li>
-                <li {...stylex.props(pt.treeRow, pt.indent2)}>
-                  <span {...stylex.props(pt.treeKey)}>Usage</span>
-                  <span>Token totals by attempt when usage is available</span>
-                </li>
-              </ul>
-            </div>
-            <div {...stylex.props(pt.demo)}>
-              <Demo def={DEMOS.trajectory} label="Live demo of the Trajectory panel" />
-            </div>
+            </Demo>
           </article>
-          <article id="changes" aria-labelledby="changes-title" {...stylex.props(pt.spread)}>
-            <div {...stylex.props(pt.copy, pt.flip)}>
-              <div {...stylex.props(pt.nameRow)}>
-                <img src={sparkle} alt="" {...stylex.props(pt.mark)} />
-                <h3 id="changes-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
-                  Semantics
-                </h3>
+          <article id="changes" aria-labelledby="changes-title" {...stylex.props(pt.panel)}>
+            <Demo def={DEMOS.review} label="Live demo of Semantics" flip>
+              <div {...stylex.props(pt.copy)}>
+                <div {...stylex.props(pt.nameRow)}>
+                  <img src={sparkle} alt="" {...stylex.props(pt.mark)} />
+                  <h3 id="changes-title" tabIndex={-1} {...stylex.props(t.display, pt.name)}>
+                    Semantics
+                  </h3>
+                </div>
+                <p {...stylex.props(pt.deck)}>Function signatures and direct callers</p>
+                <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
+                <p {...stylex.props(s.body)}>
+                  LAZERS compares the task’s base and head commits. Tree-sitter parses up to 64
+                  changed files. LAZERS classifies declaration changes and resolves direct calls in
+                  JavaScript, TypeScript and Rust.
+                </p>
+                <p {...stylex.props(s.body)}>
+                  Difftastic identifies edits within function signatures. Red highlights removed
+                  tokens and green highlights additions.
+                </p>
+                <p {...stylex.props(s.body)}>
+                  In v0.4.2, the panel is called Changes. File links open the current checkout or
+                  OpenCode’s active diff.
+                </p>
               </div>
-              <p {...stylex.props(pt.deck)}>Function signatures and direct callers</p>
-              <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleC)} />
-              <p {...stylex.props(s.body)}>
-                LAZERS compares the task’s base and head commits. Tree-sitter parses up to 64
-                changed files. LAZERS classifies declaration changes and resolves direct calls in
-                JavaScript, TypeScript and Rust.
-              </p>
-              <p {...stylex.props(s.body)}>
-                Difftastic identifies edits within function signatures. Red highlights removed
-                tokens and green highlights additions.
-              </p>
-              <p {...stylex.props(s.body)}>
-                In v0.4.2, the panel is called Changes. File links open the current checkout or
-                OpenCode’s active diff.
-              </p>
-            </div>
-            <div {...stylex.props(pt.demo)}>
-              <Demo def={DEMOS.review} label="Live demo of Semantics" />
-            </div>
+            </Demo>
           </article>
         </div>
       </div>
@@ -762,13 +757,13 @@ const ck = stylex.create({
   section: {
     backgroundColor: color.ink,
     color: color.paper,
-    paddingBlockEnd: { default: "30vw", [bp.wide]: "clamp(64px, 8vw, 128px)" },
+    paddingBlockEnd: { default: "min(30vw,180px)", [bp.panels]: "clamp(48px, 6vw, 96px)" },
   },
   h2: { color: color.paper },
   grid: {
     display: "grid",
-    gridTemplateColumns: { default: "minmax(0,1fr)", [bp.wide]: "minmax(0,1fr) minmax(0,1fr)" },
-    gap: { default: 48, [bp.wide]: "5vw" },
+    gridTemplateColumns: { default: "minmax(0,1fr)", [bp.panels]: "minmax(0,1fr) minmax(0,1fr)" },
+    gap: { default: 28, [bp.panels]: "5vw" },
     marginBlockStart: "clamp(32px, 4vw, 64px)",
   },
   statement: {
@@ -783,8 +778,10 @@ const ck = stylex.create({
     maxWidth: "12ch",
     textWrap: "balance",
   },
-  copy: { display: "grid", gap: 18, marginBlockStart: 28, color: color.periSoft },
+  copy: { display: "grid", gap: 14, color: color.periSoft },
+  info: { display: "grid", gap: 16 },
   side: {
+    marginBlockStart: 32,
     display: "grid",
     alignContent: "start",
     gap: 16,
@@ -813,11 +810,11 @@ const ck = stylex.create({
   },
   noteLink: { color: color.cyan, textDecorationColor: color.magenta },
   cat: {
-    left: { default: "auto", [bp.wide]: "auto" },
-    right: { default: "-10vw", [bp.wide]: "-1.4vw" },
-    bottom: { default: "-5vw", [bp.wide]: "-2vw" },
-    width: { default: "34vw", [bp.wide]: "9vw" },
-    height: { default: "32vw", [bp.wide]: "8.6vw" },
+    left: { default: "auto", [bp.panels]: "auto" },
+    right: { default: "-10vw", [bp.panels]: "-1.4vw" },
+    bottom: { default: "-5vw", [bp.panels]: "-2vw" },
+    width: { default: "34vw", [bp.panels]: "9vw" },
+    height: { default: "32vw", [bp.panels]: "8.6vw" },
   },
 })
 
@@ -841,56 +838,55 @@ export function Checked() {
           <Stripes sx={s.h2Stripes} />
         </div>
         <div {...stylex.props(ck.grid)}>
-          <div>
-            <p {...stylex.props(ck.statement)}>Project checks</p>
-            <div {...stylex.props(ck.copy)}>
-              <p {...stylex.props(s.lead)}>
-                LAZERS runs the project’s verification commands after each worker finishes.
-                Trajectory records the results.
-              </p>
-              <p {...stylex.props(s.body)}>
-                <a href={links.fallow} {...stylex.props(ck.noteLink)}>
-                  Fallow
-                </a>{" "}
-                checks for dead code, duplication, and complexity. PR Watch tracks CI checks, review
-                feedback, and merge status.
-              </p>
-            </div>
+          <p {...stylex.props(ck.statement)}>Project checks</p>
+          <div {...stylex.props(ck.copy)}>
+            <p {...stylex.props(s.lead)}>
+              LAZERS runs the project’s verification commands after each worker finishes. Trajectory
+              records the results.
+            </p>
+            <p {...stylex.props(s.body)}>
+              <a href={links.fallow} {...stylex.props(ck.noteLink)}>
+                Fallow
+              </a>{" "}
+              checks for dead code, duplication, and complexity. PR Watch tracks CI checks, review
+              feedback, and merge status.
+            </p>
           </div>
-          <aside id="agents" aria-labelledby="models-title" {...stylex.props(ck.side)}>
-            <h3 id="models-title" {...stylex.props(t.display, ck.sideName)}>
-              Agents
-            </h3>
-            <p {...stylex.props(s.body, ck.sideBody)}>
-              Assignments lists the provider, model, and reasoning effort for each role. Project
-              settings override global defaults.
-            </p>
-            <ul aria-label="Agent roles" {...stylex.props(ck.levels)}>
-              {[
-                ["Architect", "Plans the work and reviews results"],
-                ["Implementor", "Makes the requested changes"],
-                ["Auditor", "Reviews the implementation"],
-                ["Verifier", "Checks the work against the requirements"],
-              ].map(([role, detail]) => (
-                <li key={role} {...stylex.props(ck.level)}>
-                  <span {...stylex.props(ck.levelKey)}>{role}</span>
-                  <span>{detail}</span>
-                </li>
-              ))}
-            </ul>
-            <div {...stylex.props(pt.demo)}>
-              <Demo def={DEMOS.models} label="Live demo of the Agents panel" tone="ink" />
-            </div>
-            <p {...stylex.props(s.body, ck.sideBody)}>
-              Compare estimates cost per accepted task from measured token usage, including retries,
-              and model prices from sources such as{" "}
-              <a href={links.openrouter} {...stylex.props(ck.noteLink)}>
-                OpenRouter
-              </a>
-              .
-            </p>
-          </aside>
         </div>
+        <aside id="agents" aria-labelledby="models-title" {...stylex.props(ck.side)}>
+          <Demo def={DEMOS.models} label="Live demo of the Agents panel" tone="ink">
+            <div {...stylex.props(ck.info)}>
+              <h3 id="models-title" {...stylex.props(t.display, ck.sideName)}>
+                Agents
+              </h3>
+              <p {...stylex.props(s.body, ck.sideBody)}>
+                Assignments lists the provider, model, and reasoning effort for each role. Project
+                settings override global defaults.
+              </p>
+              <ul aria-label="Agent roles" {...stylex.props(ck.levels)}>
+                {[
+                  ["Architect", "Plans the work and reviews results"],
+                  ["Implementor", "Makes the requested changes"],
+                  ["Auditor", "Reviews the implementation"],
+                  ["Verifier", "Checks the work against the requirements"],
+                ].map(([role, detail]) => (
+                  <li key={role} {...stylex.props(ck.level)}>
+                    <span {...stylex.props(ck.levelKey)}>{role}</span>
+                    <span>{detail}</span>
+                  </li>
+                ))}
+              </ul>
+              <p {...stylex.props(s.body, ck.sideBody)}>
+                The Compare view calculates cost per accepted task from token usage across all
+                attempts and model prices from sources such as{" "}
+                <a href={links.openrouter} {...stylex.props(ck.noteLink)}>
+                  OpenRouter
+                </a>
+                .
+              </p>
+            </div>
+          </Demo>
+        </aside>
       </div>
     </section>
   )
@@ -904,7 +900,7 @@ const INSTALL_SH = `opencode plugin add opencode-lazers@${releaseVersion}`
 const in_ = stylex.create({
   top: {
     display: "grid",
-    gridTemplateColumns: { default: "1fr", [bp.wide]: "1fr auto" },
+    gridTemplateColumns: { default: "1fr", [bp.panels]: "1fr auto" },
     alignItems: "end",
     gap: 20,
   },
@@ -912,7 +908,7 @@ const in_ = stylex.create({
     display: "flex",
     flexWrap: "wrap",
     gap: 10,
-    justifyContent: { default: "flex-start", [bp.wide]: "flex-end" },
+    justifyContent: { default: "flex-start", [bp.panels]: "flex-end" },
   },
   fact: {
     fontFamily: type.face,
@@ -929,14 +925,17 @@ const in_ = stylex.create({
   },
   steps: {
     display: "grid",
-    gridTemplateColumns: { default: "minmax(0, 1fr)", [bp.wide]: "minmax(0, 7fr) minmax(0, 5fr)" },
+    gridTemplateColumns: {
+      default: "minmax(0, 1fr)",
+      [bp.panels]: "minmax(0, 7fr) minmax(0, 5fr)",
+    },
     columnGap: "4vw",
     rowGap: 40,
     marginBlockStart: "clamp(36px, 4vw, 64px)",
     counterReset: "step",
   },
   step: { display: "grid", alignContent: "start", gap: 14, minWidth: 0 },
-  stepWide: { gridRow: { default: "auto", [bp.wide]: "span 2" } },
+  stepWide: { gridRow: { default: "auto", [bp.panels]: "span 2" } },
   stepHead: { display: "flex", alignItems: "baseline", gap: 14 },
   stepNum: {
     fontFamily: type.face,
@@ -1018,13 +1017,15 @@ const in_ = stylex.create({
     alignItems: "center",
   },
   cat: {
-    left: { default: "-18vw", [bp.wide]: "-5vw" },
-    bottom: { default: "-8vw", [bp.wide]: "-4vw" },
-    width: { default: "56vw", [bp.wide]: "18vw" },
-    height: { default: "54vw", [bp.wide]: "17.3vw" },
+    left: { default: "-18vw", [bp.panels]: "-5vw" },
+    bottom: { default: "-8vw", [bp.panels]: "-4vw" },
+    width: { default: "56vw", [bp.panels]: "18vw" },
+    height: { default: "54vw", [bp.panels]: "17.3vw" },
   },
   field: { left: 0, bottom: 0, width: "46vw", height: "30vw" },
-  section: { paddingBlockEnd: { default: "52vw", [bp.wide]: "clamp(120px, 14vw, 220px)" } },
+  section: {
+    paddingBlockEnd: { default: "min(52vw,280px)", [bp.panels]: "clamp(120px, 14vw, 220px)" },
+  },
 })
 
 function CodeBlock({ code, label }: { code: string; label: string }) {
@@ -1157,9 +1158,9 @@ const ft = stylex.create({
     maxWidth: 1360,
     marginInline: "auto",
     display: "grid",
-    gridTemplateColumns: { default: "1fr", [bp.wide]: "auto 1fr auto" },
+    gridTemplateColumns: { default: "1fr", [bp.panels]: "auto 1fr auto" },
     alignItems: "center",
-    gap: { default: 18, [bp.wide]: "3vw" },
+    gap: { default: 18, [bp.panels]: "3vw" },
   },
   mark: {
     fontFamily: type.face,

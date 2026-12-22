@@ -46,11 +46,11 @@ export const DEMOS = {
     steps: [
       {
         name: "start",
-        caption: "Each row shows the worker, model, status, and current tool call.",
+        caption: "Flow connects each session to its model and tools.",
       },
       {
         name: "inspect",
-        caption: "Flow shows which tools each session calls.",
+        caption: "Monitor shows the current call and elapsed time for each worker.",
       },
       {
         name: "attention",
@@ -58,7 +58,7 @@ export const DEMOS = {
       },
       {
         name: "finish",
-        caption: "Map groups workers by activity.",
+        caption: "Map shows the sessions under Architect and the tasks still queued.",
       },
     ],
   },
@@ -66,23 +66,23 @@ export const DEMOS = {
     story: "trajectory",
     panel: "trajectory",
     size: { width: 440, height: 700 },
-    summary: "LZ-212 passes verification on its second attempt.",
+    summary: "Trajectory records each attempt to fix autosave in LZ-212.",
     steps: [
       {
-        name: "pick",
-        caption: "LZ-212 failed a test on its first attempt.",
+        name: "overview",
+        caption: "The timeline aligns both attempts with their tool calls and checks.",
       },
       {
         name: "live",
-        caption: "The second attempt runs tests and a type check.",
+        caption: "The retry adds edits, a test run, and a type check.",
       },
       {
         name: "inspect",
-        caption: "Timeline markers record tool calls and check results.",
+        caption: "The Tools filter isolates reads, edits, and shell commands.",
       },
       {
         name: "settle",
-        caption: "The event log lists the accepted attempt’s actions.",
+        caption: "Checks shows the failed test and both passing checks on retry.",
       },
     ],
   },

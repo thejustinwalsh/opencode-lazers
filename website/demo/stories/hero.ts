@@ -51,6 +51,7 @@ export default defineStory<TasksData>({
     {
       name: "queue",
       caption: "LZ-202 depends on LZ-201.",
+      task: { n: 202, inspect: true },
     },
     {
       name: "inspect",
@@ -66,7 +67,7 @@ export default defineStory<TasksData>({
     },
     {
       name: "next",
-      task: { n: 203, inspect: false },
+      task: { n: 203, inspect: true },
       caption: "LZ-201 passes. The scheduler starts LZ-202.",
     },
   ],

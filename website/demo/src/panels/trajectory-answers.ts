@@ -65,7 +65,6 @@ export interface TrajectoryData {
 }
 
 export const PROJECT = { canonical: "/workspace/lazers-demo", id: "demo-project" }
-const OWNER_SESSION = "ses-demo"
 const SEC = 1000
 const WORK_START = T0 - 360 * SEC
 export const when = (seconds: number) => WORK_START + Math.round(seconds * SEC)
@@ -84,7 +83,6 @@ const planTitles = (data: TrajectoryData) => [
 ]
 export const planID = (data: TrajectoryData, title: string) =>
   uid(3, planTitles(data).indexOf(title) + 1)
-const ref = (n: number) => `LZ-${n}`
 
 export function transitions(data: TrajectoryData) {
   const list: {

@@ -1,6 +1,7 @@
 import { park, preload, present } from "./lib/demo-player"
 import { claim, observePlayer } from "./lib/demo-focus"
 import * as stylex from "@stylexjs/stylex"
+import type { ComponentChildren } from "preact"
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { DemoDef } from "./demos"
 import { fitScale, frameStyle } from "./lib/demo-fit"
@@ -16,8 +17,23 @@ import { bp, color, type } from "./tokens.stylex"
  * listeners: IntersectionObserver and ResizeObserver only.
  */
 const s = stylex.create({
-  figure: { margin: 0, display: "grid", gap: 16, minWidth: 0, justifyItems: "stretch" },
+  figure: {
+    margin: 0,
+    display: "grid",
+    gap: { default: 20, [bp.panels]: "clamp(28px,5vw,76px)" },
+    minWidth: 0,
+    gridTemplateColumns: { default: "minmax(0,1fr)", [bp.panels]: "minmax(0,1fr) minmax(0,1fr)" },
+    alignItems: "center",
+  },
+  copy: { display: { default: "contents", [bp.panels]: "grid" }, minWidth: 0, gap: 18 },
+  controls: { display: "grid", gap: 10, order: 2 },
+  left: {
+    gridColumn: { default: "auto", [bp.panels]: "1" },
+    gridRow: { default: "auto", [bp.panels]: "1" },
+  },
   plate: {
+    order: 1,
+    justifySelf: "center",
     width: "100%",
     maxWidth: "var(--demo-max, 100%)",
     backgroundColor: "#14131c",
@@ -75,17 +91,20 @@ const s = stylex.create({
   },
   shape: { position: "absolute", overflow: "visible" },
   /* Narrow: one row of numbered buttons and the active caption above them, so a demo stays
-     shorter than the viewport. From 640px the buttons carry their captions in a column. */
+     shorter than the viewport. From 900px the buttons carry their captions in a column. */
   steps: {
     margin: 0,
     padding: 0,
     listStyle: "none",
     display: "grid",
-    gridTemplateColumns: { default: "repeat(4, minmax(0, 1fr))", [bp.mid]: "minmax(0, 1fr)" },
+    gridTemplateColumns: {
+      default: "repeat(var(--steps), minmax(0, 1fr))",
+      [bp.wide]: "minmax(0, 1fr)",
+    },
     gap: 8,
   },
   liveCaption: {
-    display: { default: "block", [bp.mid]: "none" },
+    display: { default: "block", [bp.wide]: "none" },
     margin: 0,
     minHeight: "3em",
     fontSize: 15,
@@ -93,19 +112,19 @@ const s = stylex.create({
     fontWeight: 600,
   },
   stepText: {
-    position: { default: "absolute", [bp.mid]: "static" },
-    width: { default: 1, [bp.mid]: "auto" },
-    height: { default: 1, [bp.mid]: "auto" },
-    overflow: { default: "hidden", [bp.mid]: "visible" },
-    clip: { default: "rect(0 0 0 0)", [bp.mid]: "auto" },
-    whiteSpace: { default: "nowrap", [bp.mid]: "normal" },
+    position: { default: "absolute", [bp.wide]: "static" },
+    width: { default: 1, [bp.wide]: "auto" },
+    height: { default: 1, [bp.wide]: "auto" },
+    overflow: { default: "hidden", [bp.wide]: "visible" },
+    clip: { default: "rect(0 0 0 0)", [bp.wide]: "auto" },
+    whiteSpace: { default: "nowrap", [bp.wide]: "normal" },
   },
   step: { display: "block" },
   stepButton: {
     appearance: "none",
     display: "grid",
-    gridTemplateColumns: { default: "1fr", [bp.mid]: "auto 1fr" },
-    justifyItems: { default: "center", [bp.mid]: "stretch" },
+    gridTemplateColumns: { default: "1fr", [bp.wide]: "auto 1fr" },
+    justifyItems: { default: "center", [bp.wide]: "stretch" },
     columnGap: 12,
     alignItems: "baseline",
     width: "100%",
@@ -219,8 +238,12 @@ export function Demo({
   def,
   label,
   tone = "paper",
+  children,
+  flip,
   maxWidth,
 }: {
+  children: ComponentChildren
+  flip?: boolean
   def: DemoDef
   /** Names the figure for assistive technology. */
   label: string
@@ -283,9 +306,13 @@ export function Demo({
     const near = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          if (shared) preload()
+          if (shared) preload(def.story)
           setMounted(true)
-          near.disconnect()
+        } else if (!shared) {
+          setMounted(false)
+          live.current.ready = false
+          setActive(-1)
+          setManual(false)
         }
       },
       { rootMargin: "100% 0px" },
@@ -401,7 +428,7 @@ export function Demo({
     <figure role="group" aria-label={label} {...stylex.props(s.figure)}>
       <div
         style={{ "--demo-max": `${maxWidth ?? def.size.width + 6}px` }}
-        {...stylex.props(s.plate, tone === "ink" && s.plateOnInk)}
+        {...stylex.props(s.plate, flip && s.left, tone === "ink" && s.plateOnInk)}
       >
         <div ref={plate} style={{ aspectRatio: aspect }} {...stylex.props(s.view)}>
           {shared ? (
@@ -472,43 +499,52 @@ export function Demo({
           )}
         </div>
       </div>
-      <p aria-hidden="true" {...stylex.props(s.liveCaption)}>
-        {steps[Math.max(active, 0)]?.caption}
-      </p>
-      <ol aria-label="Steps in this demo" {...stylex.props(s.steps)}>
-        {steps.map((step, index) => (
-          <li key={step.name} {...stylex.props(s.step)}>
-            <button
-              type="button"
-              aria-current={index === active ? "step" : undefined}
-              onClick={() => seek(step.name)}
-              {...stylex.props(s.stepButton, index === active && s.stepActive)}
-            >
-              <span aria-hidden="true" {...stylex.props(s.stepNum)}>
-                {index + 1}
-              </span>
-              <span {...stylex.props(s.stepText)}>{step.caption}</span>
-              {!reduced && (
-                <span
-                  key={index === active ? `run-${active}` : `idle-${index}`}
-                  aria-hidden="true"
-                  style={{
-                    animationPlayState: playing && !manual ? "running" : "paused",
-                    "--ms": `${"ms" in step ? step.ms : 0}ms`,
-                  }}
-                  {...stylex.props(s.bar, index === active && barRun.run)}
-                />
-              )}
-            </button>
-          </li>
-        ))}
-      </ol>
-      <figcaption {...stylex.props(s.summary)}>
-        {manual
-          ? "You’re in control. Choose a step to resume, or leave the demo idle for 90 seconds."
-          : def.summary}
-        {reduced &&
-          ` Showing the end of the final step (${finalChapter}); choose a step to jump to its result.`}
+      <figcaption {...stylex.props(s.copy)}>
+        {children}
+        <div {...stylex.props(s.controls)}>
+          <p aria-hidden="true" {...stylex.props(s.liveCaption)}>
+            {steps[Math.max(active, 0)]?.caption}
+          </p>
+          <ol
+            style={{ "--steps": steps.length }}
+            aria-label="Steps in this demo"
+            {...stylex.props(s.steps)}
+          >
+            {steps.map((step, index) => (
+              <li key={step.name} {...stylex.props(s.step)}>
+                <button
+                  type="button"
+                  aria-current={index === active ? "step" : undefined}
+                  onClick={() => seek(step.name)}
+                  {...stylex.props(s.stepButton, index === active && s.stepActive)}
+                >
+                  <span aria-hidden="true" {...stylex.props(s.stepNum)}>
+                    {index + 1}
+                  </span>
+                  <span {...stylex.props(s.stepText)}>{step.caption}</span>
+                  {!reduced && (
+                    <span
+                      key={index === active ? `run-${active}` : `idle-${index}`}
+                      aria-hidden="true"
+                      style={{
+                        animationPlayState: playing && !manual ? "running" : "paused",
+                        "--ms": `${"ms" in step ? step.ms : 0}ms`,
+                      }}
+                      {...stylex.props(s.bar, index === active && barRun.run)}
+                    />
+                  )}
+                </button>
+              </li>
+            ))}
+          </ol>
+          <p {...stylex.props(s.summary)}>
+            {manual
+              ? "You’re in control. Choose a step to resume, or leave the demo idle for 90 seconds."
+              : def.summary}
+            {reduced &&
+              ` Showing the end of the final step (${finalChapter}); choose a step to jump to its result.`}
+          </p>
+        </div>
       </figcaption>
     </figure>
   )

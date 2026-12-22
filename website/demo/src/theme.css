@@ -340,3 +340,13 @@ select {
   left: auto !important;
   right: 0;
 }
+
+/* Vertical swipes scroll the site until a tap gives the panel control. */
+:root:not([data-manual]) canvas {
+  touch-action: pan-y pinch-zoom !important;
+}
+
+:root:not([data-manual]),
+:root:not([data-manual]) body {
+  overscroll-behavior-y: auto !important;
+}

@@ -19,6 +19,7 @@ export const type = stylex.defineVars({
 })
 
 export const bp = stylex.defineConsts({
+  panels: "@media (min-width: 760px)",
   wide: "@media (min-width: 900px)",
   mid: "@media (min-width: 640px)",
 })

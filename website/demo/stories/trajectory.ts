@@ -201,19 +201,10 @@ function frame(calls: number, phase: 0 | 1 | 2 | 3, version: number): Partial<Tr
   }
 }
 
-const initial = { ...frame(0, 0, 1), others } as TrajectoryData
+const initial = { ...frame(8, 0, 1), others } as TrajectoryData
 
-const scopeButton = '.lazers-trajectory-scope button[aria-haspopup="menu"]'
-const projectItem = '.lazers-trajectory-scope [role="menuitem"]'
-const taskRow = ".lazers-trajectory-recent-row"
 const plot = ".lazers-trajectory-scroll"
 
-/** Chapter 1: widen the picker to the project and open LZ-212. */
-const pick: Action[] = [
-  { do: "click", sel: scopeButton },
-  { do: "click", sel: projectItem, nth: 1 },
-  { do: "click", sel: taskRow, nth: 1 },
-]
 /** Chapter 3: inspect the failed attempt, then zoom into the second attempt's burst of edits. */
 const inspect: Action[] = [
   { do: "click", sel: `.lazers-trajectory-check-marker[data-result="failed"]` },
@@ -238,36 +229,29 @@ export default defineStory<TrajectoryData>({
   initial,
   chapters: [
     {
-      name: "pick",
-      caption: "LZ-212 failed a test on its first attempt.",
+      name: "overview",
+      caption: "The timeline aligns both attempts with their tool calls and checks.",
     },
     {
       name: "live",
-      caption: "The second attempt runs tests and a type check.",
-      setup: pick,
+      caption: "The retry adds edits, a test run, and a type check.",
     },
     {
       name: "inspect",
-      caption: "Timeline markers record tool calls and check results.",
-      setup: pick,
+      caption: "The Tools filter isolates reads, edits, and shell commands.",
     },
     {
       name: "settle",
-      caption: "The event log lists the accepted attempt’s actions.",
-      setup: [...pick, ...inspect],
+      caption: "Checks shows the failed test and both passing checks on retry.",
+      setup: inspect,
     },
   ],
   steps: [
-    { at: 0, chapter: "pick", data: frame(0, 0, 1), actions: [{ do: "wait", ms: 700 }, ...pick] },
-    // Data arrives only here, with no pointer. Everything has settled before the next chapter.
-    { at: 6500, chapter: "live", data: frame(2, 0, 2) },
-    { at: 7500, data: frame(4, 0, 3) },
-    { at: 8500, data: frame(6, 0, 4) },
-    { at: 9500, data: frame(8, 0, 5) },
-    { at: 10500, data: frame(10, 0, 6) },
-    { at: 11500, data: frame(10, 1, 7) },
-    { at: 12500, data: frame(10, 2, 8) },
-    { at: 13500, data: frame(10, 3, 9) },
+    { at: 0, chapter: "overview", data: frame(8, 0, 1) },
+    { at: 6500, chapter: "live", data: frame(10, 0, 2) },
+    { at: 8500, data: frame(10, 1, 3) },
+    { at: 10500, data: frame(10, 2, 4) },
+    { at: 12500, data: frame(10, 3, 5) },
     // The data is frozen from here: the pointer only inspects and zooms.
     { at: 14500, chapter: "inspect", actions: inspect },
     {

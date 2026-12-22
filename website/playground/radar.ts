@@ -48,13 +48,17 @@ export async function stage(dest: string) {
   )
   radar = radar.replace(
     "  function viewMode() {",
-    '  function viewMode() {\n    if (demoViewOverride) return demoViewOverride\n    if (demoChapter === "inspect") return "flow"\n    if (demoChapter === "finish") return "map"\n    if (demoChapter) return "monitor"',
+    '  function viewMode() {\n    if (demoViewOverride) return demoViewOverride\n    if (demoChapter === "start") return "flow"\n    if (demoChapter === "finish") return "map"\n    if (demoChapter) return "monitor"',
   )
   radar = radar.replace(
     "  function changeView(next) {",
     "  function changeView(next) {\n    demoViewOverride = next",
   )
 
+  radar = radar.replace(
+    "const saved = prefs().details?.[which]",
+    'const saved = prefs().details?.[which] ?? (which === "flow" ? {open:true,size:0.31} : undefined)',
+  )
   radar = radar.replace("      now = Date.now()", "      now = demoNow || Date.now()")
   radar = radar.replace(
     "render: (view, props) => {\n      // The panel reads for the session it shows.",

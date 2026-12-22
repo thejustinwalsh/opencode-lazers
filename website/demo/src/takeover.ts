@@ -10,11 +10,28 @@ export function takeover(
     if (!timer) return
     clearTimeout(timer)
     timer = 0
+    document.documentElement.removeAttribute("data-manual")
     post({ type: "control", manual: false })
   }
   function interact(event: Event) {
-    if (!event.isTrusted || (!timer && event.type === "pointermove")) return
-    if (!timer) pause()
+    if (!event.isTrusted) return
+    // Let the browser distinguish a tap from a pan. Scrolling past a panel
+    // must not start the 90-second manual session.
+    if (!timer && event.type === "wheel") {
+      event.stopPropagation()
+      return
+    }
+    if (!timer && event.type === "pointermove") return
+    if (
+      event instanceof PointerEvent &&
+      event.type === "pointerdown" &&
+      event.pointerType === "touch"
+    )
+      return
+    if (!timer) {
+      document.documentElement.setAttribute("data-manual", "")
+      pause()
+    }
     if (!timer || event.type === "pointerdown" || event.type === "keydown") {
       post({ type: "control", manual: true })
     }
@@ -24,16 +41,7 @@ export function takeover(
       reset()
     }, 90000)
   }
-  for (const type of [
-    "pointerdown",
-    "pointermove",
-    "keydown",
-    "wheel",
-    "touchstart",
-    "touchmove",
-    "click",
-    "input",
-  ])
+  for (const type of ["pointerdown", "pointermove", "keydown", "wheel", "click", "input"])
     window.addEventListener(type, interact, { capture: true, passive: true })
   return { release, manual: () => Boolean(timer) }
 }

@@ -122,7 +122,23 @@ export async function rune(initial?: string, at?: string, settled = false) {
   function tick() {
     return Math.floor(time)
   }
-  const cache = new Map<string, Story>()
+  const cache = new Map<string, Promise<Story>>()
+  function load(id: string) {
+    const cached = cache.get(id)
+    if (cached) return cached
+    const url = new URL(id + (id === "hero" ? "" : ".rune") + ".json", root)
+    const request = fetch(url)
+      .then(async (r) => {
+        if (!r.ok) throw Error("Missing story " + id)
+        return (await r.json()) as Story
+      })
+      .catch((error) => {
+        cache.delete(id)
+        throw error
+      })
+    cache.set(id, request)
+    return request
+  }
   async function boot() {
     const [app, archive] = await Promise.all([
       import(/* @vite-ignore */ new URL("app.js", base.href).href),
@@ -157,26 +173,24 @@ export async function rune(initial?: string, at?: string, settled = false) {
     clearTimeout(watchdog)
     ready = false
     playing = true
-    const next =
-      cache.get(id) ??
-      ((await fetch(
-        new URL(
-          id + (["models", "radar", "trajectory", "review"].includes(id) ? ".rune" : "") + ".json",
-          root,
-        ),
-      ).then((r) => r.json())) as Story)
-    cache.set(id, next)
+    // Include the story fetch and WASM startup in the mount deadline.
+    watchdog = window.setTimeout(() => fail(Error("Panel did not mount: " + id)), 20000)
+    const next = await load(id).catch((error) => {
+      if (token === request) throw error
+    })
+    if (!next || token !== request) return
     await host
     if (token !== request) return
     story = next
     still = settled || media.matches
-    watchdog = window.setTimeout(() => fail(Error("Panel did not mount: " + id)), 20000)
     seek(chapter ?? (still ? "final" : undefined))
   }
   addEventListener("message", (event) => {
     if (event.origin !== location.origin || event.source !== parent || event.data?.demo !== true)
       return
     const msg = event.data
+    if (!initial && msg.type === "preload" && /^[a-z0-9-]+$/.test(msg.story))
+      void load(msg.story).catch(() => {})
     if (!initial && msg.type === "show") void select(msg.story, msg.chapter).catch(fail)
     if (msg.type === "pause") {
       playing = false

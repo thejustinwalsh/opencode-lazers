@@ -9,9 +9,9 @@ export function frame(data: TrajectoryData, chapter: string, reset = false) {
   return {
     revision: data.version,
     reset,
-    scope: chapter === "pick" ? "session" : "project",
-    taskID: chapter === "pick" ? undefined : taskID(data.task.n),
-    filter: chapter === "settle" ? "checks" : "all",
+    scope: "project",
+    taskID: taskID(data.task.n),
+    filter: chapter === "settle" ? "checks" : chapter === "inspect" ? "tools" : "all",
     timelineZoom: 1,
     responses: {
       nativeList: fixture(data, "nativeList"),
