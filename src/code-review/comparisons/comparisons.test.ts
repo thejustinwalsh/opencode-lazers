@@ -501,6 +501,8 @@ test("progressing plan comparison pins the selected PR range, not an unlanded co
     }),
   )
 
+  // Reading the PR range must survive switching the saved checkout to unrelated work.
+  git(home, "switch", "-c", "other-work", f.base)
   const result = await f.resolver.resolve(
     { taskID: f.taskID, mode: "plan", planID: f.planID } as never,
     new AbortController().signal,

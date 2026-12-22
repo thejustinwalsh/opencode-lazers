@@ -13,7 +13,6 @@ export async function resolvePlanComparisonRange(
   nodes: readonly NodeRow[],
   signal: AbortSignal,
 ): Promise<{ directory: string; base: string; head: string }> {
-  const home = await observePlanWorkspace(repository.projectDirectory, body.home)
   const targetStore = new CodeReviewIntegrationTargetStore(repository)
   const targets = nodes.flatMap((node) => {
     const selected = targetStore.targetForTask(node.task_id)
@@ -31,10 +30,14 @@ export async function resolvePlanComparisonRange(
     ? selectedTarget.target.baseRevision
     : ((body.home?.sourceMode === "explicit-baseline" ? body.baseCommit : body.home?.sourceHead) ??
       body.baseCommit)
-  const head = selectedTarget
-    ? await resolveLocalTargetHead(home.directory, selectedTarget.target.branch)
-    : home.head
-  if (!(await commitIsAncestor(home.directory, base, head, signal)))
+  // Committed comparisons need the named ref, even after the checkout switches
+  // branches. Detached and legacy homes have no such ref to read.
+  const branch = selectedTarget?.target.branch ?? body.home?.branch
+  const directory = repository.projectDirectory
+  const head = branch
+    ? await resolveLocalTargetHead(directory, branch)
+    : (await observePlanWorkspace(directory, body.home)).head
+  if (!(await commitIsAncestor(directory, base, head, signal)))
     throw new Error("The selected plan-home baseline is not an ancestor of its current target head")
-  return { directory: home.directory, base, head }
+  return { directory, base, head }
 }

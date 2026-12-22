@@ -1173,7 +1173,9 @@ function registerTaskTrajectory(ctx, rpc, options = {}) {
   /** @param {TaskSession} scope @param {any} detail */
   function openReview(scope, detail) {
     if (!options.openReview || !detail?.task?.id) return
-    const review = detail.integrationReviews?.at(-1)
+    const review = detail.attempts?.some((/** @type {any} */ attempt) => attempt.artifact)
+      ? undefined
+      : detail.integrationReviews?.at(-1)
     options.openReview(scope, {
       projectDirectory: detail.task.provenance.projectDirectory,
       taskID: detail.task.id,
