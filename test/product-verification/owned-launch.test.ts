@@ -31,7 +31,6 @@ import {
   processObservationFromProbe,
   readManifest,
   reopenOwnedDesktop,
-  resolveNativeInteraction,
   runtimePaths,
   sameCandidateIdentity,
   ServiceNotStartedError,
@@ -796,35 +795,6 @@ describe("owned Desktop boundaries", () => {
         root: canonicalRoot,
         baseDirectory: canonicalBase,
       })
-      await expect(
-        resolveNativeInteraction(canonicalRoot, "resolved-request", "not-delivered"),
-      ).resolves.toMatchObject({ nativeInteraction: manifestValue.nativeInteraction })
-      await expect(
-        resolveNativeInteraction(canonicalRoot, "different-request", "not-delivered"),
-      ).rejects.toThrow("does not match")
-      const refusalMessage = "A native interaction is already pending; inspect it without replay"
-      await writeFile(
-        paths.manifest,
-        JSON.stringify({
-          ...manifestValue,
-          nativeInteraction: {
-            state: "ambiguous",
-            requestID: "refusal-request",
-            kind: "key",
-          },
-        }),
-        { mode: 0o600 },
-      )
-      await expect(
-        resolveNativeInteraction(canonicalRoot, "refusal-request", "not-delivered", refusalMessage),
-      ).resolves.toMatchObject({
-        nativeInteraction: {
-          state: "idle",
-          requestID: "refusal-request",
-          message: refusalMessage,
-        },
-      })
-
       process.env.TMPDIR = paths.tempHome
       expect(defaultBaseDirectory()).toBe(stableBase)
       await expect(readManifest(canonicalRoot)).resolves.toMatchObject({
@@ -937,13 +907,11 @@ describe("owned Desktop boundaries", () => {
     )
   })
 
-  test("blocks all cleanup side effects while native interaction delivery is pending or ambiguous", async () => {
+  test("preserves legacy profiles with unresolved Electron input", async () => {
     for (const state of ["pending", "ambiguous"] as const) {
       const value = manifest({
         nativeInteraction: {
           state,
-          requestID: "8fc30312-7715-4a1a-a12f-2bb8e53f17c2",
-          kind: "click",
         },
       })
       let touched = false

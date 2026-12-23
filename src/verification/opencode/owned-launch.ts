@@ -16,8 +16,8 @@ import {
 } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { OpenCode } from "@opencode/client"
-import { NATIVE_VERIFICATION_BASE_ENV, type NativeBinding } from "./native-interaction-contract.ts"
 
+const VERIFICATION_BASE_ENV = "OPENCODE_LAZERS_VERIFICATION_BASE"
 const DEFAULT_SERVICE_PORT = 49374
 const MANIFEST_NAME = "owned-launch.json"
 const OWNER_NAME = "owner.json"
@@ -130,21 +130,8 @@ export type OwnedLaunchManifest = {
     url: string
   }
   desktop?: ProcessIdentity
-  nativeInteraction?: {
-    state: "idle" | "pending" | "ambiguous"
-    requestID?: string
-    kind?:
-      | "snapshot"
-      | "capture"
-      | "focus"
-      | "click"
-      | "type"
-      | "key"
-      | "dictation-fixture"
-      | "playback-plan"
-    updatedAt?: string
-    message?: string
-  }
+  // Older profiles may have an unresolved Electron command. Preserve them on cleanup.
+  nativeInteraction?: { state: "idle" | "pending" | "ambiguous" }
   observations: string[]
   cleanupIssue?: string
 }
@@ -200,7 +187,7 @@ export function isolatedEnvironment(root: string): NodeJS.ProcessEnv {
     SHELL: "/bin/zsh",
     ZDOTDIR: paths.shellHome,
     TMPDIR: paths.tempHome,
-    [NATIVE_VERIFICATION_BASE_ENV]: dirname(paths.root),
+    [VERIFICATION_BASE_ENV]: dirname(paths.root),
     XDG_DATA_HOME: paths.dataHome,
     XDG_CONFIG_HOME: paths.configHome,
     XDG_CACHE_HOME: paths.cacheHome,
@@ -236,7 +223,7 @@ export function assertEffectiveIsolation(
     CFFIXED_USER_HOME: paths.desktopHome,
     OPENCODE_DESKTOP_TEST_ROOT: paths.root,
     TMPDIR: paths.tempHome,
-    [NATIVE_VERIFICATION_BASE_ENV]: dirname(paths.root),
+    [VERIFICATION_BASE_ENV]: dirname(paths.root),
     XDG_DATA_HOME: paths.dataHome,
     XDG_CONFIG_HOME: paths.configHome,
     XDG_CACHE_HOME: paths.cacheHome,
@@ -428,7 +415,6 @@ export async function startOwnedDesktop(
         serviceRegistrationPath: paths.serviceRegistration,
       },
       protocolHandlerBaseline,
-      nativeInteraction: { state: "idle" },
       observations: [
         "Packaged Desktop protocol registration is allowed only because the captured handler already matches this exact app bundle ID.",
         "The isolated shell overlay was checked before either service or Desktop startup.",
@@ -606,9 +592,7 @@ export async function cleanupOwnedDesktop(
     manifest.nativeInteraction?.state === "pending" ||
     manifest.nativeInteraction?.state === "ambiguous"
   ) {
-    return block(
-      "Native interaction delivery is pending or ambiguous; resolve the same request without replay before cleanup",
-    )
+    return block("Legacy Electron input is pending or ambiguous. The profile was preserved.")
   }
   if (
     manifest.serviceStartupPending === true &&
@@ -788,7 +772,6 @@ class SystemLaunchDependencies implements LaunchDependencies {
           serviceRegistrationPath: paths.serviceRegistration,
         },
         protocolHandlerBaseline: null,
-        nativeInteraction: { state: "idle" },
         observations: ["Owned root created; no Desktop or service process has been started."],
       }
       await this.writeManifest(manifest)
@@ -1229,10 +1212,10 @@ export async function readManifest(root: string): Promise<OwnedLaunchManifest> {
   const canonicalRoot = await realpath(requestedRoot)
   const manifest = await readManifestFile(runtimePaths(canonicalRoot).manifest)
   const declaredBase =
-    process.env[NATIVE_VERIFICATION_BASE_ENV] ?? manifest.baseDirectory ?? defaultBaseDirectory()
+    process.env[VERIFICATION_BASE_ENV] ?? manifest.baseDirectory ?? defaultBaseDirectory()
   const expectedBase = await canonicalVerificationBase(declaredBase)
   if (
-    process.env[NATIVE_VERIFICATION_BASE_ENV] !== undefined &&
+    process.env[VERIFICATION_BASE_ENV] !== undefined &&
     manifest.baseDirectory !== undefined &&
     (await canonicalVerificationBase(manifest.baseDirectory)) !== expectedBase
   ) {
@@ -1320,21 +1303,13 @@ export async function cleanManifest(root: string): Promise<OwnedLaunchManifest> 
   }
 }
 
-export async function verifyOwnedSidecar(
-  root: string,
-  options: { allowInteractionRecovery?: boolean } = {},
-): Promise<{
+export async function verifyOwnedSidecar(root: string): Promise<{
   manifest: OwnedLaunchManifest
   registration: ServiceRegistration
   health: { pid: number; version: string }
 }> {
   const manifest = await readManifest(root)
-  const recoverableInteraction =
-    options.allowInteractionRecovery === true &&
-    manifest.status === "cleanup-blocked" &&
-    (manifest.nativeInteraction?.state === "pending" ||
-      manifest.nativeInteraction?.state === "ambiguous")
-  if (manifest.status !== "ready" && !recoverableInteraction) {
+  if (manifest.status !== "ready") {
     throw new Error("Owned sidecar is not in a ready verification state")
   }
   if (manifest.service === undefined) throw new Error("Owned service identity is missing")
@@ -1415,7 +1390,7 @@ export async function reopenOwnedDesktop(
       manifest.nativeInteraction?.state === "pending" ||
       manifest.nativeInteraction?.state === "ambiguous"
     )
-      throw new Error("Resolve the pending native interaction before reopening Desktop")
+      throw new Error("Cannot reopen a legacy profile with unresolved Electron input")
     const desktop =
       manifest.desktop &&
       classifyOwnedProcessObservation(manifest.desktop, dependencies.observe(manifest.desktop.pid))
@@ -1438,196 +1413,6 @@ export async function reopenOwnedDesktop(
     return manifest
   } finally {
     await release()
-  }
-}
-
-export async function verifyOwnedLaunch(
-  root: string,
-  options: { allowPendingInteraction?: boolean } = {},
-): Promise<{
-  manifest: OwnedLaunchManifest
-  registration: ServiceRegistration
-  health: { pid: number; version: string }
-}> {
-  const proof = await verifyOwnedSidecar(root)
-  const { manifest } = proof
-  if (
-    manifest.nativeInteraction?.state === "ambiguous" ||
-    (manifest.nativeInteraction?.state === "pending" && options.allowPendingInteraction !== true)
-  ) {
-    throw new Error("A native interaction is pending or ambiguous; do not replay it")
-  }
-  if (manifest.desktop === undefined) throw new Error("Owned Desktop process identity is missing")
-  const desktop = classifyOwnedProcessObservation(
-    manifest.desktop,
-    observeProcess(manifest.desktop.pid),
-  )
-  if (desktop.kind !== "matching-live") {
-    throw new Error(ownedProcessObservationError("owned Desktop", desktop.kind))
-  }
-  const inventory = observeProcessesUsing(manifest.root)
-  if (inventory.kind === "observation-unavailable") {
-    throw new Error("Owned Desktop process inventory is unavailable")
-  }
-  if (!inventory.processes.some((line) => line.includes(`${manifest.root}/desktop`))) {
-    throw new Error("Owned Desktop is not using its isolated test-root profile")
-  }
-  return proof
-}
-
-export function nativeBindingFromManifest(manifest: OwnedLaunchManifest): NativeBinding {
-  if (manifest.service === undefined || manifest.desktop === undefined) {
-    throw new Error("Owned service or Desktop identity is missing")
-  }
-  return {
-    ownerID: manifest.ownerID,
-    createdAt: manifest.createdAt,
-    root: manifest.root,
-    verificationBase: manifest.baseDirectory ?? dirname(manifest.root),
-    candidate: manifest.candidate,
-    target: manifest.target,
-    service: manifest.service,
-    desktop: manifest.desktop,
-  }
-}
-
-export type NativeInteractionLease = {
-  manifest: OwnedLaunchManifest
-  finish(input: { state: "idle" | "ambiguous"; message?: string }): Promise<void>
-}
-
-export async function beginNativeInteraction(
-  root: string,
-  requestID: string,
-  kind: NonNullable<OwnedLaunchManifest["nativeInteraction"]>["kind"],
-): Promise<NativeInteractionLease> {
-  const initial = await readManifest(root)
-  if (initial.status !== "ready")
-    throw new Error("Owned Desktop is not ready for native interaction")
-  if (
-    initial.nativeInteraction?.state === "pending" ||
-    initial.nativeInteraction?.state === "ambiguous"
-  ) {
-    throw new Error(
-      "A previous native interaction is unresolved; inspect its request without replay",
-    )
-  }
-  const base = await realpath(dirname(resolve(root)))
-  const reservation = await acquireReservation(base, false, initial.ownerID)
-  let finalized = false
-  try {
-    const manifest = await readManifest(root)
-    if (
-      manifest.ownerID !== initial.ownerID ||
-      manifest.createdAt !== initial.createdAt ||
-      manifest.status !== "ready" ||
-      manifest.nativeInteraction?.state === "pending" ||
-      manifest.nativeInteraction?.state === "ambiguous"
-    ) {
-      throw new Error("Owned launch changed before native interaction was reserved")
-    }
-    manifest.nativeInteraction = {
-      state: "pending",
-      requestID,
-      kind,
-      updatedAt: new Date().toISOString(),
-    }
-    await writeManifestFile(runtimePaths(manifest.root).manifest, manifest)
-    return {
-      manifest,
-      finish: async ({ state, message }) => {
-        if (finalized) throw new Error("Native interaction lease was already finalized")
-        try {
-          const current = await readManifest(root)
-          if (
-            current.ownerID !== manifest.ownerID ||
-            current.createdAt !== manifest.createdAt ||
-            current.nativeInteraction?.requestID !== requestID ||
-            current.nativeInteraction.state !== "pending"
-          ) {
-            throw new Error("Native interaction manifest changed while a request was pending")
-          }
-          current.nativeInteraction = {
-            state,
-            requestID,
-            kind,
-            updatedAt: new Date().toISOString(),
-            ...(message === undefined ? {} : { message: message.slice(0, 256) }),
-          }
-          if (state === "ambiguous") {
-            current.status = "cleanup-blocked"
-            current.cleanupIssue =
-              "Native interaction delivery is ambiguous; resolve this same request without replay"
-          }
-          await writeManifestFile(runtimePaths(current.root).manifest, current)
-          finalized = true
-          if (state === "ambiguous") await retainReservation(reservation)
-          else await releaseReservation(reservation)
-        } catch (error) {
-          await retainReservation(reservation)
-          finalized = true
-          throw error
-        }
-      },
-    }
-  } catch (error) {
-    await releaseReservation(reservation)
-    throw error
-  }
-}
-
-export async function resolveNativeInteraction(
-  root: string,
-  requestID: string,
-  outcome: "delivered" | "not-delivered",
-  message?: string,
-): Promise<OwnedLaunchManifest> {
-  const initial = await readManifest(root)
-  if (
-    initial.nativeInteraction?.state === "idle" &&
-    initial.nativeInteraction.requestID === requestID
-  )
-    return initial
-  if (
-    initial.nativeInteraction?.requestID !== requestID ||
-    (initial.nativeInteraction.state !== "pending" &&
-      initial.nativeInteraction.state !== "ambiguous")
-  ) {
-    throw new Error("Native interaction resolution does not match the pending request")
-  }
-  const base = await realpath(dirname(resolve(root)))
-  const reservation = await acquireRecoveryReservation(base, initial)
-  try {
-    const manifest = await readManifest(root)
-    if (
-      manifest.ownerID !== initial.ownerID ||
-      manifest.nativeInteraction?.requestID !== requestID ||
-      (manifest.nativeInteraction.state !== "pending" &&
-        manifest.nativeInteraction.state !== "ambiguous")
-    ) {
-      throw new Error("Native interaction changed during recovery")
-    }
-    manifest.nativeInteraction = {
-      state: "idle",
-      requestID,
-      updatedAt: new Date().toISOString(),
-      message:
-        message?.slice(0, 256) ??
-        `Resolved from the sidecar as ${outcome}; no command was replayed`,
-    }
-    if (
-      manifest.status === "cleanup-blocked" &&
-      manifest.cleanupIssue?.startsWith("Native interaction delivery is ambiguous")
-    ) {
-      manifest.status = "ready"
-      delete manifest.cleanupIssue
-    }
-    await writeManifestFile(runtimePaths(manifest.root).manifest, manifest)
-    await releaseReservation(reservation)
-    return manifest
-  } catch (error) {
-    await retainReservation(reservation)
-    throw error
   }
 }
 
@@ -1757,7 +1542,7 @@ export function candidateIdentityDifferences(
   actual: CandidateIdentity,
   expected: CandidateIdentity,
 ): Array<keyof CandidateIdentity> {
-  // These paths bind interaction to the owned checkout. Source/build metadata is
+  // These paths bind the profile to the owned checkout. Source/build metadata is
   // observation context for Architect review, not permission to use that instance.
   const fields: Array<keyof CandidateIdentity> = ["workspace", "pluginEntry", "guiEntry"]
   return fields.filter((field) => actual[field] !== expected[field])
@@ -2323,21 +2108,7 @@ async function readManifestFile(path: string): Promise<OwnedLaunchManifest> {
     if (
       typeof interaction !== "object" ||
       interaction === null ||
-      !["idle", "pending", "ambiguous"].includes(String(interaction.state)) ||
-      (interaction.requestID !== undefined && typeof interaction.requestID !== "string") ||
-      (interaction.kind !== undefined &&
-        ![
-          "snapshot",
-          "capture",
-          "focus",
-          "click",
-          "type",
-          "key",
-          "dictation-fixture",
-          "playback-plan",
-        ].includes(String(interaction.kind))) ||
-      (interaction.updatedAt !== undefined && typeof interaction.updatedAt !== "string") ||
-      (interaction.message !== undefined && typeof interaction.message !== "string")
+      !["idle", "pending", "ambiguous"].includes(String(interaction.state))
     ) {
       throw new Error("Owned launch native-interaction state is malformed")
     }

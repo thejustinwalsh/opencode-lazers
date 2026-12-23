@@ -74,7 +74,6 @@ import { prepareCheckpointGambits } from "./gambits/delivery/checkpoint.ts"
 import { registerToolCallWrappers } from "./progress/tool-observation.ts"
 import { registerToolResults } from "./tool-results.ts"
 import { registerToolSignatures } from "./tool-signature.ts"
-import { registerNativeInteraction } from "./verification/opencode/native-interaction-server.ts"
 import { registerModelTools } from "./models/tools.ts"
 import {
   authorizeModels,
@@ -256,9 +255,6 @@ export default Plugin.define({
         },
       })
       yield* sectionEffect("setup:ContextTools", () => registerContextTools(ctx, projectIndex))
-      yield* sectionEffect("setup:NativeInteraction", () =>
-        registerNativeInteraction(ctx).pipe(Effect.orDie),
-      )
       yield* sectionEffect("setup:TaskTools", () =>
         registerTaskTools(ctx, repository, projectIndex, core.verificationDefaults, () =>
           core.runtime.fallowGate(),

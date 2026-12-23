@@ -1,8 +1,8 @@
 # Historical Electron verification runbook
 
 This procedure targets OpenCode Desktop 2.2.5. Current Rune releases have no
-Electron main-process adapter. The owned-profile CLI still manages launch,
-inspection and cleanup. Its interaction broker requires a separate adapter.
+Electron main-process adapter. The owned-profile CLI supports only `launch`,
+`reopen`, `inspect` and `cleanup`. It cannot control Desktop or capture its screen.
 Use the regular Desktop for current UI checks as described in AGENTS.md.
 
 This runbook is the controlled macOS path for exercising a LAZERS candidate in

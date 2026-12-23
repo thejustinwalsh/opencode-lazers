@@ -7,20 +7,9 @@ import {
   reopenOwnedDesktop,
   startOwnedDesktop,
 } from "./owned-launch.ts"
-import {
-  nativeAudioObservations,
-  nativeInteractionStatus,
-  resolveNativeInteractionResult,
-  runNativeInteraction,
-} from "./native-interaction-cli.ts"
-import type { NativeInteractionCliDependencies } from "./native-interaction-cli.ts"
-
 type Arguments = Map<string, string>
 
-export async function main(
-  argv = process.argv.slice(2),
-  nativeDependencies?: NativeInteractionCliDependencies,
-): Promise<void> {
+export async function main(argv = process.argv.slice(2)): Promise<void> {
   const [operation, ...rest] = argv
   const args = parseArguments(rest)
   if (operation === "reopen") {
@@ -91,110 +80,8 @@ export async function main(
     console.log(JSON.stringify(manifest, null, 2))
     return
   }
-  if (operation === "native-status") {
-    assertAllowed(args, ["--root"])
-    await nativeInteractionStatus(resolve(required(args, "--root")))
-    return
-  }
-  if (operation === "native") {
-    assertAllowed(args, [
-      "--root",
-      "--kind",
-      "--window",
-      "--snapshot",
-      "--element",
-      "--text",
-      "--key",
-      "--output",
-      "--confirm-safe-page",
-    ])
-    const kind = required(args, "--kind")
-    if (!["snapshot", "capture", "focus", "click", "type", "key"].includes(kind)) {
-      throw new Error("Native kind must be snapshot, capture, focus, click, type, or key")
-    }
-    const windowID = args.has("--window")
-      ? positiveInteger(required(args, "--window"), "--window")
-      : undefined
-    const confirm = args.get("--confirm-safe-page")
-    if (confirm !== undefined && confirm !== "yes") {
-      throw new Error("--confirm-safe-page accepts only the explicit value yes")
-    }
-    await runNativeInteraction(
-      {
-        root: resolve(required(args, "--root")),
-        kind: kind as "snapshot" | "capture" | "focus" | "click" | "type" | "key",
-        ...(windowID === undefined ? {} : { windowID }),
-        ...(args.has("--snapshot") ? { snapshotID: required(args, "--snapshot") } : {}),
-        ...(args.has("--element") ? { elementRef: required(args, "--element") } : {}),
-        ...(args.has("--text") ? { text: required(args, "--text") } : {}),
-        ...(args.has("--key") ? { key: required(args, "--key") } : {}),
-        ...(args.has("--output") ? { output: required(args, "--output") } : {}),
-        ...(confirm === "yes" ? { confirmSafePage: true } : {}),
-      },
-      nativeDependencies,
-    )
-    return
-  }
-  if (operation === "native-resolve") {
-    assertAllowed(args, ["--root", "--request"])
-    await resolveNativeInteractionResult(
-      resolve(required(args, "--root")),
-      required(args, "--request"),
-      nativeDependencies,
-    )
-    return
-  }
-  if (operation === "audio-fixture") {
-    assertAllowed(args, ["--root", "--window", "--session", "--clip"])
-    const fixtureID = required(args, "--clip")
-    if (fixtureID !== "quick-brown-fox" && fixtureID !== "turn-left-next-street")
-      throw new Error("--clip must be quick-brown-fox or turn-left-next-street")
-    await runNativeInteraction(
-      {
-        root: resolve(required(args, "--root")),
-        kind: "dictation-fixture",
-        windowID: positiveInteger(required(args, "--window"), "--window"),
-        sessionID: required(args, "--session"),
-        fixtureID,
-      },
-      nativeDependencies,
-    )
-    return
-  }
-  if (operation === "audio-playback") {
-    assertAllowed(args, ["--root", "--window", "--session", "--expected"])
-    await runNativeInteraction(
-      {
-        root: resolve(required(args, "--root")),
-        kind: "playback-plan",
-        windowID: positiveInteger(required(args, "--window"), "--window"),
-        sessionID: required(args, "--session"),
-        expected: required(args, "--expected"),
-      },
-      nativeDependencies,
-    )
-    return
-  }
-  if (operation === "audio-observe") {
-    assertAllowed(args, ["--root", "--request", "--intelligibility"])
-    const intelligibility = args.get("--intelligibility")
-    if (
-      intelligibility !== undefined &&
-      intelligibility !== "pass" &&
-      intelligibility !== "fail" &&
-      intelligibility !== "unknown"
-    ) {
-      throw new Error("--intelligibility must be pass, fail, or unknown")
-    }
-    await nativeAudioObservations(
-      resolve(required(args, "--root")),
-      required(args, "--request"),
-      intelligibility,
-    )
-    return
-  }
   throw new Error(
-    "Usage: bun src/verification/opencode/cli.ts <launch|reopen|inspect|cleanup|native-status|native|native-resolve|audio-fixture|audio-playback|audio-observe> [options]",
+    "Usage: bun src/verification/opencode/cli.ts <launch|reopen|inspect|cleanup> [options]",
   )
 }
 
@@ -221,13 +108,6 @@ function required(args: Arguments, key: string): string {
   const value = args.get(key)
   if (value === undefined || value.length === 0) throw new Error(`Missing required option ${key}`)
   return value
-}
-
-function positiveInteger(value: string, name: string): number {
-  const number = Number(value)
-  if (!Number.isSafeInteger(number) || number < 1)
-    throw new Error(`${name} must be a positive integer`)
-  return number
 }
 
 function assertAllowed(args: Arguments, allowed: string[]): void {
