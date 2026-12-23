@@ -1,3 +1,4 @@
+import { planMarkdownLink } from "../src/planning/links.ts"
 import hero from "../website/demo/stories/hero.ts"
 import { nativeRead } from "../website/demo/src/panels/tasks-answers.ts"
 import trajectory from "../website/demo/stories/trajectory.ts"
@@ -16,6 +17,7 @@ type Request = {
   limit?: number
   sessionID: string
   states?: string[]
+  planningID?: string
   taskID?: string
   after?: string
   scope?: string
@@ -27,7 +29,11 @@ function desktop(
   read: Read = () => undefined,
   root = new URL("../desktop/rune/", import.meta.url),
 ) {
-  type Handler = { open(link: { href: string }): void }
+  type Handler = {
+    match(link: { href: string }): boolean
+    exists(link: { href: string }): boolean
+    open(link: { href: string; sessionId?: string }): void
+  }
   const links = new Map<string, Handler>()
   const panels = new Map<string, Panel>()
   const settings = new Map<string, Panel>()
@@ -135,6 +141,8 @@ function desktop(
     {},
     {
       get: () => (props: Node, children: unknown) => {
+        if (typeof props === "string" && (children as Node)?.key)
+          nodes.set((children as Node).key!, { text: props })
         if (props?.key) nodes.set(props.key, props)
         if (props?.text) nodes.set(props.text, props)
         return { props, children }
@@ -247,12 +255,62 @@ test("Rune task links open only in the matching project", async () => {
       : { items: [], count: 0, next: null },
   )
   const links = host.links.get("lazers.tasks.native")!
+  expect(links.exists({ href: ".lazers/tasks/70726f6a/LZ-0" })).toBe(false)
+  expect(links.exists({ href: ".lazers/tasks/70726f6a/LZ-7?unknown=1" })).toBe(false)
   links.open({ href: ".lazers/tasks/6f74686572/LZ-7" })
   await host.flush()
   expect(host.opened).toEqual([])
   links.open({ href: ".lazers/tasks/70726f6a/LZ-7" })
   await host.flush()
   expect(host.opened).toEqual(["tasks"])
+})
+test("Full plan opens the linked plan outside page one and ignores stale or foreign links", async () => {
+  const older = "a9d39e1c-5c16-47cd-ba9f-8c602022c7e3"
+  const newest = "73a6c42f-dfeb-4fba-a534-8b0294557e3d"
+  const project = "project/λ"
+  const link = (id: string, key = project) => ({
+    href: planMarkdownLink(id, key).split("(")[1]!.slice(0, -1),
+  })
+  const slow = Promise.withResolvers<unknown>()
+  const host = desktop((method, { planningID, sessionID }) => {
+    if (method === "resolve") return { status: "found", planningID, projectKey: project }
+    if (method === "nativeList") return { items: [{ id: newest, title: "Newest" }], next: "more" }
+    if (method === "nativeDetail" && sessionID === "session") {
+      if (planningID === newest) return slow.promise
+      if (planningID === older)
+        return {
+          id: older,
+          title: "Older",
+          sections: [{ id: "linked", rows: [{ text: "Older plan body" }] }],
+        }
+      return null
+    }
+  })
+  const handler = host.links.get("lazers.plans.native")!
+  expect(handler.match(link(older))).toBe(true)
+  expect(handler.exists(link(older))).toBe(true)
+  expect(handler.exists(link("bad"))).toBe(false)
+  expect(handler.exists({ href: ".lazers/plans/ff/" + older })).toBe(false)
+  handler.open(link(older, "foreign"))
+  await host.flush()
+  handler.open({ ...link(older), sessionId: "different-session" })
+  handler.open(link("00000000-0000-4000-8000-000000000001"))
+  await host.flush()
+  expect(host.opened).toEqual([])
+  host.render("plan")
+  await host.flush()
+  handler.open(link(older))
+  await host.flush()
+  slow.resolve({ id: newest, title: "Newest" })
+  await host.flush()
+  host.render("plan")
+  expect(host.opened).toEqual(["plan"])
+  expect(host.nodes.get("linked:row:0")?.text).toBe("Older plan body")
+  expect(host.nodes.get("planning:" + newest)?.selected).toBe(false)
+  handler.open(link(newest))
+  host.routed.Fire({ ...host.session, id: "changed" })
+  await host.flush()
+  expect(host.opened).toEqual(["plan"])
 })
 test("native Tasks scopes, combines states, follows the cursor and selects a row", async () => {
   const calls: Request[] = []

@@ -1,6 +1,7 @@
 // @ts-check
 /* global task */
 
+const { projectLink } = require("./project-link")
 const ui = require("@opencode/ui")
 const controls = require("./tasks-controls")
 const { renderTasksList } = require("./tasks-list")
@@ -35,26 +36,6 @@ function encodeProjectID(projectID) {
 function nativeTaskMarkdownLink(reference, projectID) {
   if (!reference || !projectID || /[\u0000-\u001f\u007f-\u009f]/.test(projectID)) return reference
   return "[" + reference + "](.lazers/tasks/" + encodeProjectID(projectID) + "/" + reference + ")"
-}
-
-/** @param {string} value */
-function decodeProjectID(value) {
-  if (!/^(?:[0-9a-f]{2})+$/i.test(value)) return undefined
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(
-      Uint8Array.from(value.match(/.{2}/g) || [], (byte) => Number.parseInt(byte, 16)),
-    )
-  } catch {
-    return undefined
-  }
-}
-
-/** @param {string} href */
-function nativeTaskLinkTarget(href) {
-  const match = /^\.lazers\/tasks\/([0-9a-f]{2,})\/([A-Za-z][A-Za-z0-9]*-\d+)(?:\?.*)?$/.exec(href)
-  if (!match) return undefined
-  const projectID = decodeProjectID(match[1])
-  return projectID ? { projectID, reference: match[2] } : undefined
 }
 
 /** @typedef {{ id: string, server: string, directory: string }} TaskScope */
@@ -614,36 +595,20 @@ function registerTasks(ctx, options = {}) {
     return read()
   }
 
-  // Link handlers must be synchronous at registration time, but opening the task can use the
-  // same bounded nativeDetail read as every other route. Review query parameters intentionally
-  // remain plain task links until the native Changes route is available.
-  ctx.AddLinkHandler({
-    id: "lazers.tasks.native",
-    priority: 100,
-    match: (link) => link.href.startsWith(".lazers/tasks/"),
-    exists: (link) => Boolean(nativeTaskLinkTarget(link.href)),
-    open: (link) => {
-      const parsed = nativeTaskLinkTarget(link.href)
-      const serverID = /** @type {any} */ (link).server
-      const session = link.sessionId ? Sessions.Get(link.sessionId, serverID) : Sessions.Routed()
-      if (!parsed || !session?.id || !session.directory) return
-      const scope = {
-        id: session.id,
-        server: session.serverId,
-        directory: session.directory,
-      }
-      void rpc(scope, "nativeDetail", { sessionID: scope.id, taskID: parsed.reference })
-        .then((result) => {
-          if (
-            result?.status === "found" &&
-            (result.project?.id === parsed.projectID ||
-              result.task?.provenance?.projectID === parsed.projectID)
-          )
-            openTask(scope, result.task.id)
-        })
-        .catch(() => {})
+  projectLink(
+    ctx,
+    "tasks",
+    /^([A-Z]{2,4}\d*-[1-9]\d{0,15})(?:\?review=[0-9a-f-]{36}&comparison=[0-9a-f]{64})?$/,
+    async (scope, projectID, reference, current) => {
+      const result = await rpc(scope, "nativeDetail", { sessionID: scope.id, taskID: reference })
+      if (
+        current() &&
+        result?.status === "found" &&
+        (result.project?.id === projectID || result.task?.provenance?.projectID === projectID)
+      )
+        openTask(scope, result.task.id)
     },
-  })
+  )
   /**
    * Open a task's Trajectory from another panel. The detail is the bounded read the inspector
    * makes; a task this session cannot read opens nothing.

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 const methods: Record<string, string[]> = {
   "lazers.streams": ["operatorScope", "touch", "close"],
   "lazers.tasks": ["nativeList", "nativeDetail", "nativeTrajectory", "start", "startOperator"],
-  "lz.planning": ["nativeList", "nativeDetail"],
+  "lz.planning": ["nativeList", "nativeDetail", "resolve"],
   "lazers.models": ["configure", "settings", "refreshSources"],
   "lazers.budget": ["read"],
   "lz.session-bindings": ["list"],

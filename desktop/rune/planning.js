@@ -1,6 +1,7 @@
 // @ts-check
 /* global task */
 
+const { projectLink } = require("./project-link")
 const ui = require("@opencode/ui")
 const { planning: metrics } = require("./ui-metrics")
 
@@ -216,10 +217,13 @@ function registerPlanning(ctx) {
       const incoming = Array.isArray(result?.items) ? result.items : []
       plans = more ? plans.concat(incoming) : incoming
       next = result?.next ?? null
-      if (!selectedID || !plans.some((plan) => plan.id === selectedID)) selectedID = plans[0]?.id
-      detail = selectedID
+      selectedID ??= plans[0]?.id
+      const loaded = selectedID
         ? await rpc(scope, "nativeDetail", { sessionID: scope.id, planningID: selectedID })
         : null
+      if (version !== request || task.signal.aborted) return
+      detail = loaded
+      if (selectedID && !detail) error = "This plan is unavailable in this session."
     } catch (cause) {
       if (version === request && !task.signal.aborted)
         error = String(cause instanceof Error ? cause.message : cause)
@@ -302,6 +306,31 @@ function registerPlanning(ctx) {
       changed.Fire()
     }
   })
+
+  projectLink(
+    ctx,
+    "plans",
+    /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/,
+    async (scope, projectID, planningID, current) => {
+      const resolved = await rpc(scope, "resolve", { planningID })
+      if (
+        !current() ||
+        resolved?.status !== "found" ||
+        resolved.projectKey !== projectID ||
+        resolved.planningID !== planningID
+      )
+        return
+      const plan = await rpc(scope, "nativeDetail", { sessionID: scope.id, planningID })
+      if (!current() || plan?.id !== planningID) return
+      clear()
+      target = scope
+      selectedID = planningID
+      detail = plan
+      changed.Fire()
+      Layout.OpenPanel("plan", { sessionId: scope.id })
+      invalidate()
+    },
+  )
 
   ctx.AddPanel({
     id: "plan",

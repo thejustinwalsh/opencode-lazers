@@ -7,6 +7,7 @@ await mkdir(dest, { recursive: true })
 for (const file of [
   "plugin.toml",
   "tasks.js",
+  "project-link.js",
   "task-detail.js",
   "tasks-controls.js",
   "task-trajectory.js",
