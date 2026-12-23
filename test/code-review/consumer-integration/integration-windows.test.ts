@@ -7,7 +7,7 @@ import {
 import { prepareLandedComparisons, setupNativeConsumers } from "./native-consumers.ts"
 import { CodeReviewIntegrationSchema } from "../../../src/code-review/integrations/contract.ts"
 import { CodeReviewIntegrationTargetStore } from "../../../src/code-review/integrations/target-store.ts"
-import { sinceLandedHeadChoices } from "../../../src/code-review/ui/integrations/since-heads.ts"
+import { sinceLandedHeadChoices } from "./client/integrations/since-heads.ts"
 import { integrationWindowRef } from "../../../src/streams/sources/code-review-integrations-ref.ts"
 import { base64ToBytes } from "../../../src/streams/gui.ts"
 import { readFrame } from "../../../src/streams/frame.ts"

@@ -6,7 +6,7 @@ import {
   type CodeReviewFixtureResources,
 } from "../../../src/code-review/analysis/test-fixture.ts"
 import { CodeReviewIntegrationSchema } from "../../../src/code-review/integrations/contract.ts"
-import { sinceLandedHeadChoices } from "../../../src/code-review/ui/integrations/since-heads.ts"
+import { sinceLandedHeadChoices } from "./client/integrations/since-heads.ts"
 import { anchorQuery, findSource, slideQuery, windowQuery } from "../../../src/streams/source.ts"
 import "../../../src/streams/sources/code-review-integrations.ts"
 import type { ReaderPool } from "../../../src/streams/pool.ts"

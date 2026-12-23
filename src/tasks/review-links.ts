@@ -1,7 +1,16 @@
 import { CodeReviewRelativePathSchema } from "../code-review/source-contract.ts"
 import type { CodeReviewMode, CodeReviewSide } from "../code-review/source-contract.ts"
-import type { ReviewRequest } from "../code-review/ui/model/anchor.ts"
-import type { ReviewOpenRequest } from "../code-review/ui/state.ts"
+/** The comparison request a link reopens. Live snapshots resolve to the current snapshot. */
+export type ReviewRequest = {
+  mode: CodeReviewMode
+  attemptID?: string
+  baseAttemptID?: string
+  headAttemptID?: string
+  baseComparisonID?: string
+  headComparisonID?: string
+  comparisonID?: string
+  planID?: string
+}
 
 export type TaskReviewLink = {
   threadID?: string
@@ -17,7 +26,7 @@ export function reviewOpenRequest(target: {
   projectDirectory: string
   taskID: string
   review: TaskReviewLink
-}): ReviewOpenRequest {
+}) {
   const { review } = target
   return {
     projectDirectory: target.projectDirectory,
@@ -29,7 +38,7 @@ export function reviewOpenRequest(target: {
     ...(review.side ? { side: review.side } : {}),
     ...(review.startLine !== undefined ? { startLine: review.startLine } : {}),
     ...(review.endLine !== undefined ? { endLine: review.endLine } : {}),
-    pinned: true,
+    pinned: true as const,
   }
 }
 

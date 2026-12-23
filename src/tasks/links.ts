@@ -1,7 +1,6 @@
 import { sameProject } from "../project-key.ts"
 import type { Link, LinkHandler, SessionRef } from "@opencode/plugin/gui"
 import { TaskReferenceSchema } from "../task.ts"
-import type { ReviewRequest } from "../code-review/ui/model/anchor.ts"
 import { parseLegacyReviewRoute, parseTaskReviewRoute } from "./review-links.ts"
 import type { TaskReviewLink } from "./review-links.ts"
 

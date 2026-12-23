@@ -6,17 +6,14 @@ import {
   type CodeReviewFixtureResources,
   git,
 } from "../../../src/code-review/analysis/test-fixture.ts"
-import {
-  resolvePlanScopeAssociation,
-  planScopeSummary,
-} from "../../../src/code-review/ui/integrations/plan-scope.ts"
-import { sinceLandedHeadChoices } from "../../../src/code-review/ui/integrations/since-heads.ts"
+import { resolvePlanScopeAssociation, planScopeSummary } from "./client/integrations/plan-scope.ts"
+import { sinceLandedHeadChoices } from "./client/integrations/since-heads.ts"
 import {
   nativeBatchTaskID,
   prepareLandedComparisons,
   setupNativeConsumers,
 } from "./native-consumers.ts"
-import type { ReviewTransport } from "../../../src/code-review/ui/transport.ts"
+import type { ReviewTransport } from "./client/transport.ts"
 import type { ReaderPool } from "../../../src/streams/pool.ts"
 import type { StreamsService } from "../../../src/streams/rpc.ts"
 import { CodeReviewIntegrationTargetStore } from "../../../src/code-review/integrations/target-store.ts"

@@ -8,7 +8,6 @@ import { TaskRepository } from "../storage.ts"
 import { ModelMappingResolver } from "./mapping-resolver.ts"
 import { ModelMappingStore } from "./mapping-store.ts"
 import { ModelMappingSubject, isAgentSubject, modelSubjectLabel } from "./agent-ids.ts"
-import { modelPersonaLabels } from "./panel-shared.ts"
 import { ModelSettingsService } from "./service.ts"
 import { validProposal } from "../../test/proposal.ts"
 
@@ -339,7 +338,6 @@ test("native mapping labels treat inherited object names as exact IDs", () => {
 
   for (const agentID of ["constructor", "toString", "__proto__", "custom-reviewer"]) {
     expect(modelSubjectLabel(agentID)).toBe(agentID)
-    expect(modelPersonaLabels[agentID]).toBe(agentID)
     expect(resolver.resolve({ persona: agentID })).toMatchObject({
       status: "unassigned",
       persona: agentID,
@@ -348,8 +346,6 @@ test("native mapping labels treat inherited object names as exact IDs", () => {
   }
   expect(modelSubjectLabel("ui")).toBe("UI")
   expect(modelSubjectLabel("auditor")).toBe("Auditor")
-  expect(modelPersonaLabels.ui).toBe("UI")
-  expect(modelPersonaLabels.auditor).toBe("Auditor")
   const settings = new ModelSettingsService(open(databasePath(), "/project")).settings({
     agentID: "__proto__",
   })
