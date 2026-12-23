@@ -7,6 +7,7 @@ import { taskStateLabel } from "../src/tasks/state-selection.ts"
 import { PROGRESS_STEPS } from "../src/tasks/task-progress.ts"
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
+import { pathToFileURL } from "node:url"
 import { runInNewContext } from "node:vm"
 
 type Node = { key?: string; text?: string; selected?: boolean; onPress?: () => unknown }
@@ -22,7 +23,12 @@ type Request = {
 type Read = (method: string, input: Request) => unknown
 
 // Execute the packaged entry and its actual CommonJS children. Only Desktop owns these services.
-function desktop(read: Read = () => undefined) {
+function desktop(
+  read: Read = () => undefined,
+  root = new URL("../desktop/rune/", import.meta.url),
+) {
+  type Handler = { open(link: { href: string }): void }
+  const links = new Map<string, Handler>()
   const panels = new Map<string, Panel>()
   const settings = new Map<string, Panel>()
   const slots = new Map<string, string>()
@@ -95,8 +101,7 @@ function desktop(read: Read = () => undefined) {
       Theme: { Changed: signal(), Resolve: () => "#ffffff" },
       Tabs: { Changed: signal(), List: () => [] },
       Shaders: {
-        Load: (file: string) =>
-          readFileSync(new URL("../desktop/rune/" + file, import.meta.url), "utf8"),
+        Load: (file: string) => readFileSync(new URL(file, root), "utf8"),
       },
     },
     CreateSignal: signal,
@@ -108,7 +113,9 @@ function desktop(read: Read = () => undefined) {
     }),
     BindHotState() {},
     AddCommand() {},
-    AddLinkHandler() {},
+    AddLinkHandler(handler: Handler & { id: string }) {
+      links.set(handler.id, handler)
+    },
     AddSettingsPage: (page: Panel) => settings.set(page.id, page),
     AddSlot: (slot: Panel & { at: string }) => {
       slots.set(slot.id, slot.at)
@@ -142,7 +149,7 @@ function desktop(read: Read = () => undefined) {
     if (!/^\.\/[\w-]+$/.test(id)) throw Error(id)
     if (!modules.has(id)) {
       const module = { exports: {} }
-      const path = new URL("../desktop/rune/" + id + ".js", import.meta.url)
+      const path = new URL(id + ".js", root)
       runInNewContext(
         readFileSync(path, "utf8"),
         {
@@ -181,6 +188,7 @@ function desktop(read: Read = () => undefined) {
   }
   return {
     panels,
+    links,
     settings,
     slots,
     focused,
@@ -203,7 +211,15 @@ function desktop(read: Read = () => undefined) {
 }
 
 test("the public Rune host registers the complete Desktop window without built-in contracts", () => {
-  const host = desktop()
+  const pkg = process.env.LAZERS_CANARY_PACKAGE
+  const base = pkg ? pathToFileURL(pkg + "/") : new URL("../", import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL("package.json", base), "utf8"))
+  const exported = manifest.exports["./gui-experimental"]
+  expect(exported).toBe("./desktop/rune/plugin.toml")
+  const file = new URL(exported, base)
+  const plugin = Bun.TOML.parse(readFileSync(file, "utf8"))
+  expect(plugin).toMatchObject({ entry: "init.js" })
+  const host = desktop(undefined, new URL(".", file))
   expect([...host.panels.keys()].sort()).toEqual([
     "models",
     "plan",
@@ -223,6 +239,20 @@ test("the public Rune host registers the complete Desktop window without built-i
   expect(host.slots.get("dashboard-overlay")).toBe("window.overlay")
   for (const id of [...host.panels.keys(), ...host.settings.keys()])
     expect(host.render(id)).toBeTruthy()
+})
+test("Rune task links open only in the matching project", async () => {
+  const host = desktop((method, input) =>
+    method === "nativeDetail" && input.taskID === "LZ-7"
+      ? { status: "found", project: { id: "proj" }, task: { id: "uuid" } }
+      : { items: [], count: 0, next: null },
+  )
+  const links = host.links.get("lazers.tasks.native")!
+  links.open({ href: ".lazers/tasks/6f74686572/LZ-7" })
+  await host.flush()
+  expect(host.opened).toEqual([])
+  links.open({ href: ".lazers/tasks/70726f6a/LZ-7" })
+  await host.flush()
+  expect(host.opened).toEqual(["tasks"])
 })
 test("native Tasks scopes, combines states, follows the cursor and selects a row", async () => {
   const calls: Request[] = []

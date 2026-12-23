@@ -114,7 +114,7 @@ function tagRepo(dir: string, tag: string): void {
 
 /** Untracked node_modules fixtures: the installed @opencode manifests. */
 function installNodeModules(dir: string, version: string): void {
-  for (const name of DEV_PACKAGES) {
+  for (const name of [...DEV_PACKAGES, "rune-sdk"]) {
     const packageDir = join(dir, "node_modules", "@opencode", name)
     mkdirSync(packageDir, { recursive: true })
     writeFileSync(
@@ -158,6 +158,7 @@ test("rewritePins normalizes every @opencode dev+peer pin to the exact cleared v
     expect(rewritten.devDependencies[`@opencode/${name}`]).toBe("2.5.1")
   for (const name of PEER_PACKAGES)
     expect(rewritten.peerDependencies[`@opencode/${name}`]).toBe("2.5.1")
+  expect(rewritten.devDependencies["@opencode/rune-sdk"]).toBe("npm:@opencode/plugin@2.5.1")
   expect(rewritten.devDependencies.typescript).toBe("5.9.3")
   expect(rewritten.name).toBe("opencode-lazers")
   expect(rewritten.version).toBe("0.3.5")
@@ -187,12 +188,15 @@ test("bumpPatchVersion increments the patch digit only", () => {
   expect(() => bumpPatchVersion("latest")).toThrow()
 })
 
-test("installedOpencodeVersions reads the six installed manifests and the equality guard is strict", () => {
+test("installedOpencodeVersions reads the installed manifests including Rune and the equality guard is strict", () => {
   const dir = mkdtempSync(join(tmpdir(), "canary-bump-"))
   fixtureDirs.push(dir)
   installNodeModules(dir, "2.5.1")
   const installed = installedOpencodeVersions(dir)
-  expect(Object.keys(installed).sort()).toEqual([...DEV_PACKAGES].sort())
+  expect(Object.keys(installed).sort()).toEqual([...DEV_PACKAGES, "rune-sdk"].sort())
+  expect(() => assertInstalledEqualCleared({ ...installed, "rune-sdk": "2.6.6" }, "2.5.1")).toThrow(
+    "@opencode/rune-sdk@2.6.6",
+  )
   expect(installed.server).toBe("2.5.1")
   expect(() => assertInstalledEqualCleared(installed, "2.5.1")).not.toThrow()
   expect(() => assertInstalledEqualCleared({ ...installed, schema: "2.4.2" }, "2.5.1")).toThrow(

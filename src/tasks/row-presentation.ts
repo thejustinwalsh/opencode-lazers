@@ -1,4 +1,3 @@
-import type { IconName } from "@opencode/plugin/gui"
 import type { CurrentTaskActivity } from "./contract.ts"
 import type { ExecutionListRow } from "./task-row.ts"
 
@@ -34,7 +33,7 @@ export type TaskRingGlyph =
   | "disc-check"
 
 /** A host icon where the host has a circled state mark, otherwise a Tasks ring glyph. */
-export type TaskGlyph = IconName | TaskRingGlyph
+export type TaskGlyph = string | TaskRingGlyph
 
 const ringGlyphs = new Set<string>([
   "ring",

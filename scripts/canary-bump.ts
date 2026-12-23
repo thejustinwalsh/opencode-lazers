@@ -1,7 +1,7 @@
 /**
  * Clearance automation for .github/workflows/opencode-canary.yml.
  *
- * The canary moves the @opencode/* dev pins to `latest` on a throwaway
+ * The canary moves the @opencode/* pins to the stable Desktop version on a throwaway
  * checkout and runs the full diagnostic set (type-check, both builds, native
  * journeys, full suite) against it. A fully cleared pass is turned into
  * repository state by this script:
@@ -94,23 +94,23 @@ function requirePin(deps: Record<string, string> | undefined, key: string): void
 
 /**
  * Rewrites every @opencode dev+peer pin to the exact cleared version, keeping
- * the rest of the manifest (key order included) untouched. `bun add` writes
- * caret ranges, so the pins are normalized here before they are committed.
+ * the rest of the manifest (key order included) untouched.
  */
 export function rewritePins(manifest: Manifest, version: string): string {
   for (const name of DEV_PACKAGES) requirePin(manifest.devDependencies, `@opencode/${name}`)
   for (const name of PEER_PACKAGES) requirePin(manifest.peerDependencies, `@opencode/${name}`)
   const devDependencies: Record<string, string> = { ...manifest.devDependencies }
   for (const name of DEV_PACKAGES) devDependencies[`@opencode/${name}`] = version
+  devDependencies["@opencode/rune-sdk"] = "npm:@opencode/plugin@" + version
   const peerDependencies: Record<string, string> = { ...manifest.peerDependencies }
   for (const name of PEER_PACKAGES) peerDependencies[`@opencode/${name}`] = version
   return `${JSON.stringify({ ...manifest, devDependencies, peerDependencies }, null, 2)}\n`
 }
 
-/** Reads the installed versions of the six @opencode packages under root. */
+/** Reads the installed versions of the @opencode packages and Rune alias under root. */
 export function installedOpencodeVersions(root: string): Record<string, string> {
   const versions: Record<string, string> = {}
-  for (const name of DEV_PACKAGES) {
+  for (const name of [...DEV_PACKAGES, "rune-sdk"]) {
     const manifest = JSON.parse(
       readFileSync(join(root, "node_modules", "@opencode", name, "package.json"), "utf8"),
     )
@@ -176,10 +176,7 @@ function committedManifest(repoDir: string): Manifest {
 
 /**
  * Computes the clearance outcome for the checked-out repository. The
- * committed pin comes from HEAD:package.json because the workflow's
- * `bun add -d @opencode/*@latest` step rewrites the working manifest with
- * caret ranges; only the committed pin answers "does main already pin the
- * cleared version?".
+ * committed pin comes from HEAD because prepare rewrites the working manifest.
  */
 export function computeClearancePlan(repoDir: string, clearedVersion: string): ClearancePlan {
   const committed = committedManifest(repoDir)
@@ -398,12 +395,17 @@ export async function applyClearance(repoDir: string, clearedVersion: string): P
 if (import.meta.main) {
   const [mode, rawVersion] = process.argv.slice(2)
   const version = rawVersion?.trim() ?? ""
-  if (mode !== "plan" && mode !== "apply")
-    throw Error("Usage: bun scripts/canary-bump.ts plan|apply MAJOR.MINOR.PATCH")
+  if (mode !== "prepare" && mode !== "plan" && mode !== "apply")
+    throw Error("Usage: bun scripts/canary-bump.ts prepare|plan|apply MAJOR.MINOR.PATCH")
   if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version))
-    throw Error("Usage: bun scripts/canary-bump.ts plan|apply MAJOR.MINOR.PATCH")
+    throw Error("Usage: bun scripts/canary-bump.ts prepare|plan|apply MAJOR.MINOR.PATCH")
   const repoDir = process.cwd()
-  if (mode === "plan") {
+  if (mode === "prepare") {
+    writeFileSync(
+      "package.json",
+      rewritePins(JSON.parse(readFileSync("package.json", "utf8")), version),
+    )
+  } else if (mode === "plan") {
     const plan = computeClearancePlan(repoDir, version)
     console.log(renderPlan(plan))
     assertInstalledEqualCleared(plan.installed, version)

@@ -1,57 +1,47 @@
 name: OpenCode canary
 
-# Watches the latest published OpenCode packages for compatibility with LAZERS.
-# OpenCode ships about daily and users cannot pin its version, so this canary
-# moves the @opencode/* dev pins to `latest` on a throwaway checkout, then
-# type-checks, rebuilds the server and Desktop bundles, and runs the native
-# provider journeys (test/native-provider-loop) and the full test suite
-# against the updated host.
-#
-# A fully cleared pass (every diagnostic green) is turned into repository
-# state by scripts/canary-bump.ts: the dev+peer pins move to the exact
-# cleared version and are pushed to main, and a NEW clearance (cleared
-# version != the pin committed on main) with a non-empty src/ diff since the
-# latest release tag cuts a fully automated patch release — version bump +
-# generator changelog note + tag push + release.yml dispatch with
-# publish=true, observed to completion. A same-version re-pass pushes
-# nothing and releases nothing; a failing pass does neither; test, CI and
-# workflow-only changes never trigger a release. Clearance pushes use
-# GITHUB_TOKEN, so they never trigger website.yml's Pages deploy, and a
-# GITHUB_TOKEN tag push creates no workflow run — the release run is created
-# by the explicit workflow_dispatch instead (GitHub's documented exception).
-#
-# The GUI check verifies Rune modules against the pinned native declarations.
-# Live Desktop rendering is verified separately.
-
+# Manual runs are diagnostics only. Only a full scheduled pass can change pins or publish.
 on:
   schedule:
     - cron: "23 7 * * *"
+    - cron: "23 1,13,19 * * *"
   workflow_dispatch:
+    inputs:
+      smoke_only:
+        description: Skip server journeys and the full suite
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: opencode-canary
+  group: opencode-canary-${{ github.event_name }}
   cancel-in-progress: false
 
 jobs:
-  canary:
-    name: Latest OpenCode compatibility
+  rune:
+    name: Rune Desktop
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: write
-      issues: write
-      actions: write
+    timeout-minutes: 12
+    outputs:
+      version: ${{ steps.target.outputs.version }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Resolve stable Desktop release
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api repos/anomalyco/opencode/releases/latest --jq .tag_name)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "### OpenCode $tag" >> "$GITHUB_STEP_SUMMARY"
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          # The clearance automation needs the release tags and history for
-          # the latest-tag lookup and the src/ diff since that tag.
-          fetch-depth: 0
-      - name: Install pinned Bun
+      - &bun
+        name: Install pinned Bun
         run: |
           version="$(node -p 'require("./package.json").packageManager.replace(/^bun@/, "")')"
           npm install --prefix "$RUNNER_TEMP/lazers-bun" --no-audit --no-fund "bun@$version"
@@ -61,32 +51,49 @@ jobs:
           install -Dm755 "$("$launcher" -p 'process.execPath')" "$RUNNER_TEMP/lazers-bin/bun"
           echo "$RUNNER_TEMP/lazers-bin" >> "$GITHUB_PATH"
       - run: bun install --frozen-lockfile
-      - name: Update @opencode packages to latest
+      - name: Register and render main with public Rune services
+        run: bun test --timeout 120000 test/native-rune-registration.test.ts
+      - name: Register and render the published npm plugin with public Rune services
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP"
+          tarball="$(npm pack --silent --ignore-scripts opencode-lazers@latest)"
+          echo "Testing $tarball" >> "$GITHUB_STEP_SUMMARY"
+          tar -xzf "$tarball"
+          cd "$GITHUB_WORKSPACE"
+          LAZERS_CANARY_PACKAGE="$RUNNER_TEMP/package" bun test --timeout 120000 test/native-rune-registration.test.ts -t 'public Rune host'
+      - name: Check main against the declarations shipped in Desktop
+        if: ${{ !cancelled() && steps.target.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          gh release download "v$VERSION" -R anomalyco/opencode -p opencode-desktop-mac-arm64.zip -O "$RUNNER_TEMP/desktop.zip"
+          unzip -q "$RUNNER_TEMP/desktop.zip" '*/Contents/Resources/plugin-types/*' -d "$RUNNER_TEMP/desktop"
+          types="$(find "$RUNNER_TEMP/desktop" -path '*/plugin-types/opencode.d.ts' -print -quit)"
+          test -s "$types"
+          OPENCODE_DESKTOP_TYPES="$types" bun run check:rune
+
+  canary:
+    name: Server compatibility
+    needs: rune
+    if: ${{ !cancelled() && needs.rune.outputs.version && github.event.schedule != '23 1,13,19 * * *' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.rune.outputs.version }}
+    steps:
+      - *checkout
+      - *bun
+      - &update
+        name: Install matching OpenCode packages including the Rune alias
         id: update
         run: |
-          bun add -d @opencode/ai@latest @opencode/client@latest @opencode/plugin@latest @opencode/schema@latest @opencode/sdk@latest @opencode/server@latest
-          # bun's incremental upgrade can leave byte-identical nested @opencode/schema
-          # copies under each @opencode package; instanceof identity across those
-          # packages depends on one hoisted copy. Re-resolve from the bumped lockfile
-          # so every later step sees the flat tree, and verify no nesting remains.
-          rm -rf node_modules
+          bun scripts/canary-bump.ts prepare "$VERSION"
           bun install
-          nested="$(find node_modules/@opencode -type d -path '*/node_modules/@opencode')"
-          if [ -n "$nested" ]; then
-            echo "nested @opencode copies remain after the clean reinstall:" >&2
-            echo "$nested" >&2
-            exit 1
-          fi
-          version="$(node -p 'JSON.parse(require("fs").readFileSync("node_modules/@opencode/server/package.json", "utf8")).version')"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "### Canary target: OpenCode $version" >> "$GITHUB_STEP_SUMMARY"
-          node -e '
-            const { readFileSync } = require("node:fs")
-            for (const name of ["ai", "client", "plugin", "schema", "sdk", "server"]) {
-              const manifest = JSON.parse(readFileSync("node_modules/@opencode/" + name + "/package.json", "utf8"))
-              console.log("- @opencode/" + name + " " + manifest.version)
-            }
-          ' >> "$GITHUB_STEP_SUMMARY"
+          bun -e 'import {installedOpencodeVersions, assertInstalledEqualCleared, nestedOpencodeCopies} from "./scripts/canary-bump.ts";
+            assertInstalledEqualCleared(installedOpencodeVersions("."),process.env.VERSION);
+            const nested = nestedOpencodeCopies("."); if(nested.length) throw Error(nested.join(", "))'
       # Every diagnostic runs once the update succeeded, so one failing run still
       # reports the full drift picture (types, bundles, journeys and suite together).
       - name: Type-check against the latest OpenCode
@@ -99,7 +106,7 @@ jobs:
         if: ${{ steps.update.outcome == 'success' && !cancelled() }}
         run: bun run build:server
       - name: Run the native provider journeys against the latest OpenCode
-        if: ${{ steps.update.outcome == 'success' && !cancelled() }}
+        if: ${{ steps.update.outcome == 'success' && !cancelled() && !inputs.smoke_only }}
         env:
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/lazers-test.gitconfig
         run: |
@@ -114,7 +121,7 @@ jobs:
       # after the bump lands, the next PR's 'Project tests' re-validates the
       # suite on the new pin.
       - name: Run the full test suite against the latest OpenCode
-        if: ${{ steps.update.outcome == 'success' && !cancelled() }}
+        if: ${{ steps.update.outcome == 'success' && !cancelled() && !inputs.smoke_only }}
         env:
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/lazers-test.gitconfig
         run: |
@@ -123,42 +130,54 @@ jobs:
           git config --global user.email ci@example.invalid
           (cd website && bun install --frozen-lockfile)
           bun run test --parallel=4
-      - name: Report the canary failure
-        if: failure()
+
+  report:
+    needs: [rune, canary]
+    if: ${{ always() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - *checkout
+      - *bun
+      - name: Report failed checks and close recovered issues
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          CANARY_ASSIGNEE: ${{ vars.OPENCODE_CANARY_ASSIGNEE || (github.event.repository.owner.type == 'User' && github.repository_owner) || '' }}
           CANARY_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bun scripts/canary-report.ts failure "${{ steps.update.outputs.version }}"
-      - name: Close recovered canary issues
-        if: success()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          CANARY_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bun scripts/canary-report.ts recovered "${{ steps.update.outputs.version }}"
-      # Clearance automation runs after reporting so a bump or release failure
-      # never files a compatibility-failure issue or blocks recovered-issue
-      # closure. The outcome is computed on every cleared run — dispatched PR
-      # branches included — for dry-run observability; the push and release
-      # happen only on main.
-      - name: Compute the clearance outcome
-        if: ${{ success() }}
-        env:
-          CLEARED_VERSION: ${{ steps.update.outputs.version }}
+          VERSION: ${{ needs.rune.outputs.version }}
+          RUNE: ${{ needs.rune.result }}
+          SERVER: ${{ needs.canary.result }}
         run: |
-          outcome="$(bun scripts/canary-bump.ts plan "$CLEARED_VERSION")"
-          echo "$outcome"
-          {
-            echo "### Clearance outcome"
-            echo '```'
-            echo "$outcome"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Bump the cleared pins and cut the release on main
-        if: ${{ success() && github.ref == 'refs/heads/main' }}
+          if [[ "$RUNE" == failure || "$SERVER" == failure ]]; then
+            bun scripts/canary-report.ts failure "$VERSION"
+          elif [[ "$RUNE" == success && "$SERVER" == success ]]; then
+            bun scripts/canary-report.ts recovered "$VERSION"
+          fi
+
+  clearance:
+    needs: [rune, canary, report]
+    if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.event.schedule == '23 7 * * *' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: write
+    env:
+      VERSION: ${{ needs.rune.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - *bun
+      - *update
+      - run: bun scripts/canary-bump.ts plan "$VERSION"
+      - name: Apply clearance and publish eligible patch
         env:
-          CLEARED_VERSION: ${{ steps.update.outputs.version }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: bun scripts/canary-bump.ts apply "$CLEARED_VERSION"
+        run: bun scripts/canary-bump.ts apply "$VERSION"

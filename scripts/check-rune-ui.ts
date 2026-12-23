@@ -1,9 +1,9 @@
 import { fileURLToPath } from "node:url"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
-const contract = fileURLToPath(
-  import.meta.resolve("@opencode/rune-sdk/gui-experimental/opencode.d.ts"),
-)
+const contract =
+  process.env.OPENCODE_DESKTOP_TYPES ??
+  fileURLToPath(import.meta.resolve("@opencode/rune-sdk/gui-experimental/opencode.d.ts"))
 const sources = [...new Bun.Glob("desktop/rune/*.js").scanSync({ cwd: root })].sort()
 for (const generator of [
   "port-rune-radar-sources",

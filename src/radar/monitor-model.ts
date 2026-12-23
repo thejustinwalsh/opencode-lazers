@@ -1,4 +1,3 @@
-import type { IconName } from "@opencode/plugin/gui"
 import type { LiveCall, LiveFlow, LiveRoute, LiveSession, RadarLive } from "./live-view.ts"
 import type { TaskRingGlyph } from "../tasks/row-presentation.ts"
 import type { RadarMonitorData } from "./monitor-streams.ts"
@@ -46,7 +45,7 @@ function words(value: string) {
 }
 
 /** Role identity from the native agent name; never from task or model guesses. */
-export function sessionRole(session: LiveSession): { label: string; icon: IconName } {
+export function sessionRole(session: LiveSession): { label: string; icon: string } {
   const agent = session.agent?.trim() ?? ""
   const label =
     session.isCurrentArchitect === true
@@ -59,7 +58,7 @@ export function sessionRole(session: LiveSession): { label: string; icon: IconNa
             ? "Worker"
             : "Session"
   const key = `${session.isCurrentArchitect === true ? "architect" : ""} ${agent}`.toLowerCase()
-  const icon: IconName = key.includes("architect")
+  const icon: string = key.includes("architect")
     ? "brain"
     : /implement|build|code|engineer/.test(key)
       ? "code-slash"
@@ -570,7 +569,7 @@ export function formatAge(milliseconds: number) {
   return `${Math.floor(seconds / 86_400)}d ago`
 }
 
-const TOOL_ICONS: Array<[RegExp, IconName]> = [
+const TOOL_ICONS: Array<[RegExp, string]> = [
   [/^(read|view|cat)$/i, "file-document"],
   [/edit|patch|write|apply/i, "edit"],
   [/bash|shell|exec|run|command|check/i, "console"],
@@ -579,12 +578,12 @@ const TOOL_ICONS: Array<[RegExp, IconName]> = [
   [/task|agent/i, "task"],
 ]
 
-function toolIcon(tool: string | null): IconName {
+function toolIcon(tool: string | null): string {
   if (!tool) return "settings-gear"
   return TOOL_ICONS.find(([pattern]) => pattern.test(tool))?.[1] ?? "settings-gear"
 }
 
-export function flowIcon(item: LiveFlow): IconName {
+export function flowIcon(item: LiveFlow): string {
   if (item.kind === "tool-phase") return toolIcon(item.tool)
   if (item.kind === "execution") return "console"
   return "models"

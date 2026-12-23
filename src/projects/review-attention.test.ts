@@ -3,8 +3,6 @@ import {
   notifyReviewAttention,
   reviewAttentionNotice,
 } from "./review-attention/notification.fixture.ts"
-import type { MountedSession, SessionRef } from "@opencode/plugin/gui"
-import { reviewAttentionCandidates } from "./review-attention/candidates.ts"
 import {
   createReviewAttentionPoller,
   type ReviewAttentionTimerDriver,
@@ -57,67 +55,28 @@ test("review readiness uses GUI attention without invoking a session turn", asyn
   ])
 })
 
-test("review-attention candidates use current and inactive tabs, not worktree history", () => {
-  const projects = [
-    { id: "default", canonical: "/default", sandboxes: [] },
-    { id: "inactive", canonical: "/inactive", sandboxes: [] },
-  ]
-  const server = {
-    id: "local",
-    data: {
-      project: { list: () => projects },
-      session: {
-        get: (id: string) =>
-          [
-            { id: "active-default", projectID: "default", agent: "architect" },
-            { id: "worktree-default", projectID: "default", agent: "implementor" },
-            { id: "inactive", projectID: "inactive", agent: "architect" },
-            { id: "0-unbound", projectID: "default" },
-          ].find((session) => session.id === id),
-      },
-    },
-  }
-  const session = (id: string, directory: string, workspaceID?: string) =>
-    ({
-      key: `local\n${id}`,
-      id,
-      pending: false,
-      server,
-      location: { directory, ...(workspaceID ? { workspaceID } : {}) },
-    }) as unknown as SessionRef
-  const current = {
-    ...session("active-default", "/default", "default-workspace"),
-    project: { id: "default", worktree: "/default/" },
-    listedProject: undefined,
-  } as unknown as MountedSession
-
-  expect(
-    reviewAttentionCandidates(
-      [
-        session("worktree-default", "/default.worktrees/feature"),
-        session("inactive", "/unindexed/subdirectory", "inactive-workspace"),
-        session("0-unbound", "/default/unbound"),
-        session("active-default", "/default", "default-workspace"),
-        session("retired", "/old-worktree/removed"),
-      ],
-      current,
-    ),
-  ).toEqual([
-    {
-      server: "local",
-      project: "/default",
-      sessionID: "active-default",
-      location: { directory: "/default", workspaceID: "default-workspace" },
-    },
-    {
-      server: "local",
-      project: "/inactive",
-      sessionID: "inactive",
-      location: { directory: "/unindexed/subdirectory", workspaceID: "inactive-workspace" },
-    },
+function nativeCandidates(): import("./review-attention/candidates.ts").ReviewAttentionCandidate[] {
+  const { reviewAttentionCandidates } = require("../../desktop/rune/review-attention.js")
+  const session = (id: string, projectId: string, directory = projectId) => ({
+    serverId: "local",
+    id,
+    projectId,
+    directory,
+  })
+  return reviewAttentionCandidates(
+    [
+      session("default-b", "/default", "/default.worktrees/feature"),
+      session("inactive", "/inactive"),
+    ],
+    session("default-a", "/default"),
+  )
+}
+test("Rune deduplicates worktree tabs and includes the routed session", () => {
+  expect(nativeCandidates().map((c) => [c.sessionID, c.location.directory])).toEqual([
+    ["default-a", "/default"],
+    ["inactive", "/inactive"],
   ])
 })
-
 function fakeTimers() {
   type Entry = {
     callback: () => void
@@ -161,44 +120,7 @@ async function settle() {
 }
 
 test("review-attention polls each live project once, persists deliveries, and stops on teardown", async () => {
-  const projects = [
-    { id: "default", canonical: "/default", sandboxes: [] },
-    { id: "inactive", canonical: "/inactive", sandboxes: [] },
-  ]
-  const server = {
-    id: "local",
-    data: {
-      project: { list: () => projects },
-      session: {
-        get: (id: string) =>
-          [
-            { id: "default-a", projectID: "default", agent: "architect" },
-            { id: "default-b", projectID: "default", agent: "implementor" },
-            { id: "inactive", projectID: "inactive", agent: "architect" },
-          ].find((session) => session.id === id),
-      },
-    },
-  }
-  const session = (id: string, directory: string) =>
-    ({
-      key: `local\n${id}`,
-      id,
-      pending: false,
-      server,
-      location: { directory },
-    }) as unknown as SessionRef
-  const candidates = reviewAttentionCandidates(
-    [
-      session("default-a", "/default"),
-      session("default-b", "/default.worktrees/feature"),
-      session("inactive", "/inactive"),
-    ],
-    {
-      ...session("default-a", "/default"),
-      project: { id: "default", worktree: "/default" },
-      listedProject: undefined,
-    } as unknown as MountedSession,
-  )
+  const candidates = nativeCandidates()
   const timers = fakeTimers()
   const calls: string[] = []
   const notified: string[] = []
