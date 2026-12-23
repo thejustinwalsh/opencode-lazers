@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises"
 import { spawnSync } from "node:child_process"
 import { lstatSync, readFileSync, realpathSync } from "node:fs"
 import { resolve } from "node:path"
-import { observeProcess, type ProcessObservation } from "../opencode/owned-launch.ts"
+import { observeProcess, type ProcessObservation } from "./process.ts"
 import { evaluateMaintenancePreflight } from "./preflight.ts"
 import type { GitWorkspaceObservation, ReceiptObservation } from "./contract.ts"
 

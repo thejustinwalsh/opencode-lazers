@@ -1,7 +1,4 @@
-import {
-  classifyOwnedProcessObservation,
-  type ProcessObservation,
-} from "../opencode/owned-launch.ts"
+import { classifyOwnedProcessObservation, type ProcessObservation } from "./process.ts"
 import { canonical, fingerprint } from "../../identity.ts"
 import {
   CheckReceiptSchema,

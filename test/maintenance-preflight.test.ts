@@ -16,7 +16,12 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { fingerprint } from "../src/identity.ts"
 import { verificationEnvironmentIdentity } from "../src/runner/artifacts.ts"
-import type { ProcessObservation } from "../src/verification/opencode/owned-launch.ts"
+import {
+  classifyOwnedProcessObservation,
+  observeProcess,
+  processObservationFromProbe,
+  type ProcessObservation,
+} from "../src/verification/maintenance/process.ts"
 import type {
   MaintenanceInspection,
   MaintenanceRequest,
@@ -1018,4 +1023,51 @@ test("a dirty working tree and legacy changed flag do not invalidate a passing c
   expect(codes(result)).not.toContain("runner-receipt-not-passing")
   expect(result.candidate.status).toBe("matches")
   expect(result.receipt.status).toBe("matches")
+})
+
+test("distinguishes live, absent, malformed, and unavailable process observations", () => {
+  const expected = { pid: 42, startedAt: "Sun Nov  1 12:01:00 2026", command: "bun run check" }
+  const live = processObservationFromProbe(42, {
+    status: 0,
+    stdout: "Sun Nov  1 12:00:00 2026 bun run check\n",
+  })
+  expect(live).toEqual({
+    kind: "live",
+    identity: {
+      pid: 42,
+      startedAt: "Sun Nov  1 12:00:00 2026",
+      command: "bun run check",
+    },
+  })
+  expect(processObservationFromProbe(42, { status: 1, stdout: "" })).toEqual({
+    kind: "authoritatively-absent",
+  })
+  expect(
+    processObservationFromProbe(42, {
+      status: null,
+      stdout: "",
+      error: new Error("spawn failed"),
+    }),
+  ).toEqual({ kind: "observation-unavailable", reason: "probe-error" })
+  expect(processObservationFromProbe(42, { status: 2, stdout: "" })).toEqual({
+    kind: "observation-unavailable",
+    reason: "unexpected-exit",
+  })
+  expect(processObservationFromProbe(42, { status: 0, stdout: "not a process identity" })).toEqual({
+    kind: "observation-unavailable",
+    reason: "malformed-output",
+  })
+
+  expect(classifyOwnedProcessObservation(expected, live)).toEqual({
+    kind: "identity-changed",
+    identity: { pid: 42, startedAt: "Sun Nov  1 12:00:00 2026", command: "bun run check" },
+  })
+  expect(classifyOwnedProcessObservation(expected, { kind: "authoritatively-absent" })).toEqual({
+    kind: "authoritatively-absent",
+  })
+})
+
+test("uses actual ps observations for this worker and a non-existent PID", () => {
+  expect(observeProcess(process.pid).kind).toBe("live")
+  expect(observeProcess(99_999_999).kind).toBe("authoritatively-absent")
 })
