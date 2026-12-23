@@ -739,7 +739,7 @@ export function Parts() {
                   tokens and green highlights additions.
                 </p>
                 <p {...stylex.props(s.body)}>
-                  In v0.4.4, the panel is called Changes. File links open the current checkout. Open
+                  In v0.4.5, the panel is called Changes. File links open the current checkout. Open
                   session diff shows the active session’s changes.
                 </p>
               </div>

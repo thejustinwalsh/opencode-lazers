@@ -1,6 +1,6 @@
 id = "lazers"
 name = "LAZERS"
-version = "0.4.4"
+version = "0.4.5"
 contract = "1.22"
 description = "LAZERS project orchestration, task activity, review and settings"
 entry = "init.js"
