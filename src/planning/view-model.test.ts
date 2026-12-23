@@ -6,7 +6,6 @@ import { TaskRepository } from "../storage.ts"
 import { fieldHashes, PlanningBody, validateBody } from "./draft.ts"
 import { planningView } from "./read.ts"
 import { PlanningStore } from "./store.ts"
-import { planningViewModel, type PlanningView } from "./view-model.ts"
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -78,9 +77,7 @@ test("a finding on a changed field shows stale (r1) and an unchanged one does no
     ["f1", true],
     ["f2", false],
   ])
-  const rows = planningViewModel(view).find((s) => s.id === "findings")!.rows
-  expect(rows[0]!.text).toContain("stale (r1)")
-  expect(rows[1]!.text).not.toContain("stale")
+  expect(view.findings[0]!.revision).toBe(1)
   expect(planningView(store, "other", "p1")).toBeUndefined()
 })
 
@@ -109,19 +106,10 @@ test("a failed agent shows not-run; absent cost shows no cost row", () => {
     inputTokens: 1000,
   })
   const view = planningView(store, "proj", "p1")!
-  const section = planningViewModel(view).find((s) => s.id === "review-rv")!
-  expect(section.rows).toHaveLength(1)
-  expect(section.rows[0]!.text).toContain("grounding: not-run")
-  expect(section.rows.some((r) => r.text.startsWith("Cost"))).toBe(false)
-  const priced: PlanningView = {
-    ...view,
-    reviews: view.reviews.map((r) => ({ ...r, costUSD: 0.83 })),
-  }
-  expect(
-    planningViewModel(priced)
-      .find((s) => s.id === "review-rv")!
-      .rows.at(-1)!.text,
-  ).toBe("Cost: $0.83")
+  expect(view.reviews[0]!.agents).toMatchObject([
+    { agent: "grounding", status: "not-run", reason: "interrupted" },
+  ])
+  expect(view.reviews[0]!.costUSD).toBeUndefined()
 })
 
 test("a tasked draft shows its reference and what changed after review", () => {
@@ -133,9 +121,7 @@ test("a tasked draft shows its reference and what changed after review", () => {
     reference: "LZ-12",
     changedFieldsJson: JSON.stringify(["writeScope"]),
   })
-  const rows = planningViewModel(planningView(store, "proj", "p1")!).find(
-    (s) => s.id === "tasks",
-  )!.rows
-  expect(rows[0]!.text).toContain("LZ-12")
-  expect(rows.map((r) => r.text)).toContain("changed after review: writeScope")
+  expect(planningView(store, "proj", "p1")!.tasked).toEqual([
+    { draftID: "plan-link", reference: "LZ-12", changedFields: ["writeScope"] },
+  ])
 })

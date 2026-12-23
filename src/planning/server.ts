@@ -23,7 +23,6 @@ import { PlanningReviews, type PlanningReviewsDeps } from "./reviews.ts"
 import { PlanningRpc } from "./rpc-contract.ts"
 import { PlanningStore } from "./store.ts"
 import { planningView } from "./read.ts"
-import { planningViewModel } from "./view-model.ts"
 import { revisionPublishers } from "../database-events.ts"
 
 /** Settings select the native decision route and slicer for each new ask. */
@@ -155,9 +154,7 @@ export function registerPlanningRpc(
             if (!row || row.projectKey !== projectID || row.sessionId !== input.sessionID)
               return null
             const view = planningView(store, projectID, input.planningID)
-            return JSON.parse(
-              JSON.stringify(view ? { ...view, sections: planningViewModel(view) } : null),
-            )
+            return JSON.parse(JSON.stringify(view ?? null))
           }),
         ),
       resolve: (input) =>

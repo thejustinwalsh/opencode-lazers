@@ -579,6 +579,7 @@ function registerTasks(ctx, options = {}) {
     target = scope
     scopeMode = "project"
     selectedID = taskID
+    inspectorOpen = true
     detail = undefined
     items = []
     count = undefined

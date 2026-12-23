@@ -11,7 +11,14 @@ import { readFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 import { runInNewContext } from "node:vm"
 
-type Node = { key?: string; text?: string; selected?: boolean; onPress?: () => unknown }
+type Node = {
+  source?: string
+  onChange?: (event: { value: string }) => void
+  key?: string
+  text?: string
+  selected?: boolean
+  onPress?: () => unknown
+}
 type Panel = { id: string; render(view: unknown, props: unknown): unknown }
 type Request = {
   limit?: number
@@ -141,6 +148,7 @@ function desktop(
     {},
     {
       get: () => (props: Node, children: unknown) => {
+        if (typeof props === "string") nodes.set(props, { text: props })
         if (typeof props === "string" && (children as Node)?.key)
           nodes.set((children as Node).key!, { text: props })
         if (props?.key) nodes.set(props.key, props)
@@ -263,6 +271,8 @@ test("Rune task links open only in the matching project", async () => {
   links.open({ href: ".lazers/tasks/70726f6a/LZ-7" })
   await host.flush()
   expect(host.opened).toEqual(["tasks"])
+  host.render("tasks")
+  expect(host.nodes.has("tasks-split")).toBe(true)
 })
 test("Full plan opens the linked plan outside page one and ignores stale or foreign links", async () => {
   const older = "a9d39e1c-5c16-47cd-ba9f-8c602022c7e3"
@@ -281,7 +291,49 @@ test("Full plan opens the linked plan outside page one and ignores stale or fore
         return {
           id: older,
           title: "Older",
-          sections: [{ id: "linked", rows: [{ text: "Older plan body" }] }],
+          state: "tasked",
+          revision: 3,
+          body: {
+            plan: { objective: "Steps: (1) open (2) select" },
+            tasks: [
+              {
+                draftID: "fix-links",
+                proposal: {
+                  objective: "Open the exact `plan`.",
+                  verification: [{ command: "bun run verify" }],
+                  acceptance: [{ assertion: "Preserve [links](https://example.org)." }],
+                },
+              },
+            ],
+          },
+          tasked: [{ draftID: "fix-links", reference: "LZ-12", changedFields: ["writeScope"] }],
+          findings: [
+            {
+              id: "f",
+              source: "grounding",
+              severity: "major",
+              resolution: "revised",
+              stale: true,
+              revision: 1,
+              what: "**Risk**",
+            },
+          ],
+          reviews: [
+            {
+              id: "rv",
+              revision: 2,
+              agents: [
+                {
+                  agent: "grounding",
+                  status: "not-run",
+                  attempts: 1,
+                  tokens: 1000,
+                  durationMs: 90000,
+                  reason: "interrupted",
+                },
+              ],
+            },
+          ],
         }
       return null
     }
@@ -305,8 +357,25 @@ test("Full plan opens the linked plan outside page one and ignores stale or fore
   await host.flush()
   host.render("plan")
   expect(host.opened).toEqual(["plan"])
-  expect(host.nodes.get("linked:row:0")?.text).toBe("Older plan body")
+  expect(host.nodes.get("objective")?.source).toBe("Steps:\n\n1. open\n2. select")
+  expect(host.nodes.get("objective:fix-links")?.source).toBe("Open the exact `plan`.")
+  expect(host.nodes.has("criterion:0")).toBe(false)
+  await host.press("checks:fix-links")
+  expect(host.nodes.get("criterion:0")?.source).toContain("[links]")
+  await host.press("verification:fix-links")
+  expect(host.nodes.get("command:0")?.source).toBe("```sh\nbun run verify\n```")
+  await host.press("edits:fix-links")
+  expect(host.nodes.has("Write scope")).toBe(true)
+  await host.press("history")
   expect(host.nodes.get("planning:" + newest)?.selected).toBe(false)
+  host.nodes.get("plan-tabs")!.onChange!({ value: "findings" })
+  host.render("plan", 320)
+  expect(host.nodes.get("finding:f")?.source).toBe("**Risk**")
+  expect(host.nodes.has("Stale")).toBe(true)
+  host.nodes.get("plan-tabs")!.onChange!({ value: "reviews" })
+  host.render("plan")
+  expect(host.nodes.has("Not run")).toBe(true)
+  expect(host.nodes.get("reason")?.source).toBe("interrupted")
   handler.open(link(newest))
   host.routed.Fire({ ...host.session, id: "changed" })
   await host.flush()

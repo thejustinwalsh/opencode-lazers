@@ -70,7 +70,7 @@ module.exports = plugin.defineWindow((ctx) => {
     openReview,
     openRadar: (scope, id) => openRadar(scope, id),
   })
-  registerPlanning(ctx)
+  registerPlanning(ctx, openTask)
   registerModels(ctx)
   const openRadar = registerRadar(ctx, {
     openTask,

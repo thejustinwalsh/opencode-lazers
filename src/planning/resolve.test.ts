@@ -7,7 +7,6 @@ import { fieldHashes, PlanningBody, validateBody } from "./draft.ts"
 import { planningView } from "./read.ts"
 import { PlanningStore } from "./store.ts"
 import { PlanDrafts, PlanResolver, ResolveInput } from "./tools.ts"
-import { planningViewModel } from "./view-model.ts"
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -231,9 +230,5 @@ test("a finding passed to the owner and its answered question show answered", as
   })
   const view = planningView(f.store, "proj", PID)!
   expect(view.findings[0]!.resolution).toBe("answered")
-  const rows = planningViewModel(view).find((s) => s.id === "findings")!.rows
-  expect(rows[0]!.text).toContain("— answered")
-  expect(planningViewModel(view).find((s) => s.id === "questions")!.rows[0]!.text).toContain(
-    "owner-answered: src/b.ts",
-  )
+  expect(view.questions[0]).toMatchObject({ route: "owner-answered", answer: "src/b.ts" })
 })
