@@ -294,7 +294,12 @@ test("Full plan opens the linked plan outside page one and ignores stale or fore
           state: "tasked",
           revision: 3,
           body: {
-            plan: { objective: "Steps: (1) open (2) select" },
+            plan: {
+              objective: "Steps: (1) open (2) select",
+              afterPlans: ["parent"],
+              acceptance: [{ assertion: "All panels load." }],
+              verification: [{ command: "bun run verify" }],
+            },
             tasks: [
               {
                 draftID: "fix-links",
@@ -306,6 +311,7 @@ test("Full plan opens the linked plan outside page one and ignores stale or fore
               },
             ],
           },
+          parentTitles: { parent: "Prepare links" },
           tasked: [{ draftID: "fix-links", reference: "LZ-12", changedFields: ["writeScope"] }],
           findings: [
             {
@@ -316,6 +322,7 @@ test("Full plan opens the linked plan outside page one and ignores stale or fore
               stale: true,
               revision: 1,
               what: "**Risk**",
+              suggestion: "Check project",
             },
           ],
           reviews: [
@@ -358,23 +365,31 @@ test("Full plan opens the linked plan outside page one and ignores stale or fore
   host.render("plan")
   expect(host.opened).toEqual(["plan"])
   expect(host.nodes.get("objective")?.source).toBe("Steps:\n\n1. open\n2. select")
+  expect(host.nodes.has("objective:fix-links")).toBe(false)
+  await host.press("scope:fix-links")
   expect(host.nodes.get("objective:fix-links")?.source).toBe("Open the exact `plan`.")
-  expect(host.nodes.has("criterion:0")).toBe(false)
+  expect(host.nodes.has("Prepare links")).toBe(true)
+  expect(host.nodes.has("checks:fix-links:0")).toBe(false)
+  await host.press("checks:@plan")
+  expect(host.nodes.get("checks:@plan:0")?.source).toBe("All panels load.")
   await host.press("checks:fix-links")
-  expect(host.nodes.get("criterion:0")?.source).toContain("[links]")
-  await host.press("verification:fix-links")
-  expect(host.nodes.get("command:0")?.source).toBe("```sh\nbun run verify\n```")
+  expect(host.nodes.get("checks:fix-links:0")?.source).toContain("[links]")
+  expect(host.nodes.has("verification:fix-links")).toBe(false)
+  await host.press("verification:@plan")
+  expect(host.nodes.get("verification:@plan:0")?.source).toBe("```sh\nbun run verify\n```")
   await host.press("edits:fix-links")
   expect(host.nodes.has("Write scope")).toBe(true)
   await host.press("history")
   expect(host.nodes.get("planning:" + newest)?.selected).toBe(false)
-  host.nodes.get("plan-tabs")!.onChange!({ value: "findings" })
+  host.nodes.get("plan-tabs")!.onChange!({ value: "review" })
   host.render("plan", 320)
+  expect(host.nodes.has("finding:f")).toBe(false)
+  await host.press("past")
+  await host.press("explain:f")
+  expect(host.nodes.get("suggestion")?.source).toBe("Check project")
   expect(host.nodes.get("finding:f")?.source).toBe("**Risk**")
   expect(host.nodes.has("Stale")).toBe(true)
-  host.nodes.get("plan-tabs")!.onChange!({ value: "reviews" })
-  host.render("plan")
-  expect(host.nodes.has("Not run")).toBe(true)
+  expect(host.nodes.has("Incomplete")).toBe(true)
   expect(host.nodes.get("reason")?.source).toBe("interrupted")
   handler.open(link(newest))
   host.routed.Fire({ ...host.session, id: "changed" })

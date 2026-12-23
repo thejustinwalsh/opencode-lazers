@@ -109,6 +109,69 @@ function renderPlanning(state, actions) {
           : null,
     ])
   }
+  /** @param {string} id @param {any} spec @param {any} [parent] */
+  function criteria(id, spec, parent) {
+    // Retain task-specific requirements. Show an identical set once at plan level.
+    /** @param {string} name */
+    function distinct(name) {
+      const rows = spec?.[name]
+      if (!Array.isArray(rows)) return []
+      const shared = parent?.[name]
+      const field = name === "acceptance" ? "assertion" : "command"
+      return Array.isArray(shared) &&
+        shared.length === rows.length &&
+        rows.every((row, i) => (row?.[field] ?? row) === (shared[i]?.[field] ?? shared[i]))
+        ? []
+        : rows
+    }
+    const checks = distinct("acceptance")
+    const commands = distinct("verification").filter((check) => typeof check?.command === "string")
+    const verifyKey = "verification:" + id
+    const checkKey = "checks:" + id
+    return [
+      checks.length || commands.length
+        ? ui.row({ align: "center", gap: 10, wrap: true }, [
+            checks.length
+              ? toggle(
+                  checkKey,
+                  (parent ? "Acceptance (" : "Plan acceptance (") + checks.length + ")",
+                )
+              : null,
+            commands.length
+              ? toggle(
+                  verifyKey,
+                  (parent ? "Verification (" : "Plan verification (") + commands.length + ")",
+                )
+              : null,
+          ])
+        : null,
+      expanded.has(checkKey)
+        ? ui.col(
+            { w: "full", gap: 8 },
+            checks.map(
+              /** @param {any} check @param {number} i */ (check, i) =>
+                ui.row({ key: "check:" + i, w: "full", align: "start", gap: 8 }, [
+                  ui.text(String(i + 1) + ".", { ...LABEL, py: 3 }),
+                  ui.col({ grow: 1, minW: 0 }, [
+                    prose(checkKey + ":" + i, check?.assertion ?? check),
+                  ]),
+                ]),
+            ),
+          )
+        : null,
+      expanded.has(verifyKey)
+        ? ui.col(
+            { w: "full", gap: 6 },
+            commands.map(
+              /** @param {any} check @param {number} i */ (check, i) => {
+                const fence = "```" + (check.command.match(/`/g)?.join("") ?? "")
+                return prose(verifyKey + ":" + i, fence + "sh\n" + check.command + "\n" + fence)
+              },
+            ),
+          )
+        : null,
+    ]
+  }
   function overview() {
     const all = [...decisions, ...questions]
     const pending = all.filter(
@@ -130,7 +193,31 @@ function renderPlanning(state, actions) {
           : null,
       ]),
       prose("objective", objective(body.plan?.objective ?? body.ask)),
-      context ? toggle("context", "Request & assumptions") : null,
+      ...pending.map(question),
+      body.plan?.afterPlans?.length
+        ? ui.col({ w: "full", gap: 5 }, [
+            ui.text("Depends on", LABEL),
+            ...body.plan.afterPlans.map(
+              /** @param {string} id */ (id) =>
+                ui.text(plan.parentTitles?.[id] || "Plan " + id.slice(0, 8), {
+                  ...TITLE,
+                  size: 13,
+                  key: id,
+                }),
+            ),
+          ])
+        : null,
+      ...criteria("@plan", body.plan),
+      context
+        ? toggle(
+            "context",
+            body.ask && body.ask !== body.plan?.objective
+              ? assumptions.length
+                ? "Request & assumptions"
+                : "Request"
+              : "Assumptions",
+          )
+        : null,
       expanded.has("context")
         ? ui.col({ w: "full", gap: 8 }, [
             body.ask !== body.plan?.objective ? prose("ask", body.ask) : null,
@@ -141,27 +228,21 @@ function renderPlanning(state, actions) {
           ])
         : null,
       ...(plan.validation?.plan ?? []).map(problem),
-      ...pending.map(question),
       ui.divider(),
       heading("Tasks", body.tasks.length),
       ...body.tasks.map(
         /** @param {any} draft @param {number} index */ (draft, index) => {
           const id = draft.draftID
           const record = assigned.get(id)
-          const checks = Array.isArray(draft.proposal?.acceptance) ? draft.proposal.acceptance : []
           const problems = [
             ...(plan.validation?.drafts?.[id] ?? []),
             ...(plan.validation?.graph ?? []).filter(/** @param {any} p */ (p) => p.draftID === id),
           ]
-          const commands = Array.isArray(draft.proposal?.verification)
-            ? draft.proposal.verification.filter(
-                /** @param {any} check */ (check) => typeof check?.command === "string",
-              )
-            : []
-          const verifyKey = "verification:" + id
           const edits = record?.changedFields ?? []
-          const checkKey = "checks:" + id
           const editKey = "edits:" + id
+          const scopeKey = "scope:" + id
+          const scope = draft.proposal?.objective
+          const distinct = scope && scope !== body.plan?.objective
           return ui.col({ key: "draft:" + id, gap: 7, w: "full", minW: 0 }, [
             index ? ui.divider() : null,
             ui.row({ align: "center", gap: 8, w: "full" }, [
@@ -186,44 +267,13 @@ function renderPlanning(state, actions) {
                   ),
                 ])
               : null,
-            prose("objective:" + id, objective(draft.proposal?.objective)),
+            distinct && record?.reference ? toggle(scopeKey, "Proposed scope") : null,
+            distinct && (!record?.reference || expanded.has(scopeKey))
+              ? prose("objective:" + id, objective(scope))
+              : null,
             ...problems.map(problem),
-            checks.length || commands.length || edits.length
-              ? ui.row({ align: "center", gap: 10, wrap: true }, [
-                  checks.length ? toggle(checkKey, "Acceptance (" + checks.length + ")") : null,
-                  commands.length
-                    ? toggle(verifyKey, "Verification (" + commands.length + ")")
-                    : null,
-                  edits.length
-                    ? toggle(editKey, "Changed after review (" + edits.length + ")")
-                    : null,
-                ])
-              : null,
-            expanded.has(checkKey)
-              ? ui.col(
-                  { w: "full", gap: 8 },
-                  checks.map(
-                    /** @param {any} check @param {number} i */ (check, i) =>
-                      ui.row({ key: "check:" + i, w: "full", align: "start", gap: 8 }, [
-                        ui.text(String(i + 1) + ".", { ...LABEL, py: 3 }),
-                        ui.col({ grow: 1, minW: 0 }, [
-                          prose("criterion:" + i, check?.assertion ?? check),
-                        ]),
-                      ]),
-                  ),
-                )
-              : null,
-            expanded.has(verifyKey)
-              ? ui.col(
-                  { w: "full", gap: 6 },
-                  commands.map(
-                    /** @param {any} check @param {number} i */ (check, i) => {
-                      const fence = "```" + (check.command.match(/`/g)?.join("") ?? "")
-                      return prose("command:" + i, fence + "sh\n" + check.command + "\n" + fence)
-                    },
-                  ),
-                )
-              : null,
+            ...criteria(id, draft.proposal, body.plan),
+            edits.length ? toggle(editKey, "Changed after review (" + edits.length + ")") : null,
             expanded.has(editKey)
               ? ui.row(
                   { gap: 5, wrap: true },
@@ -242,107 +292,95 @@ function renderPlanning(state, actions) {
       ...(expanded.has("decisions") ? resolved.map(question) : []),
     ]
   }
+  const current = findings.filter(
+    /** @param {any} item */ (item) => !item.stale && item.resolution === "open",
+  )
+  /** @param {any} item */
+  function finding(item) {
+    const key = "explain:" + item.id
+    return ui.col({ key: item.id, w: "full", gap: 7 }, [
+      ui.row({ gap: 8, align: "center", wrap: true }, [
+        item.severity ? status(item.severity) : null,
+        ui.text(human(item.source), LABEL),
+        item.field ? tag(human(item.field)) : null,
+        tag("r" + item.revision),
+        item.stale ? tag("Stale") : null,
+        item.resolution !== "open" ? tag(human(item.resolution)) : null,
+      ]),
+      item.draftId && body.tasks.length > 1
+        ? ui.text(human(item.draftId), { ...LABEL, weight: "medium" })
+        : null,
+      prose("finding:" + item.id, item.what),
+      item.failureScenario || item.suggestion ? toggle(key, "Details") : null,
+      expanded.has(key)
+        ? ui.col({ w: "full", gap: 6, px: 8 }, [
+            item.failureScenario ? ui.text("Impact", TITLE) : null,
+            prose("impact", item.failureScenario),
+            item.suggestion ? ui.text("Suggested change", TITLE) : null,
+            prose("suggestion", item.suggestion),
+          ])
+        : null,
+      ui.divider(),
+    ])
+  }
   function feedback() {
-    const current = findings.filter(
-      /** @param {any} item */ (item) => !item.stale && item.resolution === "open",
-    )
     const past = findings.filter(
       /** @param {any} item */ (item) => item.stale || item.resolution !== "open",
     )
-    return [current, past].flatMap((group, index) =>
-      group.length
-        ? [
-            heading(index ? "Review history" : "Open findings", group.length),
-            ...group.map(
-              /** @param {any} item */ (item) =>
-                ui.col({ key: item.id, w: "full", gap: 7 }, [
-                  ui.row({ gap: 8, align: "center", wrap: true }, [
-                    item.severity ? status(item.severity) : null,
-                    ui.text(human(item.source), LABEL),
-                    item.field ? tag(human(item.field)) : null,
-                    tag("r" + item.revision),
-                    item.stale ? tag("Stale") : null,
-                    index ? tag(human(item.resolution)) : null,
-                  ]),
-                  item.draftId && body.tasks.length > 1
-                    ? ui.text(human(item.draftId), { ...LABEL, weight: "medium" })
-                    : null,
-                  prose("finding:" + item.id, item.what),
-                  ui.divider(),
-                ]),
-            ),
-          ]
-        : [],
-    )
-  }
-  /** @param {number} n */
-  function tokens(n) {
-    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",") + " tokens"
-  }
-  /** @param {number} ms */
-  function duration(ms) {
-    const seconds = Math.round(ms / 1000)
-    if (seconds < 60) return seconds + " s"
-    const minutes = Math.floor(seconds / 60)
-    return minutes >= 60
-      ? Math.floor(minutes / 60) + " h " + (minutes % 60) + " min"
-      : minutes + " min " + (seconds % 60) + " s"
-  }
-  function passes() {
-    return reviews
-      .slice()
-      .reverse()
-      .map(
-        /** @param {any} review */ (review) => {
-          const total = review.agents.reduce(
-            /** @param {number} n @param {any} agent */ (n, agent) => n + agent.tokens,
-            0,
-          )
-          return ui.col({ key: review.id, w: "full", gap: 10 }, [
-            ui.row({ align: "center", gap: 8, wrap: true }, [
-              ui.text(review.stage === "final" ? "Final review" : "Review", TITLE),
-              tag("r" + review.revision),
-              total ? ui.text(tokens(total), LABEL) : null,
-              review.costUSD !== undefined ? ui.text("$" + review.costUSD.toFixed(2), LABEL) : null,
+    return [
+      current.length
+        ? heading("Open findings", current.length)
+        : past.length
+          ? ui.text("No open findings on this revision", TITLE)
+          : null,
+      ...current.map(finding),
+      ...reviews
+        .slice()
+        .reverse()
+        .map(
+          /** @param {any} review */ (review) =>
+            ui.col({ key: review.id, w: "full", gap: 8 }, [
+              ui.row({ align: "center", gap: 8, wrap: true }, [
+                ui.text(review.stage === "final" ? "Final review" : "Plan review", TITLE),
+                tag("r" + review.revision),
+                review.revision !== plan.revision ? ui.text("Earlier revision", LABEL) : null,
+              ]),
+              review.agents.some(/** @param {any} agent */ (agent) => agent.status === "reviewed")
+                ? ui.row({ gap: 8, align: "center", wrap: true }, [
+                    ui.text("Reviewed by", LABEL),
+                    ...review.agents
+                      .filter(/** @param {any} agent */ (agent) => agent.status === "reviewed")
+                      .map(
+                        /** @param {any} agent */ (agent) =>
+                          tag(human(agent.agent), "status-success"),
+                      ),
+                  ])
+                : null,
+              ...review.agents
+                .filter(/** @param {any} agent */ (agent) => agent.status !== "reviewed")
+                .map(
+                  /** @param {any} agent */ (agent) =>
+                    ui.col({ key: agent.agent, w: "full", gap: 4 }, [
+                      ui.row({ align: "center", gap: 8, wrap: true }, [
+                        ui.text(human(agent.agent), TITLE),
+                        status(agent.status === "not-run" ? "incomplete" : agent.status),
+                      ]),
+                      prose("reason", agent.reason),
+                    ]),
+                ),
+              ui.divider(),
             ]),
-            ...review.agents.map(
-              /** @param {any} agent */ (agent) =>
-                ui.col({ key: agent.agent, w: "full", gap: 4 }, [
-                  ui.row({ align: "center", gap: 8, w: "full" }, [
-                    ui.text(human(agent.agent), { ...TITLE, grow: 1, size: 13 }),
-                    status(agent.status),
-                  ]),
-                  ui.row({ gap: 10, wrap: true }, [
-                    ui.text(
-                      agent.attempts + (agent.attempts === 1 ? " attempt" : " attempts"),
-                      LABEL,
-                    ),
-                    ui.text(tokens(agent.tokens), LABEL),
-                    ui.text(duration(agent.durationMs), LABEL),
-                  ]),
-                  total
-                    ? ui.row({ w: "full", h: 3, fill: "surface-1", radius: 2 }, [
-                        ui.box({
-                          w: /** @type {`${number}%`} */ ((agent.tokens / total) * 100 + "%"),
-                          h: 3,
-                          radius: 2,
-                          fill: "text-interactive",
-                        }),
-                      ])
-                    : null,
-                  prose("reason", agent.reason),
-                ]),
-            ),
-            ui.divider(),
-          ])
-        },
-      )
+        ),
+      past.length ? toggle("past", "Past findings (" + past.length + ")") : null,
+      ...(expanded.has("past") ? past.map(finding) : []),
+    ]
   }
   const tabs = [{ id: "overview", label: "Overview" }]
-  if (findings.length)
-    tabs.push({ id: "findings", label: compact ? "Findings" : "Findings " + findings.length })
-  if (reviews.length)
-    tabs.push({ id: "reviews", label: compact ? "Reviews" : "Reviews " + reviews.length })
+  if (findings.length || reviews.length)
+    tabs.push({
+      id: "review",
+      label: current.length ? "Review · " + current.length + " open" : "Review",
+    })
   const active = tabs.some((t) => t.id === tab) ? tab : "overview"
   return ui.col({ key: "planning", w: "full", h: "full", minW: 0, minH: 0 }, [
     ui.row({ w: "full", align: "center", gap: 8, px: pad, py: 8 }, [
@@ -425,13 +463,7 @@ function renderPlanning(state, actions) {
         error ? ui.text(error, { ...LABEL, color: "status-danger" }) : null,
         loading && !plan ? ui.loader({}) : null,
         !loading && !plan && !error ? ui.text("No plans in this session.", LABEL) : null,
-        ...(body
-          ? active === "findings"
-            ? feedback()
-            : active === "reviews"
-              ? passes()
-              : overview()
-          : []),
+        ...(body ? (active === "review" ? feedback() : overview()) : []),
       ],
     ),
   ])

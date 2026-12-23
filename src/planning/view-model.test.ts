@@ -68,7 +68,11 @@ test("a finding on a changed field shows stale (r1) and an unchanged one does no
       draftId: "plan-link",
       field,
       severity: "major",
-      body: JSON.stringify({ what: `about ${field}` }),
+      body: JSON.stringify({
+        what: `about ${field}`,
+        failureScenario: "Wrong target",
+        suggestion: "Resolve link",
+      }),
     })
   finding("f1", "write-scope")
   finding("f2", "objective")
@@ -77,7 +81,11 @@ test("a finding on a changed field shows stale (r1) and an unchanged one does no
     ["f1", true],
     ["f2", false],
   ])
-  expect(view.findings[0]!.revision).toBe(1)
+  expect(view.findings[0]).toMatchObject({
+    revision: 1,
+    failureScenario: "Wrong target",
+    suggestion: "Resolve link",
+  })
   expect(planningView(store, "other", "p1")).toBeUndefined()
 })
 

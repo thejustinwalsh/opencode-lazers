@@ -98,15 +98,29 @@ export type PlanningParts = {
   tasked: StoredTasked[]
 }
 
-const text = (json: string | null | undefined, keys: string[]): string => {
-  if (!json) return ""
+function findingText(body: string) {
   try {
-    const value = JSON.parse(json) as Record<string, unknown>
-    for (const key of keys) if (typeof value[key] === "string") return value[key] as string
-    return json
+    const value = JSON.parse(body)
+    return {
+      what: typeof value?.what === "string" ? value.what : body,
+      ...(typeof value?.failureScenario === "string"
+        ? { failureScenario: value.failureScenario }
+        : {}),
+      ...(typeof value?.suggestion === "string" ? { suggestion: value.suggestion } : {}),
+    }
   } catch {
-    return json
+    return { what: body }
   }
+}
+
+function questionText(body: string) {
+  try {
+    const value = JSON.parse(body)
+    if (typeof value?.question === "string") return value.question
+  } catch {
+    /* Older records used plain text. */
+  }
+  return body
 }
 
 function agentOf(agent: string, runs: StoredRun[]): ViewAgent {
@@ -165,7 +179,7 @@ export function assemblePlanningView(parts: PlanningParts): PlanningView {
       field: finding.field ?? null,
       severity: finding.severity ?? null,
       confidence: finding.confidence ?? null,
-      what: text(finding.body, ["what"]),
+      ...findingText(finding.body),
       resolution: finding.resolution ?? "open",
       stale: isStale(
         {
@@ -181,7 +195,7 @@ export function assemblePlanningView(parts: PlanningParts): PlanningView {
       id: question.id,
       source: question.source,
       revision: question.revision,
-      question: text(question.body, ["question"]),
+      question: questionText(question.body),
       route: question.route ?? "open",
       answer: question.answer ?? null,
     })),

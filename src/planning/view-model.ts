@@ -12,6 +12,8 @@ export type ViewFinding = {
   severity: string | null
   confidence: string | null
   what: string
+  failureScenario?: string
+  suggestion?: string
   resolution: string
   stale: boolean
 }

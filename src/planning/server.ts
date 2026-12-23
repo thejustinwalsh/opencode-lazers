@@ -154,7 +154,21 @@ export function registerPlanningRpc(
             if (!row || row.projectKey !== projectID || row.sessionId !== input.sessionID)
               return null
             const view = planningView(store, projectID, input.planningID)
-            return JSON.parse(JSON.stringify(view ?? null))
+            if (!view) return null
+            const parents = view.body.plan.afterPlans
+            const parentTitles = parents?.length
+              ? repository.read((db) =>
+                  JSON.parse(
+                    db
+                      .query<{ titles: string }, [string, string]>(
+                        `SELECT json_group_object(plan_id,title) AS titles FROM task_schedule_plans
+                      WHERE project_directory=? AND plan_id IN (SELECT value FROM json_each(?)) AND title IS NOT NULL`,
+                      )
+                      .get(repository.projectDirectory, JSON.stringify(parents))?.titles ?? "{}",
+                  ),
+                )
+              : undefined
+            return JSON.parse(JSON.stringify({ ...view, parentTitles }))
           }),
         ),
       resolve: (input) =>
