@@ -91,7 +91,9 @@ function desktop(
           return events.get(name)
         },
         async RpcAsync(_contract: string, method: string, input: Request) {
-          return { ok: true, json: { output: await read(method, input) } }
+          const output = await read(method, input)
+          if (output instanceof Error) return { ok: false, error: output.message }
+          return { ok: true, json: { output } }
         },
       },
       Sessions: {
@@ -138,6 +140,7 @@ function desktop(
   }
   const task = {
     signal: abort.signal,
+    wait: () => new Promise<void>((resolve) => pending.push(resolve)),
     defer: (fn: () => void) => pending.push(fn),
     delay: (seconds: number, fn: () => void) => {
       if (seconds < 1) pending.push(fn)
@@ -274,6 +277,38 @@ test("Rune task links open only in the matching project", async () => {
   host.render("tasks")
   expect(host.nodes.has("tasks-split")).toBe(true)
 })
+test("Plan retries missing registration at startup and stops on navigation or persistent errors", async () => {
+  const unavailable = new Error("RPC is unavailable: lz.planning")
+  let attempts = 0
+  const host = desktop((method) =>
+    method !== "nativeList" ? undefined : ++attempts === 1 ? unavailable : { items: [] },
+  )
+  host.render("plan")
+  await host.flush()
+  expect(attempts).toBe(2)
+
+  let failed = 0
+  const offline = desktop((method) => {
+    if (method !== "nativeList") return
+    failed++
+    return unavailable
+  })
+  offline.render("plan")
+  await offline.flush()
+  expect(failed).toBe(5)
+
+  let stale = 0
+  const other = desktop((method) => {
+    if (method !== "nativeList") return
+    stale++
+    other.routed.Fire({ ...other.session, id: "elsewhere" })
+    return unavailable
+  })
+  other.render("plan")
+  await other.flush()
+  expect(stale).toBe(1)
+})
+
 test("Full plan opens the linked plan outside page one and ignores stale or foreign links", async () => {
   const older = "a9d39e1c-5c16-47cd-ba9f-8c602022c7e3"
   const newest = "73a6c42f-dfeb-4fba-a534-8b0294557e3d"

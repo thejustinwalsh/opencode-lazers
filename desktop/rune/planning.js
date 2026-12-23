@@ -491,13 +491,19 @@ function registerPlanning(ctx, openTask) {
   let invalidated = false
   let queued = false
 
-  /** @param {NonNullable<typeof target>} scope @param {string} method @param {object} input */
-  async function rpc(scope, method, input) {
-    const result = await Server.RpcAsync("lz.planning", method, input, {
-      server: scope.server,
-      directory: scope.directory,
-      timeout: 12,
-    })
+  /** @param {NonNullable<typeof target>} scope @param {string} method @param {object} input @param {()=>boolean} [current] */
+  async function rpc(scope, method, input, current) {
+    // Rune can mount before the server registers lz.planning during an upgrade.
+    const version = request
+    const options = { server: scope.server, directory: scope.directory, timeout: 12 }
+    const call = () => Server.RpcAsync("lz.planning", method, input, options)
+    let result = await call()
+    for (const delay of [0.5, 1, 2, 4]) {
+      if (result.ok || result.error !== "RPC is unavailable: lz.planning") break
+      await task.wait(delay)
+      if (task.signal.aborted || !(current ? current() : version === request)) return null
+      result = await call()
+    }
     if (!result.ok || !result.json || !("output" in result.json))
       throw new Error(result.error || "OpenCode could not load the plan (" + result.status + ").")
     return result.json.output
@@ -635,7 +641,7 @@ function registerPlanning(ctx, openTask) {
     "plans",
     /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/,
     async (scope, projectID, planningID, current) => {
-      const resolved = await rpc(scope, "resolve", { planningID })
+      const resolved = await rpc(scope, "resolve", { planningID }, current)
       if (
         !current() ||
         resolved?.status !== "found" ||
@@ -643,7 +649,7 @@ function registerPlanning(ctx, openTask) {
         resolved.planningID !== planningID
       )
         return
-      const plan = await rpc(scope, "nativeDetail", { sessionID: scope.id, planningID })
+      const plan = await rpc(scope, "nativeDetail", { sessionID: scope.id, planningID }, current)
       if (!current() || plan?.id !== planningID) return
       clear()
       target = scope
